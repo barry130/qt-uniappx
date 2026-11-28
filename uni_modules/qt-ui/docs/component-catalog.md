@@ -61,7 +61,7 @@ TV 继续复用下方全部组件族。共享布局 `isTv` 控制字体/尺寸�
 |---|---|
 | [qt-option](<../components/qt-option/qt-option.uvue>) | row / chip / card 选项，leading/default/trailing slot；可选 rowMinHeightPx 将最小触控高度放在原生行根节点，文本留白内置 |
 | [qt-sheet](<../components/qt-sheet/qt-sheet.uvue>) | 普通弹层、header / footer、关闭权限 |
-| [qt-switch](<../components/qt-switch/qt-switch.uvue>) | 布尔设置，红轨与主题 thumb |
+| [qt-switch](<../components/qt-switch/qt-switch.uvue>) | 布尔设置，开启为固定选中红色实色轨道，关闭为不透明中性灰轨道；白色滑块左右移动，适配深浅色和 TV |
 | [qt-checkbox](<../components/qt-checkbox/qt-checkbox.uvue>) | 默认红环点，indicator="check" 显示红底白勾；保持 change 与点击隔离 |
 | [qt-action-sheet](<../components/qt-action-sheet/qt-action-sheet.uvue>) | Sheet + Option + Reveal 的兼容适配器；SheetAction.description 副信息、完整多行标签及实测内容高度 |
 | [qt-action-sheet-host](<../components/qt-action-sheet-host/qt-action-sheet-host.uvue>) | 全局服务渲染出口 |
