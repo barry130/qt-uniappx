@@ -7,6 +7,7 @@ import type { ListenDelta } from "@/services/listen-session";
 import { audioPlayer } from "@/services/audio-player";
 import { desktopLyric } from "@/services/desktop-lyric";
 import { exitApp } from "@/services/app-native";
+import { QT_SLEEP_AFTER_CURRENT, QT_SLEEP_MAX_MINUTES } from "@/services/player-setting-options";
 import { isContentFailError, musicApi } from "@/services/music-api";
 import { isSourcePolicyError, sourcePolicyRevision, SOURCE_POLICY_CHANGED_EVENT } from "@/services/source-policy";
 import { findSubstituteSong, localFileFor, localFirstEnabled, LocalAudioLookup, isLocalAudioPath } from "@/services/local-first";
@@ -103,6 +104,9 @@ const HISTORY_KEY = "qt-history-songs";
 const STATE_KEY = "qt-player-state";
 /** 轻量进度键：进度时钟每 ~5 秒只写当前曲+进度，不拖着整条队列做全量序列化 */
 const PROGRESS_KEY = "qt-player-progress";
+/** FM 重启续播标记：进入 FM 置位、退出/让位清除。进程在 FM 中被杀时它仍存活，
+ *  App 启动尾部仅在开启启动自动播放时据此重新开始 FM，默认保持暂停。 */
+export const RADIO_RESUME_KEY = "qt-radio-resume-on-restart";
 const PLAYLIST_KEY = "qt-saved-playlists";
 const LOCAL_PLAYLIST_KEY = "qt-local-playlists";
 /** 默认收藏歌单 id（通知栏/车机 ♡ 的收藏目标）：空 = 未显式设置，按「第一个自建歌单」解析 */
@@ -149,10 +153,20 @@ const PLAY_START_GRACE_MS = 3000;
 class PlayerStore {
   /** FM 与普通播放共享音频引擎，普通队列快照随播放状态原子落盘。 */
   radioActive = false;
+  radioSession = "";
+  private radioReady = false;
   private radioBackup = "";
+  private radioNextHandler: ((auto: boolean, failure: boolean) => Promise<void>) | null = null;
 
-  beginRadio(): void {
-    if (this.radioActive) return;
+  setRadioNextHandler(handler: (auto: boolean, failure: boolean) => Promise<void>): void {
+    this.radioNextHandler = handler;
+  }
+
+  beginRadio(session = ""): void {
+    if (this.radioActive) {
+      if (session.length > 0) this.radioSession = session;
+      return;
+    }
     this.persist();
     if (!this.saveState()) throw new Error("暂时无法保存原播放队列，请重试");
     const saved = uni.getStorageSync(STATE_KEY) as string;
@@ -160,6 +174,8 @@ class PlayerStore {
     const snapshot = parseJsonToUtso(saved);
     snapshot.set("wasPlaying", this.playing);
     this.radioBackup = JSON.stringify(snapshot);
+    this.radioSession = session;
+    this.radioReady = false;
     this.radioActive = true;
     this.mode = "sequence";
     this.lockedNextMid = "";
@@ -168,17 +184,22 @@ class PlayerStore {
     if (committed == null || (parseJsonToUtso(committed).get("radioBackup") as string | null) != this.radioBackup) {
       this.radioActive = false;
       this.radioBackup = "";
+      this.radioSession = "";
       this.mode = (snapshot.get("mode") as string | null) ?? "sequence";
       this.lockedNextMid = (snapshot.get("lockedNext") as string | null) ?? "";
       throw new Error("原播放队列保存失败，未进入私人 FM");
     }
   }
 
-  endRadio(restoreOriginal = true, resumeOriginal = true): void {
+  endRadio(restoreOriginal = true, resumeOriginal = false): void {
     if (!this.radioActive) return;
+    // 用户主动停止 FM 或队列让位：清除续播标记，下次冷启动不再自动进 FM
+    uni.removeStorageSync(RADIO_RESUME_KEY);
     const backup = this.radioBackup;
     this.radioActive = false;
     this.radioBackup = "";
+    this.radioSession = "";
+    this.radioReady = false;
     const snapshot = parseJsonToUtso(backup);
     const mode = snapshot.get("mode") as string | null;
     if (mode != null) this.mode = mode;
@@ -221,6 +242,9 @@ class PlayerStore {
   sleepEndTime = 0;
   /** Display the selected preset, not a changing countdown remainder, in both settings sheets. */
   sleepRequestedMinutes = 0;
+  /** Preserve the existing default; users may choose to stay in the app. */
+  sleepAction: "stop" | "exit" = "exit";
+  private sleepRevision = 0;
   quality = "320";
   private sleepTimer: number | null = null;
   /** 已因链接失效重取过地址的歌曲（platform:id）与重取时刻，避免「失败→重取」死循环 */
@@ -267,6 +291,9 @@ class PlayerStore {
    *  media3 会把条目当成正常播完并无缝切下一首（全程无错误事件）。每首只
    *  自愈重试一次，防止试听片段类内容反复拉回原地；重放仍提前结束就放行衔接 */
   private earlyEosKey = "";
+  /** 同一断点已自愈重放的次数（上限 2 次）与上次提前结束时的位置（秒） */
+  private earlyEosCount = 0;
+  private earlyEosAt = 0;
   /** 上次进度持久化时间点（用于节流 saveState，避免每帧写存储） */
   private lastPersistAt = 0;
   /**
@@ -688,7 +715,12 @@ class PlayerStore {
           this.stalledMap.clear();
       this.policyBlockedMap.clear();
           if (this.urlRetryKey.length > 0) this.urlRetryKey = "";
-          this.earlyEosKey = "";
+          // 越过上次断点 10s 才算真救回来：截断源重放后刚播 3s 又在同一处断掉，
+          // 若这里就清记录，每次都会重放，永远走不出去
+          if (this.earlyEosKey.length > 0 && time > this.earlyEosAt + 10) {
+            this.earlyEosKey = "";
+            this.earlyEosCount = 0;
+          }
         }
         // 节流持久化进度（约每 5 秒一次），确保重启后能定位到上次位置。
         // 只写轻量进度键：全量 saveState 要把整条队列逐首 songToJson 再整体
@@ -704,6 +736,12 @@ class PlayerStore {
           this.skipNextEndedAt = 0;
           return;
         }
+        // 原生「整条播完」回调也要过提前结束判定：私人 FM 补货前的最后一首、
+        // 或队尾那首被截断时没有下一条时间线条目，只走这里，不走 onNativeTrackChanged
+        const endedCur = this.current;
+        if (endedCur != null && this.endedTooEarly(endedCur) && this.tryRecoverEarlyEnd(endedCur)) {
+          return;
+        }
         this.skipNextNativeTransitionAt = now;
         logMsg("[QT Media] 原生播完回调 → 自动下一首");
         this.finishListenSession();
@@ -714,6 +752,7 @@ class PlayerStore {
         this.handlePlaybackError();
       },
       (playing: boolean) => {
+        if (playing) this.pauseIntentAt = 0;
         // 状态栏媒体控制（通知栏播放/暂停/停止）改变播放状态时同步 UI
         if (this.playing != playing) {
           this.listenSession.resetSample();
@@ -949,7 +988,10 @@ class PlayerStore {
     }
   }
 
-  setSleep(minutes: number): void {
+  setSleep(minutes: number): boolean {
+    if (!Number.isInteger(minutes) || minutes < QT_SLEEP_AFTER_CURRENT || minutes > QT_SLEEP_MAX_MINUTES) return false;
+    if (minutes == QT_SLEEP_AFTER_CURRENT && this.current == null) return false;
+    this.sleepRevision++;
     this.sleepRequestedMinutes = minutes;
     this.sleepStopAfterCurrent = false;
     this.sleepEndTime = 0;
@@ -958,33 +1000,52 @@ class PlayerStore {
       clearTimeout(timer);
       this.sleepTimer = null;
     }
-    if (minutes == 0) return;
-    if (minutes == 90) {
+    if (minutes == 0) return true;
+    if (minutes == QT_SLEEP_AFTER_CURRENT) {
       this.sleepStopAfterCurrent = true;
       this.sleepEndTime = -1;
-      return;
+      return true;
     }
     this.sleepEndTime = Date.now() + minutes * 60 * 1000;
-    this.sleepTimer = setTimeout(() => {
-      this.sleepTimer = null;
-      this.sleepEndTime = 0;
-      this.exitAfterSleep();
-    }, minutes * 60 * 1000) as number;
+    this.armSleepTimeout();
+    return true;
   }
 
-  /**
-   * 睡眠定时到点：停掉播放并退出应用。
-   *
-   * 必须显式收尾：退出走的是 Android「热退出」（只关 Activity，后台进程保留），
-   * 不停播放器/不撤悬浮窗的话，音频会继续响、系统媒体通知与桌面歌词会留在屏幕上。
-   * 保留 current/queue/progress，下次启动仍停在上次位置（不自动播放）。
-   */
+  /** Extend the live deadline, never the original preset or a rounded display. */
+  extendSleep(minutes: number = 10): boolean {
+    if (!Number.isInteger(minutes) || minutes <= 0 || minutes > QT_SLEEP_MAX_MINUTES) return false;
+    const remaining = this.sleepEndTime - Date.now();
+    if (this.sleepStopAfterCurrent || remaining <= 0 || remaining + minutes * 60000 > QT_SLEEP_MAX_MINUTES * 60000) return false;
+    this.sleepRevision++;
+    if (this.sleepTimer != null) clearTimeout(this.sleepTimer);
+    this.sleepEndTime += minutes * 60000;
+    // Extension has no exact preset; do not highlight a misleading minute choice.
+    this.sleepRequestedMinutes = 0;
+    this.armSleepTimeout();
+    return true;
+  }
+
+  setSleepAction(action: "stop" | "exit"): void {
+    if (action != "stop" && action != "exit") return;
+    this.sleepAction = action;
+  }
+
+  private armSleepTimeout(): void {
+    const revision = this.sleepRevision;
+    this.sleepTimer = setTimeout(() => {
+      if (revision != this.sleepRevision) return;
+      this.sleepTimer = null;
+      this.exitAfterSleep();
+    }, Math.max(1, this.sleepEndTime - Date.now())) as number;
+  }
+
+  /** Stop invalidates pending resolution and preserves the queue/position for resume. */
   private exitAfterSleep(): void {
-    if (desktopLyric.isEnabled()) desktopLyric.disable();
-    this.playing = false;
-    audioPlayer.stop();
-    this.persist();
-    exitApp();
+    const action = this.sleepAction;
+    this.setSleep(0);
+    if (action == "exit" && desktopLyric.isEnabled()) desktopLyric.disable();
+    this.stopForExit();
+    if (action == "exit") exitApp();
   }
 
   private loadSongList(key: string): Song[] {
@@ -1083,12 +1144,26 @@ class PlayerStore {
       let obj = parseJsonToUtso(raw);
       const radioBackup = obj.get("radioBackup") as string | null;
       if (radioBackup != null && radioBackup.length > 0) {
-        // 进程重启结束 FM 会话，只恢复普通队列；启动保持暂停。
-        obj = parseJsonToUtso(radioBackup);
-        this.radioActive = false;
-        this.radioBackup = "";
-        uni.removeStorageSync(PROGRESS_KEY);
-        uni.setStorageSync(STATE_KEY, radioBackup);
+        const savedQueue = obj.get("queue") as string[] | null;
+        const savedCurrent = songFromJson((obj.get("current") as string | null) ?? "");
+        const ready = obj.get("radioReady") as boolean | null;
+        if (ready != false && savedCurrent != null && savedQueue != null && savedQueue.some((text: string): boolean => {
+          const queued = songFromJson(text);
+          return queued != null && queued.id == savedCurrent.id && queued.platform == savedCurrent.platform;
+        })) {
+          this.radioActive = true;
+          this.radioBackup = radioBackup;
+          this.radioSession = (obj.get("radioSession") as string | null) ?? "";
+          this.radioReady = true;
+        } else {
+          obj = parseJsonToUtso(radioBackup);
+          this.radioActive = false;
+          this.radioBackup = "";
+          this.radioSession = "";
+          this.radioReady = false;
+          uni.removeStorageSync(PROGRESS_KEY);
+          uni.setStorageSync(STATE_KEY, radioBackup);
+        }
       }
       const mode = obj.get("mode") as string | null;
       if (mode != null && mode.length > 0) this.mode = mode;
@@ -1098,6 +1173,7 @@ class PlayerStore {
       // 否则杀进程回来「下一首」会变回随机
       const lockedNext = obj.get("lockedNext") as string | null;
       if (lockedNext != null && lockedNext.length > 0) this.lockedNextMid = lockedNext;
+      if (this.radioActive) { this.mode = "sequence"; this.lockedNextMid = ""; }
       const counts = obj.get("playCounts") as UTSJSONObject | null;
       if (counts != null) {
         const keys = UTSJSONObject.keys(counts);
@@ -1176,7 +1252,11 @@ class PlayerStore {
       const obj = new UTSJSONObject();
       obj.set("mode", this.mode);
       obj.set("quality", this.quality);
-      if (this.radioActive && this.radioBackup.length > 0) obj.set("radioBackup", this.radioBackup);
+      if (this.radioActive && this.radioBackup.length > 0) {
+        obj.set("radioBackup", this.radioBackup);
+        obj.set("radioSession", this.radioSession);
+        obj.set("radioReady", this.radioReady);
+      }
       // 听歌统计由 listen-stats 独立存到公共目录；上面的 loadState 只读旧键做迁移。
       if (this.current != null) obj.set("current", songToJson(this.current));
       const queueJson: string[] = [];
@@ -1235,7 +1315,8 @@ class PlayerStore {
   }
 
   /** Source/quality replacement can prepare a new timeline while preserving a paused intent. */
-  async play(song: Song, queue: Song[] = [], restorePosition = false, auto = false, radioRequest = false, startPlaying = true): Promise<void> {
+  async play(song: Song, queue: Song[] = [], restorePosition = false, auto = false, radioRequest = false, startPlaying = true, initialPosition = 0): Promise<void> {
+    if (startPlaying) uni.$emit("qt-music-play-intent");
     if (this.radioActive && !radioRequest && queue.length > 0) this.endRadio(false);
     if (this.radioActive && !radioRequest && !auto && !restorePosition && !this.queue.some((s: Song): boolean => s.id == song.id && s.platform == song.platform)) this.endRadio(true, false);
     // 每次播放请求递增；下面快路的 await 之后只认「我还是最新那次」
@@ -1258,7 +1339,10 @@ class PlayerStore {
     if (queue.length > 0) {
       this.queue = useDislikesStore().filterQueue(queue, song);
     }
-    const resumeAt = restorePosition && this.progress > 0 ? this.progress : 0;
+    // Explicit podcast resume belongs to this new timeline, never a delayed page seek.
+    const requestedPosition = Number.isFinite(initialPosition) ? Math.max(0, initialPosition) : 0;
+    const resumeAt = restorePosition && this.progress > 0 ? this.progress
+      : (song.duration ?? 0) > 0 ? Math.min(requestedPosition, Math.max(0, song.duration! - 0.01)) : requestedPosition;
     const prev = this.current;
     const switched =
       prev == null || prev.id != song.id || prev.platform != song.platform;
@@ -1303,6 +1387,7 @@ class PlayerStore {
       }
     }
     this.current = song;
+    if (this.radioActive && radioRequest) this.radioReady = true;
     this.playing = startPlaying;
     if (!startPlaying) {
       this.pauseIntentAt = Date.now();
@@ -1784,15 +1869,32 @@ class PlayerStore {
     this.refreshLocalPathIndex();
     let expected: Song[] = [];
     if (this.mode == "random") {
+      // 按队列剩余出现次数限制旧时间线；去重/移除重复项后，不能把旧重复条目带回来。
+      const remaining = new Map<string, number>();
+      for (let i = 0; i < this.queue.length; i++) {
+        const mid = this.mediaIdOf(this.queue[i]);
+        remaining.set(mid, (remaining.get(mid) ?? 0) + 1);
+      }
       // 旧时间线里仍在队列的按原顺序保留（随机序列不重排），不在的（已删）自然剔除
       for (let i = 0; i < this.timelineIds.length; i++) {
-        const s = this.findSongByMediaId(this.timelineIds[i]);
-        if (s != null) expected.push(s);
+        const mid = this.timelineIds[i];
+        const left = remaining.get(mid) ?? 0;
+        if (left <= 0) continue;
+        const s = this.findSongByMediaId(mid);
+        if (s != null) {
+          expected.push(s);
+          remaining.set(mid, left - 1);
+        }
       }
       // 队列里有而时间线没有的（新加的）追加到队尾
       for (let i = 0; i < this.queue.length; i++) {
         const s = this.queue[i];
-        if (s != null && this.timelineIndexOf(s) < 0) expected.push(s);
+        const mid = this.mediaIdOf(s);
+        const left = remaining.get(mid) ?? 0;
+        if (left > 0) {
+          expected.push(s);
+          remaining.set(mid, left - 1);
+        }
       }
       // 兜底与顺序分支同口径：当前曲不在组装结果里（异常态/绕过页面守卫的
       // 编辑路径）也要留在时间线上，否则原生衔接丢锚
@@ -2288,6 +2390,9 @@ class PlayerStore {
 
   private async ensurePlayback(): Promise<void> {
     if (this.current == null) return;
+    uni.$emit("qt-music-play-intent");
+    // Sleep stop releases the clock while retaining the track for explicit resume.
+    this.startProgressClock();
     // 手动按播放 = 明确意图：重开自动切歌熔断，消化掉之前的暂停意图
     this.autoNext = true;
     this.failStreak = 0;
@@ -2387,6 +2492,11 @@ class PlayerStore {
    */
   stopForExit(): void {
     this.playSeq++;
+    this.pauseIntentAt = Date.now();
+    if (this.recoverTimer != null) {
+      clearTimeout(this.recoverTimer);
+      this.recoverTimer = null;
+    }
     this.listenSession.resetSample();
     this.stopProgressClock();
     this.playing = false;
@@ -2417,7 +2527,7 @@ class PlayerStore {
     await useListenStatsStore().clear();
   }
 
-  next(auto: boolean = false, failure = false): void {
+  next(auto: boolean = false, failure = false, radioRequest = false): void {
     logMsg(
       "[QT Media] next() auto=" + auto +
       " mode=" + this.mode +
@@ -2426,13 +2536,24 @@ class PlayerStore {
     );
     if (this.current == null) return;
     if (auto && this.sleepStopAfterCurrent) {
-      this.sleepStopAfterCurrent = false;
       this.exitAfterSleep();
+      return;
+    }
+    // Page buttons, swipes, notification controls and EOF all enter here.
+    // Radio's final dispatch bypasses the delegate to avoid recursive skips.
+    if (this.radioActive && !radioRequest && this.radioNextHandler != null) {
+      void this.radioNextHandler(auto, failure).catch((error) => logMsgWarn("[radio] 下一首失败：" + error));
       return;
     }
     // 单曲循环但用户指定了「下一首播放」时不进这段原地重播（2026-10-30）：
     // 锁要抢在 repeat-one 前面，见下面的锁定分支
     if (this.mode == "single" && auto && !failure && this.lockedNextMid.length == 0) {
+      // 远端 Seek 是异步命令，结束后紧接 resume 会拿旧曲末位置重装载。
+      // 明确从零重推当前曲；不依赖电视支持 Seek，也不复用已结束的 URI。
+      if (audioPlayer.isDlnaActive()) {
+        void this.play(this.current, [], false, true);
+        return;
+      }
       this.listenSession.start(this.mediaIdOf(this.current!));
       // 单曲循环且播完自动重播：走 store 的 seek（同步写进度 + 冻结窗口），
       // 否则原生位置回跳到 0 会被「小幅倒退」过滤吞掉，进度条会一直停在末尾。
@@ -2526,6 +2647,14 @@ class PlayerStore {
       logMsg("[QT Media] 忽略不再属于当前原生条目的切歌事件 → " + mediaId);
       return;
     }
+    // Manual skips keep the timer armed. Natural repeat-one transitions must
+    // consume it too, before the same-song early return or next-song bookkeeping.
+    if (naturalEnd && this.sleepStopAfterCurrent) {
+      this.skipNextEndedAt = Date.now();
+      this.finishListenSession();
+      this.exitAfterSleep();
+      return;
+    }
     // 「下一首播放」一次性指示：真换歌就收（顺着时间线衔接到锁定的那首 = 完成，
     // 被别的路径带到别处 = 过期）。同曲事件（重定位/单曲重播）必须放行，否则一次
     // seek 就把锁冲掉了。单曲循环为走到它临时放开过循环，播到后按模式收回（2026-10-30）
@@ -2596,21 +2725,16 @@ class PlayerStore {
     // 不在 pushTimeline 里逐条算（那会把入队变成 O(队列×收藏总表)）
     this.refreshNativeRating();
     this.syncSongExtras(song);
-    if (this.sleepStopAfterCurrent) {
-      this.sleepStopAfterCurrent = false;
-      this.exitAfterSleep();
-      return;
-    }
     // 无缝播放：换歌成功后接着预热再下一首（链式预热，保证长播不中断）
     this.preloadNextUrl();
   }
 
   /** 「自然播到头」但位置离歌曲元数据时长还差 10s 以上 = 内容提前结束
    *（截断流/坏缓存被 media3 视为正常播完；用元数据时长判定而非 this.duration，
-   *  后者可能已被原生实际流时长污染）。刚点歌（pos=0）不算。 */
+   *  后者可能已被原生实际流时长污染）。刚点歌（pos=0）不算；投屏由接收端确认曲终，不用手机进度二次判定。 */
   private endedTooEarly(song: Song): boolean {
     const meta = song.duration != null ? song.duration : 0;
-    return meta > 30 && this.progress > 0 && this.progress < meta - 10;
+    return meta > 30 && this.progress > 0 && this.progress < meta - 10 && !audioPlayer.isDlnaActive();
   }
 
   /**
@@ -2621,14 +2745,20 @@ class PlayerStore {
    */
   private tryRecoverEarlyEnd(song: Song): boolean {
     const key = song.platform + ":" + song.id;
-    if (this.earlyEosKey == key) {
+    // 换了歌，或这次断点比上次往后推进了 10s 以上 = 新断点，重新给额度
+    if (this.earlyEosKey != key || this.progress > this.earlyEosAt + 10) {
+      this.earlyEosKey = key;
+      this.earlyEosCount = 0;
+    }
+    if (this.earlyEosCount >= 2) {
       logMsg(
         "[QT Player] 重放后仍提前结束（疑似试听片段/截断源），放行正常衔接: " +
           key
       );
       return false;
     }
-    this.earlyEosKey = key;
+    this.earlyEosCount += 1;
+    this.earlyEosAt = this.progress;
     const meta = song.duration != null ? song.duration : 0;
     logMsg(
       "[QT Player] 检测到提前结束（播到 " +
@@ -2657,6 +2787,8 @@ class PlayerStore {
    * 3. 仍失败：进失败处理（自动下一首标识开着就切下一首，连续 5 首熔断 + 通知栏）。
    */
   private handlePlaybackError(): void {
+    // A late native failure cannot undo an explicit pause or sleep stop.
+    if (!this.playing && this.pauseIntentAt > 0) return;
     this.listenSession.resetSample();
     const song = this.current;
     const policyError = song != null ? this.policyBlockedMap.get(this.mediaIdOf(song)) : null;
@@ -2744,6 +2876,7 @@ class PlayerStore {
         this.play(sub);
       })
       .catch((_e: any) => {
+        if (!valid()) return;
         logMsg("[QT Player] 本地歌替身链搜索失败，跳下一首：" + song.name);
         this.skipAfterFailure();
       });
@@ -2796,7 +2929,9 @@ class PlayerStore {
         "）"
     );
     const scheduledAt = Date.now();
+    const revision = this.playSeq;
     setTimeout(() => {
+      if (revision != this.playSeq) return;
       // 期间用户可能已切歌：只在仍是当前曲时才重推
       const cur = this.current;
       if (cur == null || cur.id != song.id || cur.platform != song.platform) return;
@@ -2834,22 +2969,25 @@ class PlayerStore {
     // - 弱网退避打满（retryStalled）：autoNext 本来就是 true，此时**必须真的
     //   取一次链**才能知道网络恢复没有，不能顺手重放又白等一轮。
     const wasBreakerOpen = !this.autoNext;
+    const revision = this.playSeq;
+    const valid = (): boolean => revision == this.playSeq && this.current != null && this.current.id == song.id && this.current.platform == song.platform;
     this.probeStartedAt = Date.now();
     let delay = RECOVERY_PROBE_BASE_MS;
     let attempt = 0;
     const probe = (): void => {
+      if (!valid()) return;
       attempt += 1;
       this.recoverTimer = setTimeout(() => {
         this.recoverTimer = null;
-        const cur = this.current;
         // 用户已经手动播了 / 换了歌：不介入
-        if (cur == null || cur.id != song.id || cur.platform != song.platform) return;
+        if (!valid()) return;
         if (wasBreakerOpen && this.autoNext) {
           this.probeDone(attempt);
           return;
         }
         this.fetchUrlWithTimeout(song, URL_FETCH_BUDGET_MS)
           .then((res: { url: string; stalled: boolean }) => {
+            if (!valid()) return;
             if (res.url.length > 0) {
               logMsg("[QT Player] 第" + attempt + "次恢复探测成功，重开自动切歌");
               this.probeDone(attempt);
@@ -2857,7 +2995,7 @@ class PlayerStore {
             }
             this.scheduleProbeNext(probe, attempt, delay);
           })
-          .catch(() => this.scheduleProbeNext(probe, attempt, delay));
+          .catch(() => { if (valid()) this.scheduleProbeNext(probe, attempt, delay); });
       }, delay) as number;
       delay = Math.min(delay * 2, RECOVERY_PROBE_MAX_MS);
     };
@@ -3092,6 +3230,19 @@ class PlayerStore {
     if (this.mode == "single") audioPlayer.setRepeatMode(2);
     this.persist();
     qtShowToast({ title: "已设为下一首播放", icon: "none" });
+  }
+
+  /** 清理排队歌曲时保留当前音频、进度和暂停态，不重新 play。 */
+  keepCurrentOnly(): void {
+    const current = this.current;
+    if (current == null) return;
+    // 退出推荐会话但保留此刻在播曲，避免后台补歌重新填满队列。
+    if (this.radioActive) this.endRadio(false);
+    this.queue = [current];
+    this.lockedNextMid = "";
+    this.syncTimeline();
+    this.syncRepeatMode();
+    this.persist();
   }
 
   addToQueue(song: Song): void {

@@ -17,6 +17,8 @@
  * services/daily-recommend.ts，这里只负责把 messages 发出去、把 content 取回来。
  */
 
+import { rawExternalRequest } from "@/services/http";
+
 export type AiProviderProtocol = "openai" | "openai-responses" | "anthropic" | "gemini";
 
 export interface AiProviderProfile {
@@ -422,6 +424,23 @@ export function aiLocalChat(messages: AiLocalMessage[], temperature: number = 0.
       },
     });
   });
+}
+
+/** Subtitle jobs pin their provider at start and expose the transport for cancellation. */
+export async function aiSubtitleChat(profile: AiProviderProfile, messages: AiLocalMessage[], onTask: (task: RequestTask) => void): Promise<string> {
+  const model = activeModelOf(profile);
+  if (model.length == 0) throw new Error("请先在 AI 与模型中选择翻译模型");
+  const req = buildChatRequest(profile, model, firstKeyOf(profile), messages, 0.2);
+  if (req == null) throw new Error("翻译接口地址为空");
+  const response = await rawExternalRequest({
+    url: req.url, method: "POST", data: req.data, headers: req.header,
+    timeoutMs: REQUEST_TIMEOUT_MS, sslVerify: !profile.skipCertVerify, onTask,
+  });
+  if (response.statusCode < 200 || response.statusCode >= 300) throw new Error("翻译服务返回 HTTP " + response.statusCode + "，已保留完成的译文");
+  if (response.bodyText.length > 512000) throw new Error("翻译结果过大，原文和已完成的译文已保留");
+  const reply = parseChatReply(profile.protocol, response.bodyText);
+  if (reply == null || reply.content.trim().length == 0) throw new Error("翻译服务未返回正文");
+  return reply.content;
 }
 
 /** 拉模型列表（openai 家族 GET {root}/v1/models；gemini GET {root}/v1beta/models）。

@@ -10,6 +10,8 @@
  * 以及纯本地逻辑（播放地址缓存、歌单分享链接解析）。
  */
 import { apiRequest, parseJsonToUtso, resolveUrl } from "./http";
+import { parseAccountFmOptions } from "./fm-options";
+import type { AccountFmOptions } from "./fm-options";
 import { getPlayUrlByEngineResult, invokeSource } from "./source-engine";
 import type { PlayUrlLine } from "./source-engine";
 import { activeMetaPack, ensureLocalStateRestored, localState, packs } from "./source-bundle-fs";
@@ -193,6 +195,8 @@ export type RegistrySource = {
   playlistSorts?: RegistrySort[];
   /** Account supply is opt-in: absent or non-boolean declarations never grant support. */
   accountRecommendations?: { daily?: boolean; fm?: boolean };
+  /** Absent/invalid catalogs never expose or send platform mode controls. */
+  accountFmOptions?: AccountFmOptions;
   /** 账号登录能力（v9 起下发；未声明 = 该源不支持账号登录，不显示登录入口） */
   auth?: RegistryAuthCaps;
 };
@@ -752,6 +756,11 @@ export class MusicApi {
             daily: rawAccountRecommendations.get("daily") === true,
             fm: rawAccountRecommendations.get("fm") === true,
           };
+        }
+        const rawFmOptions = item.get("accountFmOptions") as UTSJSONObject | null;
+        if (rawFmOptions != null && src.accountRecommendations?.fm === true) {
+          const options = parseAccountFmOptions(rawFmOptions);
+          if (options != null) src.accountFmOptions = options;
         }
         // 账号登录能力（v9 契约，{methods,domains}）：旧包没有时保持
         // undefined（= 不支持登录，账号页不显示该源的登录入口）。

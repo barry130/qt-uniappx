@@ -2351,10 +2351,10 @@ export function parsePicks(raw: string, poolSize: number): ParsedPicks {
   let data: any | null = null;
   try {
     data = JSON.parse(json) as any | null;
-  } catch {
+  } catch (e) {
     try {
       data = JSON.parse(repairJsonText(json)) as any | null;
-    } catch {
+    } catch (e) {
       // 结构都读不出来（例如理由里没转义的引号把字符串截断了）：捞序号总比整批作废强
       const picks = salvagePicks(raw, poolSize);
       if (picks.length == 0) {

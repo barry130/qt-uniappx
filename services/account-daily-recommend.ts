@@ -193,7 +193,7 @@ function pruneCache(): void {
   try {
     const cache = parseCache(raw);
     if (retiredGeneration != null || cache == null || !cacheCurrent(cache)) removeCache(raw, (): boolean => slotOwnerCurrent(choice, revision, token));
-  } catch { removeCache(raw, (): boolean => slotOwnerCurrent(choice, revision, token)); }
+  } catch (e) { removeCache(raw, (): boolean => slotOwnerCurrent(choice, revision, token)); }
 }
 function assertCurrent(choice: RecommendationChoice, revision: number, date: string, token: number, context?: AccountRecommendationContext): void {
   if (choice.origin != "account" || !recommendationChoiceCurrent("daily", choice, revision)) {
@@ -250,7 +250,7 @@ export async function loadAccountTodayResult(choice: RecommendationChoice, revis
     const context = await prepareAccountRecommendationContext(choice.sourceId, "daily");
     assertCurrent(choice, revision, date, token, context);
     return cachedFor(context, choice, revision, date, token, onCurrent);
-  } catch {
+  } catch (e) {
     removeCache(before, (): boolean => slotOwnerCurrent(choice, revision, token));
     return null;
   }

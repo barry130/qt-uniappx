@@ -5,6 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import { verify } from 'node:crypto';
 import { preprocessPlatform } from './platform-preprocess.mjs';
+import { listFixture } from './check-tv-list-hosts.mjs';
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 const noop = () => {};
 const defer = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
@@ -53,6 +54,38 @@ await check('failure advances in single-repeat mode and does not seek/resume the
   const host = Object.create(PlayerStore.prototype), a = song('a'), b = song('b');
   Object.assign(host, { current: a, queue: [a, b], autoNext: true, failStreak: 0, mode: 'single', lockedNextMid: '', sleepStopAfterCurrent: false, seek: () => events.push('seek'), play: s => events.push(s.id) });
   host.skipAfterFailure(); assert.deepEqual(events, ['b']);
+});
+await check('phone playback retries a truncated stream at its breakpoint twice, then skips without counting a completion', async () => {
+  const invalidations = [];
+  const host = await listFixture({ initialStorage: { 'qt-gapless': false },
+    apiOverrides: { invalidatePlayUrl: track => invalidations.push(track.id) } });
+  const calls = name => host.nativeCalls.filter(call => call.name === name);
+  const notify = (name, ...args) => calls(name).at(-1).args[0](...args);
+  try {
+    host.player.restore(); host.audio.audioPlayer.setGapless(false);
+    host.player.mode = 'sequence';
+    const songs = ['A', 'B'].map(id => ({ ...song(id), duration: 60 }));
+    await host.player.play(songs[0], songs); await host.flush();
+    const stats = host.load('stores/listen-stats.ts').useListenStatsStore();
+    const completed = id => stats.songs.find(row => row.song.id === id)?.completed ?? 0;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      host.clock.advance(1000);
+      notify('audioOnTimeUpdate', 20, 20);
+      assert.equal(host.player.progress, 20);
+      notify('audioOnEnded'); await host.flush();
+      const [items, index, autoPlay, position] = calls('audioSetPlaylist').at(-1).args;
+      assert.equal(items[index].mediaId, attempt < 2 ? 'wyy:A' : 'wyy:B');
+      assert.equal(autoPlay, true);
+      assert.equal(position, attempt < 2 ? 20 : 0);
+      assert.equal(completed('A'), 0);
+    }
+    assert.deepEqual(calls('audioEvictSongCache').map(call => call.args[0]), ['wyy:A', 'wyy:A']);
+    assert.deepEqual(invalidations, ['A', 'A']);
+    host.clock.advance(1000);
+    notify('audioOnTimeUpdate', 59, 60); notify('audioOnEnded'); await host.flush();
+    assert.equal(host.player.current.id, 'A');
+    assert.equal(completed('B'), 1);
+  } finally { await host.close(); }
 });
 await check('restored current is the exact saved queue occurrence', () => {
   const restore = between(playerSource, '      const queueArr = obj.get("queue")', '\n      const progress = obj.get("progress")');
@@ -223,5 +256,53 @@ await check('fallback timeline starts local audio and resolves remote audio', ()
   assert.equal(resolves, 1); audio.resolveDone('qq:b', 'https://audio.invalid/b'); assert.equal(plays, 2);
   audio.stop(); audio.resolveDone('qq:b', 'https://audio.invalid/stale');
   assert.equal(plays, 2); assert.equal(audio.currentMediaId(), '');
+});
+for (const setting of ['', 'false', 'invalid', 'true']) {
+  for (const fm of [false, true]) {
+    await check(`startup playback setting=${setting || 'missing'}, fm=${fm}`, async () => {
+      const storage = new Map(), actions = [];
+      storage.set('qt-playback-auto-play-on-startup', setting);
+      if (fm) storage.set('qt-radio-resume-on-restart', '1');
+      const player = { current: song('saved'), queue: [song('saved')], progress: 37.5,
+        playing: false, radioActive: fm, resume: () => actions.push('music') };
+      const startup = load(read('services/playback-preferences.ts') + '\n' + read('services/startup-playback.ts'),
+        ['resumeStartupPlayback', 'startupAutoplayEnabled', 'setStartupAutoplay'], {
+          RADIO_RESUME_KEY: 'qt-radio-resume-on-restart',
+          uni: { getStorageSync: key => storage.get(key) ?? '', removeStorageSync: key => storage.delete(key),
+            setStorageSync: (key, value) => storage.set(key, value) },
+          usePlayerStore: () => player, useRadioStore: () => ({ restoreSession: () => { actions.push('restore-fm'); return true; } }),
+        });
+      assert.equal(startup.startupAutoplayEnabled(), setting === 'true');
+      await startup.resumeStartupPlayback();
+      await startup.resumeStartupPlayback();
+      const expected = [...(fm ? ['restore-fm'] : []), ...(setting === 'true' ? ['music'] : [])];
+      assert.deepEqual(actions, expected);
+      assert.equal(player.current.id, 'saved');
+      assert.equal(player.progress, 37.5);
+      assert.equal(player.radioActive, fm);
+      startup.setStartupAutoplay(true);
+      assert.equal(startup.startupAutoplayEnabled(), true);
+      startup.setStartupAutoplay(false);
+      assert.equal(startup.startupAutoplayEnabled(), false);
+      assert.deepEqual(actions, expected);
+    });
+  }
+}
+await check('startup storage failure stays silent and live music is not restarted', async () => {
+  for (const storageFails of [false, true]) {
+    const actions = [];
+    const startup = load(read('services/playback-preferences.ts') + '\n' + read('services/startup-playback.ts'),
+      ['resumeStartupPlayback'], {
+        RADIO_RESUME_KEY: 'qt-radio-resume-on-restart',
+        uni: {
+          getStorageSync: () => { if (storageFails) throw new Error('storage unavailable'); return 'true'; },
+          removeStorageSync: noop,
+        },
+        usePlayerStore: () => ({ playing: true, current: song('live'), resume: () => actions.push('music') }),
+        useRadioStore: () => ({ start: async () => actions.push('fm') }),
+      });
+    await startup.resumeStartupPlayback();
+    assert.deepEqual(actions, []);
+  }
 });
 console.log('playback/signature: ' + passed + ' checks passed');

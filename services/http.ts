@@ -41,6 +41,79 @@ export function downloadPublicCover(url: string): Promise<string> {
 }
 
 /**
+ * 第三方裸文件下载：不带账号或 astral 标头；实际文件位置只以 tempFilePath 为准。
+ * filePath 是请求的保存位置，不能代替成功回包的真实路径。
+ * onProgress 按需上报字节进度（receivedBytes/totalBytes，总长未知时 totalBytes=0）；
+ * onTask 按需交出 DownloadTask（调用方保存后可 abort() 取消；不传则句柄丢弃）。
+ */
+export function downloadExternalFile(options: {
+  url: string;
+  filePath: string;
+  timeoutMs?: number;
+  onProgress?: (receivedBytes: number, totalBytes: number) => void;
+  onTask?: (task: any) => void;
+  success: (result: { statusCode: number; tempFilePath: string }) => void;
+  fail: (error: { errMsg: string }) => void;
+}): void {
+  const task = uni.downloadFile({
+    url: options.url,
+    filePath: options.filePath,
+    timeout: options.timeoutMs ?? 120000,
+    success: (res) => options.success({ statusCode: res.statusCode, tempFilePath: res.tempFilePath ?? "" }),
+    fail: (err) => options.fail({ errMsg: err.errMsg ?? "download-failed" }),
+  });
+  if (options.onTask != null) options.onTask(task);
+  const onProgress = options.onProgress;
+  if (onProgress != null && task != null) {
+    task.onProgressUpdate((res: any): void => {
+      onProgress(res.loaded ?? 0, res.total ?? 0);
+    });
+  }
+}
+
+/**
+ * 统一网络层之外的第三方裸请求出口（识曲 Shazam/ASR、播客字幕文稿、RSS 文本等）。
+ * 语义契约（与 AGENTS.md 网络规则对齐）：
+ * - 绝不注入 astral 客户端系统头（X-App-Ut / X-App-Version / X-Device / X-OS），
+ *   也绝不携带 satoken——调用方自定义头原样上送，第三方/预签名端点不受污染。
+ * - 不做 QtRestResp 解包与业务码判断：任何 HTTP 状态（含 4xx/5xx）都 resolve，
+ *   由调用方自行判 statusCode 并解析 bodyText。
+ * - dataType 固定 "text"：响应体原样字符串，避免端上隐式 JSON parse 对非 JSON
+ *   响应（VTT/SRT/RSS/错误页）打解析错误日志。
+ * - 仅网络层失败 reject（Error.message = uni.request 的 errMsg），语义与直连
+ *   uni.request 的 fail 回调一致。
+ */
+export function rawExternalRequest(options: {
+  url: string;
+  method?: "GET" | "POST";
+  data?: any;
+  headers?: any;
+  timeoutMs?: number;
+  sslVerify?: boolean;
+  onTask?: (task: RequestTask) => void;
+}): Promise<{ statusCode: number; bodyText: string }> {
+  return new Promise<{ statusCode: number; bodyText: string }>((resolve, reject) => {
+    const task = uni.request({
+      url: options.url,
+      method: options.method ?? "GET",
+      data: options.data ?? null,
+      header: options.headers ?? null,
+      timeout: options.timeoutMs ?? 30000,
+      sslVerify: options.sslVerify ?? true,
+      dataType: "text",
+      success: (res) => {
+        const bodyText = typeof res.data == "string" ? (res.data as string) : JSON.stringify(res.data);
+        resolve({ statusCode: res.statusCode, bodyText });
+      },
+      fail: (err) => {
+        reject(new Error(err.errMsg ?? "request-failed"));
+      },
+    });
+    if (options.onTask != null) options.onTask(task);
+  });
+}
+
+/**
  * 日志用的 URL：去掉 query（? 之后）。
  * 失败日志是 ERROR 级、必落盘且在日志页可见，query 里常带分页/筛选参数
  * （甚至会带搜索词），落盘只保留 path——排障要的路由形状和路径 ID 都在。

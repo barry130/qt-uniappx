@@ -128,7 +128,8 @@ export function accountRecommendationFixture() {
     sourcePlayQualityOf: (_source, fallback) => fallback, sourceDownloadQualityOf: (_source, fallback) => fallback, sourcePlayQualityForNetwork: (_source, fallback) => fallback, sourceDownloadQualityForNetwork: (_source, fallback) => fallback, setSourcePlayQualityForNetwork: noop, setSourceDownloadQualityForNetwork: noop, NETWORK_KIND_WIFI: 'wifi', NETWORK_KIND_CELLULAR: 'cellular',
     setSourcePlayQuality: noop, setSourceDownloadQuality: noop,
   };
-  const { musicApi } = loadProduction('services/music-api.ts', { ...host, ...fs, ...engine, ...auth, ...quality, ...logger,
+  const fmOptions = loadProduction('services/fm-options.ts', host);
+  const { musicApi } = loadProduction('services/music-api.ts', { ...host, ...fs, ...engine, ...auth, ...quality, ...logger, ...fmOptions,
     qtDiag: noop, isLoggedIn: () => false, apiRequest: () => { throw new Error('Network is forbidden'); },
   }, ['musicApi']);
   const sourceStore = loadProduction('stores/source.ts', { ...host, ...logger, reactive: Vue.reactive });
@@ -138,7 +139,7 @@ export function accountRecommendationFixture() {
     useDownloadsStore: () => ({ downloadQuality: '320' }),
   });
   const choice = loadProduction('stores/recommendation-source.ts', { ...host, createPinia, defineStore });
-  const service = loadProduction('services/account-recommendation.ts', { ...host, ...fs, ...engine, ...auth, ...choice, useSourceRegistryStore });
+  const service = loadProduction('services/account-recommendation.ts', { ...host, ...fs, ...engine, ...auth, ...choice, ...fmOptions, useSourceRegistryStore });
   const hold = (name, count = 1) => state.holds.set(name, (state.holds.get(name) ?? 0) + count);
   const pending = name => state.pending.find(entry => entry.name === name && !entry.finished);
   const saveAccount = async (source = 'wyy', id = 'A') => {
@@ -148,7 +149,7 @@ export function accountRecommendationFixture() {
     await drain();
   };
   const ready = async () => { assert.equal(await engine.ensureDataEngine(), true); await useSourceRegistryStore().ensure(); await drain(); };
-  return { state, storage, events, timers, logs, uni, policy, engine, auth, musicApi, registry: useSourceRegistryStore(), choice, service,
+  return { state, storage, events, timers, logs, uni, policy, engine, auth, musicApi, fmOptions, registry: useSourceRegistryStore(), choice, service,
     hold, pending, finish: (entry, value = defaultResult(entry)) => finish(entry, value), fail, ready, saveAccount, drain, advance };
 }
 
@@ -156,6 +157,34 @@ async function runChecks() {
   let passed = 0;
   const check = async (name, run) => { await run(); passed++; console.log('PASS ' + name); };
   const accountCalls = f => f.state.calls.filter(entry => entry.name === 'accountDailySongs' || entry.name === 'accountFmNext');
+  await check('registered FM selection reaches invokeSource and requires an exact normalized echo; legacy packages stay unchanged', async () => {
+    const f = accountRecommendationFixture(); await f.ready(); await f.saveAccount();
+    const context = await f.service.prepareAccountRecommendationContext('wyy', 'fm');
+    const legacy = await f.service.fetchAccountFmNext(context);
+    assert.equal(Object.hasOwn(accountCalls(f).at(-1).args, 'selection'), false);
+    assert.equal(Object.hasOwn(legacy, 'selection'), false);
+    await assert.rejects(f.service.fetchAccountFmNext(context, undefined, null, { mode: 'small', scene: 'style' }), /ACCOUNT_RECOMMENDATIONS_INVALID_ARGS/);
+    const catalog = { defaultMode: 'normal', modes: [{ id: 'normal', name: '发现', defaultScene: 'taste',
+      scenes: [{ id: 'taste', name: '口味相似' }, { id: 'style', name: '风格相似' }], sceneLabel: '推荐范围' }, { id: 'small', name: '小众' }] };
+    f.state.registryPayload.sources[0].accountFmOptions = catalog; await f.registry.refresh();
+    assert.deepEqual(plain(f.registry.catalog[0].accountFmOptions), catalog);
+    await assert.rejects(f.service.fetchAccountFmNext(context, undefined, null, { mode: 'small', scene: 'style' }), /ACCOUNT_RECOMMENDATIONS_INVALID_ARGS/);
+    f.hold('accountFmNext');
+    const selected = { mode: 'normal', scene: 'style' };
+    const request = f.service.fetchAccountFmNext(context, 'old-cursor', null, selected); await drain();
+    selected.mode = 'small'; selected.scene = 'taste';
+    const pending = f.pending('accountFmNext');
+    assert.deepEqual(pending.args, { source: 'wyy', accountId: 'A', cursor: 'old-cursor', selection: { mode: 'normal', scene: 'style' } });
+    f.finish(pending, { source: 'wyy', kind: 'fm', accountId: 'A', items: [rawSong()], fetchedAt: 123, selection: { mode: 'normal', scene: 'style' } });
+    assert.deepEqual(plain((await request).selection), { mode: 'normal', scene: 'style' });
+    for (const echo of [undefined, { mode: 'normal', scene: 'taste' }, { mode: 'normal', scene: 'style', ignored: true }]) {
+      f.hold('accountFmNext');
+      const bad = f.service.fetchAccountFmNext(context, undefined, null, { mode: 'normal', scene: 'style' });
+      const rejected = assert.rejects(bad, /ACCOUNT_RECOMMENDATIONS_MALFORMED_RESPONSE/); await drain();
+      f.finish(f.pending('accountFmNext'), { source: 'wyy', kind: 'fm', accountId: 'A', items: [], fetchedAt: 123, ...(echo === undefined ? {} : { selection: echo }) });
+      await rejected;
+    }
+  });
   await check('prepare/fetch wait for the successful meta setAuth ACK and pass only source/accountId', async () => {
     const f = accountRecommendationFixture(); await f.ready(); f.hold('setAuth');
     const saving = f.saveAccount(); await drain();

@@ -20,7 +20,7 @@ const context=vm.createContext({console,collectionStorageKey:k=>k,UTSJSONObject:
   uni:{getStorageSync:k=>storage.get(k)??(k.includes('local-audio')?library:''),setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),getNetworkType:o=>o.success({networkType:network})},
   useDownloadsStore:()=>({items:downloads,find:s=>downloads.find(d=>d.song.id===s.id&&d.song.platform===s.platform)}),
   statLocalFile:p=>files.has(p)?100:-1,logMsg:noop,logMsgWarn:noop,qtShowToast:noop,preferredSource:()=>null,
-  STATE_KEY:'state',PROGRESS_KEY:'progress',DEFAULT_FAV_KEY:'fav',PRELOAD_TTL_MS:300000,
+  STATE_KEY:'state',PROGRESS_KEY:'progress',DEFAULT_FAV_KEY:'fav',PRELOAD_TTL_MS:300000,RADIO_RESUME_KEY:'qt-radio-resume-on-restart',
   audioPlayer:{setRepeatMode:n=>calls.push(['repeat',n]),stop:()=>calls.push(['stop']),getGapless:()=>true,preloadTrack:p=>calls.push(['preload',p])},
 });
 const source=read('stores/player.ts');
@@ -62,12 +62,15 @@ await check('mobile gapless does not fetch next online audio; Wi-Fi uses one gua
   network='wifi';p.warmNextOnlineUrl(next);assert.equal(calls.filter(x=>x[0]==='preload').length,1);
   p.warmNextOnlineUrl(song('2'));assert.equal(calls.filter(x=>x[0]==='preload').length,1);
 });
-for(const empty of [false,true])await check('FM cold start restores ordinary queue/mode/position, paused, empty='+empty,()=>{
+for(const empty of [false,true])await check('FM cold start keeps its queue and position paused; exit restores ordinary snapshot, empty='+empty,()=>{
   const p=host();const a=song('ordinary');p.current=empty?null:a;p.queue=empty?[]:[a];p.progress=empty?0:37.5;p.duration=200;p.playing=true;p.lockedNextMid='wyy:later';
   p.beginRadio();assert.equal(p.radioActive,true);assert.equal(p.mode,'sequence');
-  p.current=song('fm');p.queue=[p.current];p.progress=80;p.persist();
+  p.current=song('fm');p.queue=[p.current];p.progress=80;p.radioReady=true;p.persist();
   storage.set('progress',JSON.stringify({key:'wyy:ordinary',progress:150}));
   const fresh=host();fresh.loadState();
+  assert.equal(fresh.radioActive,true);assert.equal(fresh.mode,'sequence');assert.equal(fresh.current.id,'fm');
+  assert.equal(fresh.progress,80);assert.equal(fresh.playing,false);
+  fresh.endRadio();
   assert.equal(fresh.radioActive,false);assert.equal(fresh.mode,'random');assert.equal(fresh.queue.length,empty?0:1);
   if(!empty){assert.equal(fresh.current.id,'ordinary');assert.equal(fresh.progress,37.5);}
   assert.equal(fresh.playing,false);assert.equal(fresh.lockedNextMid,'wyy:later');

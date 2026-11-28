@@ -136,6 +136,9 @@ class DesktopLyricService {
    * 需要在换歌时显式推空串清掉上一首的时间轴，不能只在有词的时候推。
    */
   private rawLrc: string = "";
+  /** 广播实时字幕接管桌面歌词时，暂停普通歌曲歌词的进度推送。 */
+  private liveCaptionMode: boolean = false;
+  private liveCaptionText: string = "";
 
   private markSwitched(): void {
     this.lastSwitchAt = Date.now();
@@ -749,6 +752,10 @@ class DesktopLyricService {
   }
 
   private pushActiveLine(progress: number): void {
+    if (this.liveCaptionMode) {
+      this.updateLiveCaption(this.liveCaptionText);
+      return;
+    }
     if (this.lines.length == 0) return;
     // 歌词偏移与播放页同口径：判定用「进度 - 偏移」，正偏移 = 歌词延后出现
     // （见 stores/lyric-offset.ts 头部与 qt-pc PlayingPage.tsx:106 的
@@ -776,6 +783,33 @@ class DesktopLyricService {
     // #endif
   }
 
+  /** 广播实时字幕的唯一写入口；未开启桌面歌词时安全忽略。 */
+  updateLiveCaption(text: string): void {
+    const value = text.trim();
+    if (!this.liveCaptionMode) this.lyricEpoch += 1;
+    this.liveCaptionMode = true;
+    this.liveCaptionText = value;
+    if (!this.on) return;
+    // #ifdef APP-ANDROID || APP-HARMONY
+    audioLyricUpdate(value.length > 0 ? value : "正在等待广播字幕…", "");
+    // #endif
+  }
+
+  /** 广播停止后恢复当前歌曲歌词。 */
+  clearLiveCaption(): void {
+    if (!this.liveCaptionMode) return;
+    this.liveCaptionMode = false;
+    this.liveCaptionText = "";
+    this.loadedKey = "";
+    this.lastLineIndex = -2;
+    if (this.on) {
+      // #ifdef APP-ANDROID || APP-HARMONY
+      audioLyricUpdate("等待播放", "");
+      // #endif
+      this.loadLyricForCurrent();
+    }
+  }
+
   /** 当前歌曲的 key（无歌为空串）：异步取词回来后用它判断结果是否已过期 */
   private currentSongKey(): string {
     const current: Song | null = usePlayerStore().current;
@@ -783,6 +817,10 @@ class DesktopLyricService {
   }
 
   private async loadLyricForCurrent(): Promise<void> {
+    if (this.liveCaptionMode) {
+      this.updateLiveCaption(this.liveCaptionText);
+      return;
+    }
     const player = usePlayerStore();
     const current: Song | null = player.current;
     if (current == null) {
@@ -854,7 +892,7 @@ class DesktopLyricService {
         }
       }
       // 取词期间切了歌或换了歌词来源：本次结果作废，不能把上一首/上一来源的歌词推给悬浮窗
-      if (this.active && this.currentSongKey() == key && this.lyricEpoch == epoch) {
+      if (this.active && !this.liveCaptionMode && this.currentSongKey() == key && this.lyricEpoch == epoch) {
         // 有逐字就按逐字行渲染（自带时间轴、行文本由词拼出），没有就解析普通 LRC ——
         // 与播放页同口径。逐字在这里不做逐词染色：原生窗只有一个 TextView 且是按行推的
         // （行变化才推一次，见 pushActiveLine），没有逐帧刷新的通道，染色无从落地。
@@ -900,7 +938,7 @@ class DesktopLyricService {
       // 一次瞬时的取词异常就让这首歌直到切走为止都停在「暂无歌词」
       // （2026-11-03 审阅 R4）。
       this.loadedKey = "";
-      if (this.active && this.currentSongKey() == key && this.lyricEpoch == epoch) {
+      if (this.active && !this.liveCaptionMode && this.currentSongKey() == key && this.lyricEpoch == epoch) {
         this.lines = [];
         this.lastLineIndex = -2;
         this.syncLrc("");

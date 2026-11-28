@@ -7,6 +7,8 @@ import { ensureDataEngine, invokeSource, sourceEngineEpoch, sourceMetaRevision, 
 import { activeMetaPack, ensureLocalStateRestored } from "./source-bundle-fs";
 import { sourceEnabled, sourcePolicyRevision } from "./source-policy";
 import { parseJsonToUtso } from "./http";
+import { normalizeAccountFmSelection } from "./fm-options";
+import type { AccountFmOptions, AccountFmSelection } from "./fm-options";
 
 /** No credential, credential hash, native working value or package payload may enter this context. */
 export type AccountRecommendationContext = {
@@ -30,6 +32,7 @@ export type AccountRecommendationBatch = {
   cursor?: string;
   expiresAt?: number;
   exhausted?: boolean;
+  selection?: AccountFmSelection;
 };
 const REQUEST_TIMEOUT_MS = 30000;
 const SOURCE_ID = /^[A-Za-z0-9_-]{1,32}$/;
@@ -77,6 +80,16 @@ function contextIdentityCurrent(context: AccountRecommendationContext): boolean 
 export function accountRecommendationContextCurrent(context: AccountRecommendationContext): boolean {
   return contextIdentityCurrent(context) && sourceMetaAuthAcknowledged(identityOf(context))
     && useSourceRegistryStore().supportsAccountRecommendation(context.sourceId, context.kind);
+}
+/** Catalog data is usable only while the registered FM capability is current. */
+export function accountFmOptionsFor(sourceId: string): AccountFmOptions | null {
+  const registry = useSourceRegistryStore();
+  if (!registry.supportsAccountRecommendation(sourceId, "fm")) return null;
+  const catalog = registry.catalog;
+  for (let i = 0; i < catalog.length; i++) {
+    if (catalog[i].id == sourceId) return catalog[i].accountFmOptions ?? null;
+  }
+  return null;
 }
 function activePackRevision(): string {
   const pack = activeMetaPack();
@@ -184,7 +197,7 @@ function songFromAccount(item: UTSJSONObject, source: string): Song {
   }
   return song;
 }
-function batchFromAccount(raw: string, context: AccountRecommendationContext): AccountRecommendationBatch {
+function batchFromAccount(raw: string, context: AccountRecommendationContext, selection: AccountFmSelection | null = null): AccountRecommendationBatch {
   let response: UTSJSONObject;
   try { response = parseJsonToUtso(raw); } catch (_) { throw failure("MALFORMED_RESPONSE"); }
   if (response == null || typeof response != "object" || Array.isArray(response)) throw failure("MALFORMED_RESPONSE");
@@ -212,6 +225,15 @@ function batchFromAccount(raw: string, context: AccountRecommendationContext): A
     if (typeof exhausted != "boolean") throw failure("MALFORMED_RESPONSE");
     batch.exhausted = exhausted;
   }
+  if (selection != null) {
+    const echo = response.get("selection") as UTSJSONObject | null;
+    if (echo == null || typeof echo != "object" || Array.isArray(echo)) throw failure("MALFORMED_RESPONSE");
+    const keys = UTSJSONObject.keys(echo);
+    const expectedKeys = selection.scene == null ? 1 : 2;
+    if (keys.length != expectedKeys || keys.indexOf("mode") < 0 || (expectedKeys == 2 && keys.indexOf("scene") < 0)
+      || echo.get("mode") !== selection.mode || echo.get("scene") != selection.scene) throw failure("MALFORMED_RESPONSE");
+    batch.selection = selection.scene == null ? { mode: selection.mode } : { mode: selection.mode, scene: selection.scene };
+  }
   return batch;
 }
 function snapshotContext(context: AccountRecommendationContext): AccountRecommendationContext {
@@ -220,10 +242,16 @@ function snapshotContext(context: AccountRecommendationContext): AccountRecommen
     metaRevision: context.metaRevision, policyRevision: context.policyRevision, engineEpoch: context.engineEpoch };
 }
 async function fetchAccount(context: AccountRecommendationContext, kind: RecommendationKind, cursor?: string,
-  extraCurrent: (() => boolean) | null = null): Promise<AccountRecommendationBatch> {
+  extraCurrent: (() => boolean) | null = null, selection?: AccountFmSelection): Promise<AccountRecommendationBatch> {
   if (context == null || context.kind != kind || (cursor != null && typeof cursor != "string")) throw failure("INVALID_ARGS");
   const deadline = Date.now() + REQUEST_TIMEOUT_MS;
   const owned = snapshotContext(context);
+  let requestedSelection: AccountFmSelection | null = null;
+  if (selection !== undefined) {
+    if (kind != "fm") throw failure("INVALID_ARGS");
+    requestedSelection = normalizeAccountFmSelection(accountFmOptionsFor(owned.sourceId), selection);
+    if (requestedSelection == null) throw failure("INVALID_ARGS");
+  }
   const current = (): boolean => {
     try { return Date.now() < deadline && accountRecommendationContextCurrent(owned) && (extraCurrent == null || extraCurrent()); }
     catch (_) { return false; }
@@ -234,12 +262,13 @@ async function fetchAccount(context: AccountRecommendationContext, kind: Recomme
   args.set("source", owned.sourceId);
   args.set("accountId", owned.accountId);
   if (cursor != null) args.set("cursor", cursor);
+  if (requestedSelection != null) args.set("selection", requestedSelection);
   try {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw failure("TIMEOUT");
     const raw = await invokeSource(kind == "daily" ? "accountDailySongs" : "accountFmNext", JSON.stringify([args]), remaining, current);
     if (!current()) throw expiredOrStale();
-    const batch = batchFromAccount(raw, owned);
+    const batch = batchFromAccount(raw, owned, requestedSelection);
     if (!current()) throw expiredOrStale();
     return batch;
   } catch (error) {
@@ -249,6 +278,6 @@ async function fetchAccount(context: AccountRecommendationContext, kind: Recomme
 export function fetchAccountDailySongs(context: AccountRecommendationContext, extraCurrent: (() => boolean) | null = null): Promise<AccountRecommendationBatch> {
   return fetchAccount(context, "daily", undefined, extraCurrent);
 }
-export function fetchAccountFmNext(context: AccountRecommendationContext, cursor?: string, extraCurrent: (() => boolean) | null = null): Promise<AccountRecommendationBatch> {
-  return fetchAccount(context, "fm", cursor, extraCurrent);
+export function fetchAccountFmNext(context: AccountRecommendationContext, cursor?: string, extraCurrent: (() => boolean) | null = null, selection?: AccountFmSelection): Promise<AccountRecommendationBatch> {
+  return fetchAccount(context, "fm", cursor, extraCurrent, selection);
 }

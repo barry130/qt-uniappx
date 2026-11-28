@@ -1,9 +1,8 @@
 /**
  * 私人 FM：复用画像排序，分批推荐，喜欢/不喜欢与下一首反馈继续生效。
  * PlayerStore 持有会话归属及进入前快照，和播放状态同键持久化。
- * 退出恢复普通队列与模式；冷启动结束 FM 并恢复普通队列，保持暂停。
  * 用户另选歌曲/歌单立即让位；旧异步开始请求不得重新接管播放器。
- * 推荐去重仅在本轮有效，上一轮键用于下次避让；不自动恢复旧 FM 推荐会话。
+ * 推荐去重仅在本轮有效，上一轮键用于下次避让（重启后的新会话同样避开上一轮）。
  */
 
 import { reactive } from "vue";
@@ -37,11 +36,16 @@ import {
   accountRecommendationContextCurrent,
   fetchAccountFmNext,
   accountRecommendationErrorMessage,
+  accountFmOptionsFor,
 } from "@/services/account-recommendation";
 import type { AccountRecommendationContext } from "@/services/account-recommendation";
-import { SOURCE_AUTH_CHANGED_EVENT } from "@/services/source-auth";
+import { accountFmSelectionsEqual, normalizeAccountFmSelection, readAccountFmSelection, saveAccountFmSelection } from "@/services/fm-options";
+import type { AccountFmOptions, AccountFmSelection } from "@/services/fm-options";
+import { SOURCE_AUTH_CHANGED_EVENT, readSourceMetaAuthIdentity, sourceMetaAuthCurrent } from "@/services/source-auth";
+import type { SourceMetaAuthIdentity } from "@/services/source-auth";
+import { parseJsonToUtso } from "@/services/http";
 import { SOURCE_PACKS_CHANGED_EVENT } from "@/services/source-update";
-import { SOURCE_POLICY_CHANGED_EVENT } from "@/services/source-policy";
+import { SOURCE_POLICY_CHANGED_EVENT, sourceEnabled } from "@/services/source-policy";
 
 /** Official supply probes are bounded, including empty/duplicate-only batches. */
 const ACCOUNT_FM_MAX_PROBES = 3;
@@ -132,9 +136,13 @@ function writeLastSessionKeys(keys: string[]): void {
 
 class RadioStore {
   private generation = 0;
+  private pendingRefill: Promise<void> | null = null;
   private sessionChoice: RecommendationChoice | null = null;
   private sessionChoiceRevision = 0;
   private accountContext: AccountRecommendationContext | null = null;
+  private restoredIdentity: SourceMetaAuthIdentity | null = null;
+  private sessionFmSelection: AccountFmSelection | null = null;
+  private fmPreferenceRevision = 0;
   private accountQueueKeys: string[] = [];
   private accountFailures = 0;
   private startPlaybackRevision = 0;
@@ -143,10 +151,22 @@ class RadioStore {
   accountCursor: string | null = null;
   origin: "app" | "account" = "app";
   get accountMode(): boolean { return readRecommendationChoice("fm").origin == "account"; }
+  get accountFmOptions(): AccountFmOptions | null {
+    const choice = readRecommendationChoice("fm");
+    return choice.origin == "account" ? accountFmOptionsFor(choice.sourceId) : null;
+  }
+  get accountFmSelection(): AccountFmSelection | null {
+    const choice = readRecommendationChoice("fm");
+    const options = this.accountFmOptions;
+    // Storage is synchronous and non-reactive, so writes invalidate the displayed preference.
+    this.fmPreferenceRevision;
+    return options == null ? null : readAccountFmSelection(choice.sourceId, options);
+  }
 
   private sessionCurrent(generation: number): boolean {
     if (generation != this.generation || this.sessionChoice == null) return false;
     if (!recommendationChoiceCurrent("fm", this.sessionChoice, this.sessionChoiceRevision)) return false;
+    if (this.restoredIdentity != null && (!sourceMetaAuthCurrent(this.restoredIdentity) || !sourceEnabled(this.restoredIdentity.sourceId))) return false;
     return this.origin != "account" || this.accountContext == null || accountRecommendationContextCurrent(this.accountContext);
   }
 
@@ -156,6 +176,10 @@ class RadioStore {
     return this.origin == "account"
       ? radioQueueMatches(player.queue, this.accountQueueKeys)
       : queueBelongsToRadio(player.queue, this.usedKeys);
+  }
+
+  private accountStartCurrent(revision: number): boolean {
+    return usePlayerStore().playbackRevision() == revision && (this.accountQueueKeys.length == 0 || this.ownsQueue());
   }
 
   /** Account/source revocation clears old supply immediately, without overriding a user's new queue. */
@@ -170,6 +194,7 @@ class RadioStore {
   /** 整队替换落地后才 true：FM 持有当前播放器队列的凭证 */
   queueClaimed = false;
   loading = false;
+  advancing = false;
   error = "";
   /** 用户选的口味档 */
   taste: DailyTaste = readTaste();
@@ -185,6 +210,57 @@ class RadioStore {
   /** 曲库/收藏/歌单全被排空：不再自动补 */
   exhausted = false;
 
+  private sessionSnapshot(): string {
+    const snapshot = new UTSJSONObject();
+    snapshot.set("origin", this.origin);
+    snapshot.set("sourceId", this.sessionChoice?.sourceId ?? "");
+    snapshot.set("accountId", this.accountContext?.accountId ?? "");
+    return JSON.stringify(snapshot);
+  }
+
+  restoreSession(): boolean {
+    const player = usePlayerStore();
+    if (!player.radioActive || player.current == null || player.queue.length == 0) return false;
+    if (this.queueClaimed) return this.ownsQueue();
+    const choice = readRecommendationChoice("fm");
+    let snapshot = new UTSJSONObject();
+    try {
+      if (player.radioSession.length > 0) snapshot = parseJsonToUtso(player.radioSession);
+      if (snapshot == null || typeof snapshot != "object" || Array.isArray(snapshot)) throw new Error("Invalid FM session");
+    } catch (error) {
+      player.endRadio(true, false);
+      this.error = "私人 FM 存档无法恢复，请重新开始收听";
+      logMsgWarn("[radio] FM 存档恢复失败：" + errMsg(error));
+      return false;
+    }
+    const savedOrigin = snapshot.get("origin") as string | null;
+    const savedSource = snapshot.get("sourceId") as string | null;
+    const identity = choice.origin == "account" ? readSourceMetaAuthIdentity(choice.sourceId) : null;
+    if ((savedOrigin != null && (savedOrigin != choice.origin || savedSource != choice.sourceId))
+      || (choice.origin == "account" && (!sourceEnabled(choice.sourceId) || identity == null || !sourceMetaAuthCurrent(identity)
+        || snapshot.get("accountId") != identity.accountId))) {
+      player.endRadio(true, false);
+      this.error = "推荐来源或账号授权已变化，请重新开始收听";
+      return false;
+    }
+    this.generation++;
+    this.sessionChoice = choice;
+    this.sessionChoiceRevision = recommendationChoiceRevision("fm");
+    this.origin = choice.origin;
+    this.restoredIdentity = identity;
+    this.accountContext = null;
+    this.accountCursor = null;
+    this.accountQueueKeys = radioQueueKeys(player.queue);
+    this.usedKeys = new Set<string>(this.accountQueueKeys);
+    this.queueClaimed = true;
+    this.loading = false;
+    this.exhausted = false;
+    this.error = "";
+    player.setRadioNextHandler((auto: boolean, failure: boolean): Promise<void> => this.next(auto, failure));
+    startHeartbeat(this);
+    return true;
+  }
+
   /**
    * 开始（或「以此曲为种子」开始）私人 FM。
    * 已经在 FM 里重复点开始：按新会话重排一批（不重复抄 stash，否则会把 FM 队列当原列表）。
@@ -192,8 +268,11 @@ class RadioStore {
   async start(seed: Song | null = null): Promise<void> {
     if (this.loading) return;
     const generation = ++this.generation;
+    this.pendingRefill = null;
     const player = usePlayerStore();
+    player.setRadioNextHandler((auto: boolean, failure: boolean): Promise<void> => this.next(auto, failure));
     const revision = player.playbackRevision();
+    if (this.origin != "account" || !this.ownsQueue()) this.accountQueueKeys = [];
     this.startPlaybackRevision = revision;
     this.loading = true;
     this.error = "";
@@ -203,6 +282,8 @@ class RadioStore {
     this.sessionChoiceRevision = recommendationChoiceRevision("fm");
     this.origin = this.sessionChoice.origin;
     this.accountContext = null;
+    this.restoredIdentity = null;
+    this.sessionFmSelection = null;
     this.accountCursor = null;
     this.accountFailures = 0;
     this.nextSupplyRetryAt = 0;
@@ -268,7 +349,7 @@ class RadioStore {
       // FM 期间强制顺序播放：随机/单曲循环下「下一首」会跳到队列任意一首，
       // 页面上的「接下来」当场换成另一批。原模式记下来，停止/让位时还回去。
       this.usedKeys = usedKeys;
-      player.beginRadio();
+      player.beginRadio(this.sessionSnapshot());
       await player.play(batch[0], batch, false, false, true);
       if (generation != this.generation) return;
       if (!this.sessionCurrent(generation)) { this.onRecommendationEnvironmentChanged(); return; }
@@ -301,22 +382,31 @@ class RadioStore {
   private async startAccount(sourceId: string, generation: number, playbackRevision: number): Promise<void> {
     const player = usePlayerStore();
     const context = await prepareAccountRecommendationContext(sourceId, "fm");
-    if (!this.sessionCurrent(generation)) return;
-    if (player.playbackRevision() != playbackRevision) { this.loading = false; return; }
-    this.accountContext = context;
-    this.usedKeys = new Set<string>();
-    this.seed = null;
-    const supply = await this.fetchAccountSupply(context, generation);
     if (generation != this.generation) return;
     if (!this.sessionCurrent(generation)) { this.onRecommendationEnvironmentChanged(); return; }
+    if (!this.accountStartCurrent(playbackRevision)) { this.stop(false); return; }
+    this.accountContext = context;
+    const options = accountFmOptionsFor(sourceId);
+    this.sessionFmSelection = options == null ? null : readAccountFmSelection(sourceId, options);
+    this.usedKeys = new Set<string>();
+    this.seed = null;
+    let supply: AccountRadioSupply | null;
+    try {
+      supply = await this.fetchAccountSupply(context, generation);
+    } catch (err) {
+      if (generation == this.generation && !this.accountStartCurrent(playbackRevision)) { this.stop(false); return; }
+      throw err;
+    }
+    if (generation != this.generation) return;
+    if (!this.sessionCurrent(generation)) { this.onRecommendationEnvironmentChanged(); return; }
+    if (!this.accountStartCurrent(playbackRevision)) { this.stop(false); return; }
     if (supply == null) {
       this.stop(this.ownsQueue());
       this.error = "账号推荐请求已失效，请重新开始收听";
       return;
     }
-    if (player.playbackRevision() != playbackRevision) { this.loading = false; return; }
     if (supply.songs.length == 0) {
-      this.loading = false;
+      this.stop(this.ownsQueue());
       this.exhausted = true;
       this.error = "官方私人 FM 暂时没有新的歌曲，可稍后重新开始";
       return;
@@ -328,7 +418,7 @@ class RadioStore {
     for (let i = 0; i < supply.songs.length; i++) usedKeys.add(radioTrackKey(supply.songs[i]));
     this.usedKeys = usedKeys;
     this.accountQueueKeys = radioQueueKeys(supply.songs);
-    player.beginRadio();
+    player.beginRadio(this.sessionSnapshot());
     const playing = player.play(supply.songs[0], supply.songs, false, false, true);
     // play commits the JavaScript queue synchronously, then awaits playback resources.
     if (player.radioActive && queueBelongsToRadio(player.queue, usedKeys)) this.accountQueueKeys = radioQueueKeys(player.queue);
@@ -347,11 +437,13 @@ class RadioStore {
 
   private async fetchAccountSupply(context: AccountRecommendationContext, generation: number): Promise<AccountRadioSupply | null> {
     let cursor = this.accountCursor;
+    const selection = this.sessionFmSelection;
+    const current = (): boolean => this.sessionCurrent(generation)
+      && (this.queueClaimed ? this.ownsQueue() : this.accountStartCurrent(this.startPlaybackRevision));
     for (let probe = 0; probe < ACCOUNT_FM_MAX_PROBES; probe++) {
-      if (!this.sessionCurrent(generation)) return null;
-      const current = (): boolean => this.sessionCurrent(generation) && (this.queueClaimed ? this.ownsQueue() : usePlayerStore().playbackRevision() == this.startPlaybackRevision);
-      const batch = await fetchAccountFmNext(context, cursor == null ? undefined : cursor, current);
-      if (!this.sessionCurrent(generation)) return null;
+      if (!current()) return null;
+      const batch = await fetchAccountFmNext(context, cursor == null ? undefined : cursor, current, selection ?? undefined);
+      if (!current()) return null;
       // An expired official batch cannot claim or append to the player, nor commit a cursor.
       if (batch.expiresAt != null && batch.expiresAt <= Date.now()) throw new Error("ACCOUNT_RECOMMENDATIONS_UPSTREAM");
       if (batch.cursor != null) cursor = batch.cursor;
@@ -373,8 +465,7 @@ class RadioStore {
   }
 
   private async refillAccount(): Promise<void> {
-    const context = this.accountContext;
-    if (context == null || !this.sessionCurrent(this.generation)) { this.onRecommendationEnvironmentChanged(); return; }
+    if (!this.sessionCurrent(this.generation)) { this.onRecommendationEnvironmentChanged(); return; }
     if (Date.now() < this.nextSupplyRetryAt) return;
     const generation = this.generation;
     const player = usePlayerStore();
@@ -382,6 +473,16 @@ class RadioStore {
     this.loading = true;
     let appendAttempted = false;
     try {
+      let context = this.accountContext;
+      if (context == null) {
+        context = await prepareAccountRecommendationContext(this.sessionChoice!.sourceId, "fm");
+        if (generation != this.generation) return;
+        if (!this.sessionCurrent(generation)) { this.onRecommendationEnvironmentChanged(); return; }
+        if (!this.ownsQueue()) { this.stop(false); return; }
+        this.accountContext = context;
+        const options = accountFmOptionsFor(context.sourceId);
+        this.sessionFmSelection = options == null ? null : readAccountFmSelection(context.sourceId, options);
+      }
       const supply = await this.fetchAccountSupply(context, generation);
       if (generation != this.generation) return;
       if (!this.sessionCurrent(generation)) { this.onRecommendationEnvironmentChanged(); return; }
@@ -443,15 +544,29 @@ class RadioStore {
   }
 
   /** Next is local playback only. At the tail, wait for one bounded supply before advancing. */
-  async next(): Promise<void> {
+  async next(auto = false, failure = false): Promise<void> {
+    if (this.advancing) return;
     const player = usePlayerStore();
     const generation = this.generation;
     const revision = player.playbackRevision();
+    const current = player.current;
     if (!this.sessionCurrent(generation)) { this.onRecommendationEnvironmentChanged(); return; }
     if (!this.active || !this.queueClaimed || !this.ownsQueue()) return;
-    if (player.currentIndex() >= player.queue.length - 1 && !this.exhausted) await this.refill();
-    if (generation != this.generation || player.playbackRevision() != revision || !this.active || !this.ownsQueue()) return;
-    player.next();
+    this.advancing = true;
+    try {
+      if (player.currentIndex() >= player.queue.length - 1 && !this.exhausted) await this.refill();
+      if (generation != this.generation || player.playbackRevision() != revision || !this.active || !this.ownsQueue()) return;
+      if (current == null || player.current == null || radioTrackKey(player.current) != radioTrackKey(current)) return;
+      if (player.currentIndex() >= player.queue.length - 1) {
+        this.error = this.loading ? "正在准备下一首，请稍候" : "暂时没有更多推荐。可以重新开始收听，或换个推荐来源。";
+        if (auto) player.pause();
+        return;
+      }
+      this.error = "";
+      player.next(auto, failure, true);
+    } finally {
+      if (generation == this.generation) this.advancing = false;
+    }
   }
 
   /**
@@ -462,14 +577,18 @@ class RadioStore {
     // Account FM may restore only the queue it still owns, including during initial play.
     const restore = restoreOriginal && (this.origin != "account" || this.ownsQueue());
     this.generation++;
+    this.pendingRefill = null;
     stopHeartbeat();
     this.queueClaimed = false;
     this.loading = false;
+    this.advancing = false;
     this.error = "";
     this.exhausted = false;
     this.seed = null;
     this.sessionChoice = null;
     this.accountContext = null;
+    this.restoredIdentity = null;
+    this.sessionFmSelection = null;
     this.accountCursor = null;
     this.accountQueueKeys = [];
     this.accountFailures = 0;
@@ -482,6 +601,35 @@ class RadioStore {
     this.pref = null;
   }
 
+  async setAccountFmSelection(sourceId: string, selection: AccountFmSelection): Promise<void> {
+    const choice = readRecommendationChoice("fm");
+    if (choice.origin != "account" || choice.sourceId != sourceId) return;
+    const options = accountFmOptionsFor(sourceId);
+    if (options == null) return;
+    const next = normalizeAccountFmSelection(options, selection);
+    if (next == null || accountFmSelectionsEqual(next, readAccountFmSelection(sourceId, options))) return;
+    saveAccountFmSelection(sourceId, next);
+    this.fmPreferenceRevision++;
+
+    const session = this.sessionChoice;
+    if (session == null || session.origin != "account" || session.sourceId != sourceId) return;
+    const player = usePlayerStore();
+    const owned = this.ownsQueue();
+    const pending = this.loading && !player.radioActive && !this.queueClaimed
+      && player.playbackRevision() == this.startPlaybackRevision;
+    if (!owned && !pending) {
+      this.stop(false);
+      return;
+    }
+    stopHeartbeat();
+    this.queueClaimed = false;
+    this.loading = false;
+    this.usedKeys = new Set<string>();
+    // Keep the player's original stash and old queue signature until the replacement commits.
+    // A new generation and start's playback revision invalidate all prior supply.
+    await this.start();
+  }
+
   setTaste(taste: DailyTaste): void {
     if (this.taste == taste) return;
     this.taste = taste;
@@ -489,17 +637,41 @@ class RadioStore {
     // 口味变了下一批就该按新口味排；已经在队列里的歌不动（不打断正在听的东西）
   }
 
-  /** 立刻补一批（「换一批」按钮） */
+  /** 补充后续推荐；不替换当前歌曲。 */
   async refill(count = RADIO_BATCH): Promise<void> {
+    if (this.pendingRefill != null) return this.pendingRefill;
+    const generation = this.generation;
+    const task = this.refillBatch(count);
+    this.pendingRefill = task;
+    try {
+      await task;
+    } finally {
+      if (generation == this.generation && this.pendingRefill === task) this.pendingRefill = null;
+    }
+  }
+
+  private async refillBatch(count: number): Promise<void> {
     if (!this.active || !this.queueClaimed || this.loading || this.exhausted) return;
     if (!this.sessionCurrent(this.generation)) { this.onRecommendationEnvironmentChanged(); return; }
     const player = usePlayerStore();
     // 用户换队列、删除或改序后让位，不向新队列追加，也不恢复覆盖它。
     if (!this.ownsQueue()) { this.stop(false); return; }
     if (this.origin == "account") { await this.refillAccount(); return; }
-    if (this.pref == null) return;
+    const generation = this.generation;
     this.loading = true;
     try {
+      if (this.pref == null) {
+        const preference = await loadPreference();
+        if (generation != this.generation) return;
+        if (!this.sessionCurrent(generation)) { this.onRecommendationEnvironmentChanged(); return; }
+        if (!this.ownsQueue()) { this.stop(false); return; }
+        this.pref = preference;
+        const downloaded: Song[] = [];
+        const items = useDownloadsStore().items;
+        for (let index = 0; index < items.length; index++) downloaded.push(items[index].song);
+        this.pool = dedupe([...preference.favoriteTracks, ...preference.playlistTracks, ...preference.recentTracks, ...downloaded]);
+        this.disliked = this.pool.map((song: Song): boolean => useDislikesStore().isDisliked(song));
+      }
       const pref = this.pref as DailyPreference;
       const batch = buildRadioBatch({
         pool: this.pool,
@@ -526,9 +698,12 @@ class RadioStore {
       // 一首都没加进去（候选全被去重/屏蔽吃掉）：别让心跳每秒重试同一批空转
       if (added == 0) this.exhausted = true;
     } catch (err) {
+      if (generation != this.generation) return;
       this.loading = false;
       this.error = errMsg(err);
       logMsgWarn("[radio] 补歌失败：" + errMsg(err));
+    } finally {
+      if (generation == this.generation) this.loading = false;
     }
   }
 
@@ -558,7 +733,8 @@ class RadioStore {
     this.disliked = nextFlags;
     if (this.active && !this.exhausted) await this.refill(1);
     if (generation != this.generation || usePlayerStore().playbackRevision() != revision) return;
-    usePlayerStore().next();
+    const current = usePlayerStore().current;
+    if (current != null && radioTrackKey(current) == badKey) await this.next();
   }
 
   /** 播放器队列余量不足时补一批；先核对 FM 是否仍持有队列（tick 的实际执行者） */

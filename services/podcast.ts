@@ -12,7 +12,8 @@
  * - **刷新只动元信息**：`played` / `positionMs` 绝不参与覆盖，用户听了一半的
  *   一集不能因为点了一次刷新就回到开头（见 mergeEpisodes 的注释）。
  * - **进度存得勤**：播客动辄一小时，崩一次丢进度就等于让用户重听半集，
- *   页面每 5s 写一次、状态变化（暂停/切集/听完）时立刻再写一次。
+ *   应用级 podcast-progress 监听每 5s 尝试保存（位移不足 15s 时节流），
+ *   暂停、切集、进入后台时强制保存；离开页面不影响记录。
  *
  * 存储两个键：`qt-podcast-shows`（订阅列表）与 `qt-podcast-eps-<showId>`
  * （该订阅的单集）。单集按订阅分键是为了刷新一个订阅时不重写其它订阅的
@@ -72,6 +73,12 @@ export type PodcastEpisode = {
   played: boolean;
   /** 上次听到的位置（毫秒），续播用 */
   positionMs: number;
+  /**
+   * 发布者自带文字稿直链（Podcasting 2.0 的 `podcast:transcript`；空 = 这集没带）。
+   * 与 played / positionMs 不同，它属于**元信息**：刷新时跟随订阅源更新。
+   * 解析（WebVTT/SRT）与展示在 services/podcast-subtitles.ts。
+   */
+  transcriptUrl: string;
 };
 
 /** 解析出来的原始单集（还没有 id / played / positionMs） */
@@ -81,6 +88,7 @@ type ParsedEpisode = {
   audioUrl: string;
   durationMs: number;
   publishedAt: number;
+  transcriptUrl: string;
 };
 
 type ParsedFeed = {
@@ -289,6 +297,105 @@ function atomEnclosureHref(block: string): string {
   return decodeEntities(rest.substring(0, end)).trim();
 }
 
+/**
+ * `<podcast:transcript>`（Podcasting 2.0）：单集自带的文字稿直链。
+ *
+ * 命名空间前缀各家用得不一致（`podcast:` / `ps:` / `psc:` 都见过），与上面
+ * iTunes 那套**精确标签名匹配**不同，这里按「标签名以 transcript 结尾」扫描。
+ * type 决定可用性：vtt/srt 本仓能解析（rank 0 优先选）；html/json 解析不了
+ * （rank 1，仍存直链、由上层按「无文稿」显示，不再瞎猜格式）。
+ * 一集带多条（不同语言/格式）时取 rank 最小、先出现的那条。
+ */
+type ParsedTranscript = {
+  url: string;
+  rank: number;
+};
+
+function isTagPrefixChar(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 48 && code <= 57) || // 0-9
+    code == 58 || code == 95 || code == 45 || code == 46 // : _ - .
+  );
+}
+
+/** 取标签里的全部属性（`url="…" type='…'`，单双引号都认） */
+function tagAttrs(tagXml: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  let i = 0;
+  while (i < tagXml.length) {
+    const eq = tagXml.indexOf("=", i);
+    if (eq < 0) break;
+    // 属性名：往回扫过名字符，停在 '>' 或空白上（跳过开头的 '<tagname' 前缀）
+    let nameStart = eq - 1;
+    while (nameStart >= 0 && isTagPrefixChar(tagXml.charCodeAt(nameStart))) nameStart--;
+    nameStart++;
+    const name = asciiLower(tagXml.substring(nameStart, eq));
+    const valueStart = eq + 1;
+    if (valueStart >= tagXml.length) break;
+    const quoteCode = tagXml.charCodeAt(valueStart);
+    let quote = "";
+    if (quoteCode == 34) quote = "\"";
+    else if (quoteCode == 39) quote = "'";
+    else break;
+    const valueEnd = tagXml.indexOf(quote, valueStart + 1);
+    if (valueEnd < 0) break;
+    attrs[name] = decodeEntities(tagXml.substring(valueStart + 1, valueEnd)).trim();
+    i = valueEnd + 1;
+  }
+  return attrs;
+}
+
+/** 扫描一个 item/entry 块里的 transcript 标签；取不到返回 null */
+function parseTranscriptTag(block: string): ParsedTranscript | null {
+  const lower = asciiLower(block);
+  let cursor = 0;
+  let best: ParsedTranscript | null = null;
+  while (cursor < lower.length) {
+    const at = lower.indexOf("transcript", cursor);
+    if (at < 0) break;
+    cursor = at + "transcript".length;
+    // 往回找标签起点 '<'：中间只允许标签名字符（命名空间前缀 podcast: / ps: 等）
+    let open = -1;
+    let i = at - 1;
+    while (i >= 0) {
+      const code = lower.charCodeAt(i);
+      if (code == 60) {
+        open = i;
+        break;
+      }
+      if (!isTagPrefixChar(code)) break;
+      i--;
+    }
+    if (open < 0) continue;
+    // 标签名必须完整收尾：后面是空白、'/' 或 '>'（避免 <podcast:transcripts…> 误命中）
+    const after = at + "transcript".length;
+    if (after < lower.length) {
+      const next = lower.charCodeAt(after);
+      const ok =
+        next == 62 || next == 47 || next == 32 || next == 9 || next == 10 || next == 13;
+      if (!ok) continue;
+    }
+    const closeAt = lower.indexOf(">", open);
+    if (closeAt < 0) continue;
+    const attrs = tagAttrs(block.substring(open, closeAt));
+    const url = attrs["url"] != null ? (attrs["url"] as string) : "";
+    if (!(url.startsWith("https://") || url.startsWith("http://"))) continue;
+    const type = attrs["type"] != null ? (attrs["type"] as string) : "";
+    const lowerType = asciiLower(type);
+    let rank = 1;
+    if (lowerType.indexOf("vtt") >= 0 || lowerType.indexOf("srt") >= 0 || lowerType.indexOf("subrip") >= 0) {
+      rank = 0;
+    } else if (type.length == 0) {
+      // 没写 type：按扩展名猜（.vtt/.srt 直接给 rank 0）
+      const lowerUrl = asciiLower(url);
+      if (lowerUrl.endsWith(".vtt") || lowerUrl.endsWith(".srt")) rank = 0;
+    }
+    if (best == null || rank < best.rank) best = { url: url, rank: rank };
+  }
+  return best;
+}
+
 /** 时长：`3723` / `62:03` / `1:02:03`（iTunes 三种写法都见过）→ 毫秒 */
 function parseDuration(raw: string): number {
   const text = raw.trim();
@@ -472,6 +579,7 @@ function parseFeed(xml: string): ParsedFeed {
     let epDesc = tagText(block, "description");
     if (epDesc == null) epDesc = tagText(block, "itunes:summary");
     if (epDesc == null) epDesc = tagText(block, "content:encoded");
+    const transcript = parseTranscriptTag(block);
 
     episodes.push({
       title: epTitle,
@@ -479,6 +587,7 @@ function parseFeed(xml: string): ParsedFeed {
       audioUrl: audio,
       durationMs: durationMs,
       publishedAt: publishedAt,
+      transcriptUrl: transcript != null ? transcript.url : "",
     });
   }
   if (episodes.length == 0) {
@@ -654,6 +763,7 @@ function episodeFromJson(obj: UTSJSONObject | null): PodcastEpisode | null {
     publishedAt: numOf(obj, "publishedAt"),
     played: boolOf(obj, "played"),
     positionMs: numOf(obj, "positionMs"),
+    transcriptUrl: strOf(obj, "transcriptUrl"),
   };
 }
 
@@ -668,6 +778,7 @@ function episodeToJson(ep: PodcastEpisode): UTSJSONObject {
   obj.set("publishedAt", ep.publishedAt);
   obj.set("played", ep.played);
   obj.set("positionMs", ep.positionMs);
+  obj.set("transcriptUrl", ep.transcriptUrl);
   return obj;
 }
 
@@ -719,6 +830,18 @@ function episodesKeyOf(showId: string): string {
 const EPISODE_CACHE_LIMIT = 4;
 const episodeCache = new Map<string, PodcastEpisode[]>();
 const episodeCacheOrder: string[] = [];
+/**
+ * 音频直链 → 文稿直链 的会话内索引。播放页只拿得到 `Song.id`（=音频直链），
+ * 没法按订阅/单集 id 去查，这里读单集时顺手铺索引；冷启动直接进播放页时
+ * `podcastTranscriptUrlOf` 会兜底扫一遍订阅（扫完即缓存，只贵一次）。
+ */
+const transcriptUrlByAudio = new Map<string, string>();
+
+function rememberTranscripts(list: PodcastEpisode[]): void {
+  for (let i = 0; i < list.length; i++) {
+    transcriptUrlByAudio.set(list[i].audioUrl, list[i].transcriptUrl);
+  }
+}
 
 function copyEpisodes(list: PodcastEpisode[]): PodcastEpisode[] {
   return list.map((ep: PodcastEpisode): PodcastEpisode => ({ ...ep }));
@@ -746,6 +869,7 @@ export function listPodcastEpisodes(showId: string): PodcastEpisode[] {
     const at = episodeCacheOrder.indexOf(showId);
     if (at >= 0) episodeCacheOrder.splice(at, 1);
     episodeCacheOrder.push(showId);
+    rememberTranscripts(cached);
     // 调用者会修改进度；不能让未落盘的修改污染刷新合并所用的快照。
     return copyEpisodes(cached);
   }
@@ -765,6 +889,7 @@ export function listPodcastEpisodes(showId: string): PodcastEpisode[] {
       if (one != null) out.push(one);
     }
     cacheEpisodes(showId, out);
+    rememberTranscripts(out);
     return out;
   } catch (e) {
     logWarn("[PODCAST] 读取单集失败，按空处理");
@@ -772,7 +897,7 @@ export function listPodcastEpisodes(showId: string): PodcastEpisode[] {
   }
 }
 
-function writeEpisodes(showId: string, list: PodcastEpisode[]): void {
+function writeEpisodes(showId: string, list: PodcastEpisode[]): boolean {
   try {
     const arr: UTSJSONObject[] = [];
     for (let i = 0; i < list.length; i++) arr.push(episodeToJson(list[i]));
@@ -780,8 +905,10 @@ function writeEpisodes(showId: string, list: PodcastEpisode[]): void {
     root.set("eps", arr);
     uni.setStorageSync(episodesKeyOf(showId), JSON.stringify(root));
     cacheEpisodes(showId, list);
+    return true;
   } catch (e) {
     logErrV("[PODCAST] 保存单集失败", e);
+    return false;
   }
 }
 
@@ -815,6 +942,7 @@ function mergeEpisodes(showId: string, incoming: ParsedEpisode[]): PodcastEpisod
       publishedAt: raw.publishedAt,
       played: numAt(playedBy, raw.audioUrl) == 1,
       positionMs: numAt(posBy, raw.audioUrl),
+      transcriptUrl: raw.transcriptUrl,
     });
   }
   return out;
@@ -920,7 +1048,7 @@ export function savePodcastProgress(
   episodeId: string,
   positionMs: number,
   played: boolean
-): void {
+): boolean {
   const episodes = listPodcastEpisodes(showId);
   let hit = false;
   for (let i = 0; i < episodes.length; i++) {
@@ -931,8 +1059,26 @@ export function savePodcastProgress(
       break;
     }
   }
-  if (!hit) return;
-  writeEpisodes(showId, episodes);
+  if (!hit) return false;
+  return writeEpisodes(showId, episodes);
+}
+
+/**
+ * 按音频直链反查单集自带的文稿直链（播放页的入口；空 = 这集没带文稿）。
+ * 索引未命中（冷启动直接进播放页）时扫一遍订阅兜底；陌生直链也缓存空串，
+ * 免得每次切歌都白扫一遍存储。
+ */
+export function podcastTranscriptUrlOf(audioUrl: string): string {
+  const hit = transcriptUrlByAudio.get(audioUrl);
+  if (hit != null) return hit;
+  const shows = readShows();
+  for (let i = 0; i < shows.length; i++) {
+    listPodcastEpisodes(shows[i].id);
+  }
+  const again = transcriptUrlByAudio.get(audioUrl);
+  if (again != null) return again;
+  transcriptUrlByAudio.set(audioUrl, "");
+  return "";
 }
 
 /**

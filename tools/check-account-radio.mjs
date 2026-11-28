@@ -93,7 +93,9 @@ export function environmentFixture(host) {
   };
   const catalog = [
     { id: 'wyy', accountRecommendations: { daily: true, fm: true } },
-    { id: 'kg', accountRecommendations: { daily: true, fm: true } },
+    { id: 'kg', accountRecommendations: { daily: true, fm: true }, accountFmOptions: { defaultMode: 'normal',
+      modes: [{ id: 'normal', name: '发现', defaultScene: 'taste',
+        scenes: [{ id: 'taste', name: '口味相似' }, { id: 'style', name: '风格相似' }], sceneLabel: '推荐范围' }, { id: 'small', name: '小众' }] } },
     { id: 'qq', accountRecommendations: { daily: false, fm: false } },
   ];
   const { SourceRegistryStore } = loadProduction(classSource('stores/source-registry.ts', 'class SourceRegistryStore {', '\nconst sourceRegistryStore ='), ['SourceRegistryStore'], {
@@ -115,9 +117,12 @@ export function environmentFixture(host) {
       const d = deferred(); requests.push({ action, args: JSON.parse(args)[0], timeout, current, ...d }); return d.promise;
     },
   };
+  const fm = loadProduction(readProduction('services/fm-options.ts'), [
+    'normalizeAccountFmSelection', 'accountFmSelectionsEqual', 'readAccountFmSelection', 'saveAccountFmSelection',
+  ], sourceBoundary, 'services/fm-options.ts');
   const account = loadProduction(readProduction('services/account-recommendation.ts'), [
-    'prepareAccountRecommendationContext', 'accountRecommendationContextCurrent', 'fetchAccountFmNext', 'accountRecommendationErrorMessage',
-  ], sourceBoundary, 'services/account-recommendation.ts');
+    'prepareAccountRecommendationContext', 'accountRecommendationContextCurrent', 'fetchAccountFmNext', 'accountRecommendationErrorMessage', 'accountFmOptionsFor',
+  ], { ...sourceBoundary, ...fm }, 'services/account-recommendation.ts');
   function change(type, { emit = true } = {}) {
     let event = 'qt-source-auth-changed';
     if (type === 'relogin') { state.authRevision++; state.accountSession = `owned-session-${state.authRevision}`; }
@@ -131,7 +136,7 @@ export function environmentFixture(host) {
     else throw new Error(`unknown fixture mutation ${type}`);
     if (emit) host.uni.$emit(event);
   }
-  return { state, registry, policy, account, requests, calls, banned, feedback, change, metaRevision, settlement };
+  return { state, registry, policy, fm, account, requests, calls, banned, feedback, change, metaRevision, settlement, identity, identityCurrent };
 }
 export function radioFixture({ choice = { origin: 'account', sourceId: 'wyy' }, ordinaryPlaying = false } = {}) {
   const host = ownedHost(), choices = choiceFixture(host), env = environmentFixture(host);
@@ -141,7 +146,7 @@ export function radioFixture({ choice = { origin: 'account', sourceId: 'wyy' }, 
     banSong: song => env.feedback.push(['ban', song.id]), hasRules: () => env.banned.size > 0 };
   const codecs = loadProduction(readProduction('stores/persist-codec.ts'), ['songToJson', 'songFromJson'], {}, 'stores/persist-codec.ts');
   const { PlayerStore } = loadProduction(classSource('stores/player.ts', 'class PlayerStore {', '\nconst player = reactive(new PlayerStore())'), ['PlayerStore'], {
-    ...codecs, ...host.timers, uni: host.uni, collectionStorageKey: key => key, STATE_KEY: 'owned-state', PROGRESS_KEY: 'owned-progress', DEFAULT_FAV_KEY: 'owned-fav',
+    ...codecs, ...host.timers, uni: host.uni, collectionStorageKey: key => key, STATE_KEY: 'owned-state', PROGRESS_KEY: 'owned-progress', DEFAULT_FAV_KEY: 'owned-fav', RADIO_RESUME_KEY: 'qt-radio-resume-on-restart',
     useDislikesStore: () => dislikes, audioPlayer: { stop: () => audioCalls.push(['stop']), setRepeatMode: value => audioCalls.push(['repeat', value]) }, logMsg: noop, qtShowToast: noop,
   }, 'stores/player.ts');
   const ordinary = [track('ordinary-1'), track('ordinary-2')];
@@ -169,7 +174,9 @@ export function radioFixture({ choice = { origin: 'account', sourceId: 'wyy' }, 
     ...host.timers, rankCandidates: () => { throw new Error('account mode must not rank local preference'); }, hashString: () => 1, deriveStyle: noop,
   }, 'services/radio-queue.ts');
   const radioApi = loadProduction(readProduction('stores/radio.ts'), ['useRadioStore'], {
-    ...host.timers, ...choices, ...env.account, ...queueApi, uni: host.uni, reactive: value => value,
+    ...host.timers, ...choices, ...env.account, ...env.fm, ...env.policy, ...queueApi, uni: host.uni, reactive: value => value,
+    useSourceRegistryStore: () => env.registry,
+    readSourceMetaAuthIdentity: env.identity, sourceMetaAuthCurrent: env.identityCurrent,
     fetchAccountFmNext: (...args) => env.account.fetchAccountFmNext(...args).then(batch => { env.settlement.afterFacade?.(); return batch; }),
     usePlayerStore: () => player, useDislikesStore: () => dislikes, useDownloadsStore: () => { throw new Error('account mode must not read local downloads'); },
     loadPreference: () => { throw new Error('account mode must not load app preference'); }, readTaste: () => 'heart', saveTaste: noop, logMsg: noop, logMsgWarn: noop,
@@ -178,7 +185,8 @@ export function radioFixture({ choice = { origin: 'account', sourceId: 'wyy' }, 
   function respond(index, ids, extra = {}) {
     const request = env.requests[index]; assert.ok(request, `owned request ${index} exists`);
     request.resolve(JSON.stringify({ source: request.args.source, kind: 'fm', accountId: request.args.accountId,
-      items: ids.map(id => ({ id, name: `Song ${id}`, singer: 'Fixture singer', album: '', picUrl: '', interval: 200 })), fetchedAt: host.now(), ...extra }));
+      items: ids.map(id => ({ id, name: `Song ${id}`, singer: 'Fixture singer', album: '', picUrl: '', interval: 200 })), fetchedAt: host.now(),
+      ...(request.args.selection === undefined ? {} : { selection: request.args.selection }), ...extra }));
   }
   return { ...host, ...env, choices, player, playerCalls, playRequests, audioCalls, ordinary, radio: radioApi.useRadioStore(), respond,
     ids: () => Array.from(player.queue, song => song.id), cleanup: () => radioApi.useRadioStore().stop(false) };
@@ -194,7 +202,8 @@ async function nativeRadioFixture({ holdStartDispatch = false } = {}) {
     ...base.timers, rankCandidates: () => { throw new Error('native account FM cannot rank app candidates'); }, hashString: () => 1, deriveStyle: noop,
   }, 'services/radio-queue.ts');
   const { useRadioStore } = loadProduction(readProduction('stores/radio.ts'), ['useRadioStore'], {
-    ...base.timers, ...native.choice, ...native.service, ...queue, uni: native.uni, reactive: value => value,
+    ...base.timers, ...native.choice, ...native.service, ...native.fmOptions, ...queue, uni: native.uni, reactive: value => value,
+    useSourceRegistryStore: () => native.registry,
     Date: class extends Date { static now() { return native.state.now; } },
     usePlayerStore: () => base.player,
     useDislikesStore: () => ({ isDisliked: song => base.banned.has(`${song.platform}:${song.id}`), banSong: song => base.feedback.push(['ban', song.id]) }),
@@ -225,26 +234,30 @@ function mutateChoiceABA(b) {
 }
 function radioPageFixture(b) {
   const key = loadProduction(readProduction('services/radio-queue.ts'), ['radioTrackKey'], {}, 'services/radio-queue.ts');
-  const page = loadProduction(readProduction('pages/radio/index.uvue'), ['playInRadio', 'upcoming'], {
-    ref: value => ({ value }), computed: get => ({ get value() { return get(); } }),
-    ...key, useRadioStore: () => b.radio, usePlayerStore: () => b.player,
+  const routes = [], hide = [], dispose = [];
+  const page = loadProduction(readProduction('pages/radio/index.uvue'), ['playInRadio', 'upcoming', 'onStart', 'onStop'], {
+    ref: value => ({ value }), computed: get => ({ get value() { return get(); } }), watch: noop,
+    onHide: callback => hide.push(callback), onBeforeUnmount: callback => dispose.push(callback),
+    qtOpenListeningRoute: url => routes.push(url),
+    ...key, useRadioStore: () => b.radio, usePlayerStore: () => b.player, useSourceRegistryStore: () => b.registry,
     useThemeStore: () => ({ skin: {} }), useQtLayout: () => ({ isWide: false }), qtFontDual: () => '', qtShowToast: noop,
     DAILY_TASTE_LABEL: { heart: '心动' }, DAILY_TASTE_HINT: { heart: '' }, DAILY_TASTE_ORDER: ['heart'],
     useSongSheet: () => ({ sheetVisible: { value: false }, sheetActions: { value: [] }, openSheet: noop, onSheetSelect: noop, sheetTitle: { value: '' } }),
   }, 'pages/radio/index.uvue');
   const queue = loadProduction(readProduction('uni_modules/qt-ui/composables/playback-queue.ts'), ['removePlaybackQueueItem', 'movePlaybackQueueItem'], {}, 'composables/playback-queue.ts');
-  return { page, queue };
+  return { page, queue, routes, hide, dispose };
 }
 export async function runQueuedRowChecks() {
   await check('FM-30 owned present row remains playable through the complete production FM page (positive control)', async () => {
-    const b = await startReady(radioFixture(), ['a', 'b', 'c']); const { page } = radioPageFixture(b);
+    const b = await startReady(radioFixture(), ['a', 'b', 'c']); const { page, routes } = radioPageFixture(b);
     const selected = page.upcoming.value[0], before = b.playerCalls.filter(call => call[0] === 'play').length;
     page.playInRadio(selected); await drain();
     assert.equal(b.playerCalls.filter(call => call[0] === 'play').length - before, 1);
+    assert.deepEqual(routes, ['/pages/player/index']);
     assert.equal(b.player.current, selected); assert.equal(b.radio.active, true); assert.deepEqual(b.ids(), ['a', 'b', 'c']); b.cleanup();
   });
   for (const mutation of ['remove', 'reorder']) await check(`FM-31 actual queue ${mutation} before heartbeat makes a stale page row yield synchronously without playback or restore`, async () => {
-    const b = await startReady(radioFixture(), ['a', 'b', 'c']); const { page, queue } = radioPageFixture(b);
+    const b = await startReady(radioFixture(), ['a', 'b', 'c']); const { page, queue, routes } = radioPageFixture(b);
     const staleRow = page.upcoming.value[mutation === 'remove' ? 0 : 1];
     const ended = [], endRadio = b.player.endRadio;
     b.player.endRadio = function(...args) { ended.push(args[0]); return endRadio.apply(this, args); };
@@ -262,10 +275,73 @@ export async function runQueuedRowChecks() {
     await drain();
     assert.deepEqual(observed, { plays: 0, current: 'a', queue: editedQueue, active: false, claimed: false, ends: [false], timers: 0 },
       'stale FM row must not call player.play, alter current/edited queue or restore the original snapshot; it must stop(false) before heartbeat');
+    assert.deepEqual(routes, []);
     b.cleanup();
+  });
+  for (const outcome of ['ready', 'hidden', 'cancelled', 'failed']) await check(`FM start navigation waits for owned supply: ${outcome}`, async () => {
+    const b = radioFixture(), { page, routes, hide } = radioPageFixture(b);
+    try {
+      const pending = page.onStart(); await drain();
+      assert.deepEqual(routes, [], 'pending recommendations must not open the previous song');
+      if (outcome === 'hidden') hide.forEach(callback => callback());
+      if (outcome === 'cancelled') page.onStop();
+      if (outcome === 'failed') b.requests[0].reject(new Error('ACCOUNT_RECOMMENDATIONS_NETWORK'));
+      else b.respond(0, ['a', 'b']);
+      await pending;
+      assert.deepEqual(routes, outcome === 'ready' ? ['/pages/player/index'] : []);
+      if (outcome === 'failed') assert.ok(b.radio.error.length > 0);
+    } finally { b.cleanup(); }
   });
 }
 export async function runAccountRadioChecks() {
+  await check('FM mode change refreshes only the owned queue and ignores late old-mode supply', async () => {
+    const b = radioFixture({ choice: { origin: 'account', sourceId: 'kg' } });
+    await startReady(b, ['old-a', 'old-b'], { cursor: 'old-cursor' });
+    const late = b.radio.refill(); await drain();
+    const change = b.radio.setAccountFmSelection('kg', { mode: 'small' }); await drain();
+    assert.deepEqual(b.requests[2].args, { source: 'kg', accountId: 'owned-account-A', selection: { mode: 'small' } });
+    b.respond(2, ['new-a', 'new-b'], { cursor: 'new-cursor' }); await change;
+    b.respond(1, ['late-old-mode'], { cursor: 'late-cursor' }); await late;
+    assert.deepEqual(b.ids(), ['new-a', 'new-b']); assert.equal(b.radio.accountCursor, 'new-cursor');
+    b.radio.stop();
+    assert.deepEqual(b.ids(), ['ordinary-1', 'ordinary-2']); assert.equal(b.player.mode, 'random'); assert.equal(b.player.progress, 37.5);
+    assert.deepEqual(plain(b.radio.accountFmSelection), { mode: 'small' });
+  });
+  await check('FM mode change saves preference after queue handoff, and a later queue still wins during a switch', async () => {
+    for (const beforeSwitch of [true, false]) {
+      const b = radioFixture({ choice: { origin: 'account', sourceId: 'kg' } }); await startReady(b);
+      const external = [track('external')];
+      if (beforeSwitch) await b.player.play(external[0], external);
+      const changed = b.radio.setAccountFmSelection('kg', { mode: 'small' }); await drain();
+      if (beforeSwitch) assert.equal(b.requests.length, 1);
+      else { await b.player.play(external[0], external); b.respond(1, ['late-after-handoff']); }
+      await changed;
+      assert.deepEqual(b.ids(), ['external']); assert.equal(b.player.current.id, 'external'); assert.equal(b.radio.active, false);
+      assert.deepEqual(plain(b.radio.accountFmSelection), { mode: 'small' });
+      b.cleanup();
+    }
+  });
+  await check('FM mode change cannot replace an in-place queue edit that occurs without a playback revision change', async () => {
+    const b = await startReady(radioFixture({ choice: { origin: 'account', sourceId: 'kg' } }), ['a', 'b', 'c']);
+    const { queue } = radioPageFixture(b);
+    const switched = b.radio.setAccountFmSelection('kg', { mode: 'small' }); await drain();
+    const revision = b.player.playbackRevision();
+    queue.movePlaybackQueueItem(b.player, 2, -1);
+    assert.equal(b.player.playbackRevision(), revision);
+    b.respond(1, ['replacement']); await switched;
+    assert.deepEqual(b.ids(), ['a', 'c', 'b']); assert.equal(b.radio.active, false);
+  });
+  await check('FM scene change restarts an uncontested pending start and uses the new complete selection', async () => {
+    const b = radioFixture({ choice: { origin: 'account', sourceId: 'kg' } });
+    const waiting = b.radio.start(); await drain();
+    assert.deepEqual(b.requests[0].args.selection, { mode: 'normal', scene: 'taste' });
+    const switched = b.radio.setAccountFmSelection('kg', { mode: 'normal', scene: 'style' }); await drain();
+    assert.deepEqual(b.requests[1].args.selection, { mode: 'normal', scene: 'style' });
+    b.respond(0, ['late']); await waiting;
+    assert.deepEqual(b.ids(), ['ordinary-1', 'ordinary-2']); assert.equal(b.radio.loading, true);
+    b.respond(1, ['matching']); await switched;
+    assert.deepEqual(b.ids(), ['matching']); b.radio.stop(); assert.deepEqual(b.ids(), ['ordinary-1', 'ordinary-2']);
+  });
   await check('FM-01 official source order, track-key dedupe and existing local dislikes; no app fallback', async () => {
     const b = radioFixture(); b.banned.add('wyy:blocked');
     const start = b.radio.start(track('ignored-seed')); await drain(); assert.equal(b.requests.length, 1);
@@ -344,7 +420,7 @@ export async function runAccountRadioChecks() {
     const b = await startReady(radioFixture(), ['a', 'b'], { exhausted: true });
     for (let index = 0; index < 5; index++) await b.pulse(); assert.equal(b.requests.length, 1);
     await b.radio.next(); assert.equal(b.player.current.id, 'b'); await b.radio.next();
-    assert.equal(b.player.current.id, 'b'); assert.equal(b.player.playing, false); assert.equal(b.requests.length, 1); assert.equal(b.feedback.length, 0); b.cleanup();
+    assert.equal(b.player.current.id, 'b'); assert.equal(b.player.playing, true); assert.match(b.radio.error, /暂时没有更多推荐/); assert.equal(b.requests.length, 1); assert.equal(b.feedback.length, 0); b.cleanup();
   });
   await check('FM-12 zero player admissions do not commit cursor and terminate rather than spin', async () => {
     const b = await startReady(radioFixture(), ['a'], { cursor: 'old' }); b.player.rejectAppend = true;
@@ -455,8 +531,30 @@ export async function runAccountRadioChecks() {
   });
   await check('FM-25 slow refill is single flight despite repeated heartbeat and user refill calls', async () => {
     const b = await startReady(radioFixture(), ['a']); const refill = b.radio.refill(); await drain();
-    for (let index = 0; index < 6; index++) { await b.pulse(); await b.radio.refill(); }
-    assert.equal(b.requests.length, 2); b.respond(1, ['b']); await refill; assert.deepEqual(b.ids(), ['a', 'b']); b.cleanup();
+    const joins = [];
+    for (let index = 0; index < 6; index++) { await b.pulse(); joins.push(b.radio.refill()); }
+    assert.equal(b.requests.length, 2); b.respond(1, ['b']); await Promise.all([refill, ...joins]); assert.deepEqual(b.ids(), ['a', 'b']); b.cleanup();
+  });
+  for (const auto of [false, true]) await check(`FM next(auto=${auto}) joins a background refill and dispatches only once`, async () => {
+    const b = await startReady(radioFixture(), ['a']);
+    const refill = b.radio.refill(); await drain();
+    b.player.next(auto);
+    b.player.next(auto);
+    await drain();
+    assert.equal(b.requests.length, 2); assert.equal(b.player.current.id, 'a');
+    b.respond(1, ['b'], { exhausted: true }); await refill; await drain();
+    assert.equal(b.player.current.id, 'b');
+    assert.equal(b.playerCalls.filter(call => call[0] === 'play' && call[1] === 'b').length, 1);
+    assert.equal(b.radio.advancing, false); b.cleanup();
+  });
+  await check('FM next waiting for background supply cannot override a user pause', async () => {
+    const b = await startReady(radioFixture(), ['a']);
+    const refill = b.radio.refill(); await drain();
+    b.player.next(true); await drain();
+    // This fixture's audio pause boundary mirrors the real pause's generation change.
+    b.player.playSeq++; b.player.pause();
+    b.respond(1, ['b']); await refill; await drain();
+    assert.equal(b.player.current.id, 'a'); assert.equal(b.player.playing, false); b.cleanup();
   });
   await check('FM-26 old refill finally cannot unlock or overwrite a newer account A session after choice ABA', async () => {
     const b = await startReady(radioFixture(), ['a']); const old = b.radio.refill(); await drain(); mutateChoiceABA(b);
@@ -464,10 +562,44 @@ export async function runAccountRadioChecks() {
     b.respond(1, ['stale'], { cursor: 'stale' }); await old; assert.equal(b.radio.loading, true); assert.equal(b.radio.queueClaimed, false);
     b.respond(2, ['fresh'], { cursor: 'fresh' }); await fresh; assert.deepEqual(b.ids(), ['fresh']); assert.equal(b.radio.accountCursor, 'fresh'); b.cleanup();
   });
-  await check('FM-27 owned stop restores original playing intent, and repeated account start preserves original snapshot', async () => {
+  await check('FM-27 owned stop restores original queue paused, and repeated account start preserves original snapshot', async () => {
     const b = await startReady(radioFixture({ ordinaryPlaying: true }), ['a']); const restart = b.radio.start(); await drain(); b.respond(1, ['b']); await restart;
     b.radio.stop(); assert.deepEqual(b.ids(), ['ordinary-1', 'ordinary-2']); assert.equal(b.player.current.id, 'ordinary-2');
-    assert.equal(b.player.playing, true); assert.equal(b.player.mode, 'random'); assert.equal(b.player.progress, 37.5);
+    assert.equal(b.player.playing, false); assert.equal(b.player.mode, 'random'); assert.equal(b.player.progress, 37.5);
+  });
+  await check('FM restart restores a paused account queue without fetching or replaying it, then validates auth before refill', async () => {
+    const boundary = await startReady(radioFixture(), ['saved', 'next']);
+    boundary.player.progress = 42;
+    boundary.player.radioReady = true;
+    boundary.player.persist();
+    boundary.radio.queueClaimed = false;
+    boundary.radio.accountContext = null;
+    boundary.player.playing = false;
+    boundary.state.accountSession = 'new-process-session';
+    assert.equal(boundary.radio.restoreSession(), true);
+    assert.equal(boundary.player.current.id, 'saved');
+    assert.equal(boundary.player.progress, 42);
+    assert.equal(boundary.player.playing, false);
+    assert.equal(boundary.requests.length, 1);
+    const refill = boundary.radio.refill();
+    await drain();
+    assert.equal(boundary.requests.length, 2);
+    boundary.respond(1, ['fresh']);
+    await refill;
+    assert.deepEqual(boundary.ids(), ['saved', 'next', 'fresh']);
+    boundary.change('logout');
+    assert.equal(boundary.radio.active, false);
+    assert.equal(boundary.player.playing, false);
+  });
+  await check('FM restart refuses a different account without making a recommendation request', async () => {
+    const boundary = await startReady(radioFixture(), ['saved']);
+    boundary.radio.queueClaimed = false;
+    boundary.change('account', { emit: false });
+    assert.equal(boundary.radio.restoreSession(), false);
+    assert.equal(boundary.radio.active, false);
+    assert.deepEqual(boundary.ids(), ['ordinary-1', 'ordinary-2']);
+    assert.equal(boundary.requests.length, 1);
+    assert.equal(boundary.player.playing, false);
   });
   await check('FM-28 expired refill batch is not enqueued/committed and a bounded retry may accept fresh supply', async () => {
     const b = await startReady(radioFixture(), ['a'], { cursor: 'old' }); const refill = b.radio.refill(); await drain();

@@ -95,6 +95,30 @@ for (const empty of [false, true]) await check('FM restart preserves ordinary sn
   assert.equal(player.current?.id ?? null, empty ? null : 'saved-track');
   assert.equal(player.queue.length, empty ? 0 : 3); assert.equal(player.radioActive, false); assert.equal(player.playing, false);
 });
+await check('FM restart keeps the admitted queue and progress, and exit restores the paused ordinary queue', () => {
+  const boundary = fixture();
+  const original = boundary.seed({ legacy: true });
+  const saved = new boundary.PlayerStore();
+  saved.restore();
+  saved.beginRadio();
+  saved.queue = [song('fm-current'), song('fm-next')];
+  saved.current = saved.queue[0];
+  saved.progress = 61;
+  saved.radioReady = true;
+  saved.persist();
+  const restarted = new boundary.PlayerStore();
+  restarted.restore();
+  assert.equal(restarted.radioActive, true);
+  assert.equal(restarted.current.id, 'fm-current');
+  assert.equal(restarted.progress, 61);
+  assert.equal(restarted.playing, false);
+  restarted.syncRepeatMode = noop;
+  restarted.endRadio();
+  assert.equal(restarted.radioActive, false);
+  assert.equal(restarted.current.id, 'saved-track');
+  assert.equal(restarted.progress, original.progress);
+  assert.equal(restarted.playing, false);
+});
 await check('fresh install and explicitly empty queue never adopt unrelated listening history', () => {
   for (const seeded of [false, true]) {
     const f = fixture(); if (seeded) f.seed({ legacy: true, current: false, queue: false });
