@@ -4,6 +4,8 @@
        避免「下一首」串到音乐）。本页负责：订阅地址输入、订阅/刷新/移除、单集列表、断点续播。 -->
   <qt-page-frame width-kind="list" :max-width="720" title="播客">
     <view class="page" :class="layout.isWide ? 'page-wide' : ''">
+      <QtButton v-if="currentUrl.length > 0" label="打开播客播放页" variant="outline" size="sm" @click="qtOpenListeningRoute('/pages/player/index')" />
+      <QtButton v-if="currentUrl.length > 0" label="本集书签与回听" variant="outline" size="sm" @click="bookmarksVisible = true" />
       <list-view id="podcast-scroll" class="scroll" direction="vertical" :scroll-top="scrollTop" @scroll="onListScroll" @scrolltolower="loadMoreEpisodes">
         <!-- 订阅区：窄屏标题栏已有「播客」，宽屏时这张卡是主操作区 -->
         <list-item class="hero-item" :class="layout.isWide ? 'hero-item-wide' : ''">
@@ -28,9 +30,7 @@
                   :style="'color:' + themeStore.skin.text + ';' + subscriptionFont + (layout.isTv ? 'height:' + QT_TV_TOKENS.controlPx + 'px;' : '')"
                 />
               </view>
-              <view class="sub-btn" :class="layout.isWide ? 'sub-btn-wide' : ''" :style="subscribeStyle" @click="onSubscribeTap">
-                <text class="sub-btn-text" :style="'color:' + (busy ? themeStore.skin.textMuted : themeStore.skin.onAccent) + ';' + podcastFont(25, 14)">{{ busy ? "订阅中…" : "订阅" }}</text>
-              </view>
+              <QtButton class="sub-btn" :class="layout.isWide ? 'sub-btn-wide' : ''" :label="busy ? '订阅中…' : '订阅'" size="sm" :disabled="busy" @click="onSubscribeTap" />
             </view>
           </view>
         </list-item>
@@ -87,6 +87,9 @@
             <text class="detail-title" :style="('color:' + themeStore.skin.text + ';') + podcastFont(32, 18)">{{ selectedTitle }}</text>
             <text v-if="selectedDesc.length > 0" class="detail-desc" :class="layout.isWide ? 'detail-desc-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + podcastFont(23, 13)" :max-lines="4">{{ selectedDesc }}</text>
             <text class="detail-meta" :class="layout.isWide ? 'detail-meta-wide' : ''" :style="('color:' + themeStore.skin.textSubtle + ';') + podcastFont(22, 12)" :max-lines="1">{{ selectedMeta }}</text>
+            <QtListFilter v-model="query" placeholder="搜索单集标题或简介" />
+            <QtSegmented v-model="filterIndex" :list="['全部', '未听完', '继续听', '已完成']" :scrollable="true" />
+            <QtButton :label="oldestFirst ? '最早优先' : '最新优先'" variant="ghost" size="sm" @click="oldestFirst = !oldestFirst" />
           </view>
         </list-item>
 
@@ -107,11 +110,16 @@
             <view class="ep-info" :class="layout.isWide ? 'ep-info-wide' : ''" :style="layout.isTv ? 'min-height:' + QT_TV_TOKENS.controlPx + 'px;' : ''" @click="onPlayTap(ep)">
               <text class="ep-name" :style="('color:' + themeStore.skin.text + ';') + podcastFont(27, 15)" :max-lines="2">{{ ep.title }}</text>
               <text class="ep-meta" :class="layout.isWide ? 'ep-meta-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + podcastFont(22, 12)" :max-lines="1">{{ episodeMeta(ep) }}</text>
+              <text v-if="episodeCue(ep).length > 0" class="ep-cue" :class="layout.isWide ? 'ep-cue-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + podcastFont(22, 12)" :max-lines="2">{{ episodeCue(ep) }}</text>
             </view>
+            <QtButton :label="ep.played ? '标记未听' : '标记听完'" variant="ghost" size="sm" :disabled="isCurrentEpisode(ep)" @click="markEpisode(ep)" />
             <text v-if="isCurrentEpisode(ep)" class="ep-flag" :class="layout.isWide ? 'ep-flag-wide' : ''" :style="('color:' + themeStore.skin.accent + ';') + podcastFont(21, 11)">{{ player.playing ? "播放中" : "已暂停" }}</text>
           </view>
         </list-item>
 
+        <list-item v-if="hasSelection && episodes.length > 0 && filteredEpisodes.length == 0" class="ep-item" :class="layout.isWide ? 'ep-item-wide' : ''">
+          <text :style="'color:' + themeStore.skin.textMuted + ';' + podcastFont(24, 13)">没有符合条件的单集，请调整筛选</text>
+        </list-item>
         <list-item v-if="hasMoreEpisodes" class="ep-item" :class="layout.isWide ? 'ep-item-wide' : ''">
           <QtButton label="加载更多单集" variant="ghost" size="sm" @click="loadMoreEpisodes" />
         </list-item>
@@ -128,6 +136,7 @@
       </list-view>
       <QtBackToTop :visible="showBackToTop" @tap="backToTop" />
     </view>
+    <QtPodcastBookmarks :visible="bookmarksVisible" :audio-url="currentUrl" @update:visible="bookmarksVisible = $event" />
   </qt-page-frame>
 </template>
 
@@ -145,6 +154,8 @@ import {
   savePodcastProgress,
 } from "@/services/podcast";
 import type { PodcastEpisode, PodcastShow } from "@/services/podcast";
+import { currentCueText, loadSubtitleCues } from "@/services/podcast-subtitles";
+import type { SubtitleCue } from "@/services/podcast-subtitles";
 import { usePlayerStore } from "@/stores/player";
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
@@ -156,18 +167,18 @@ import { qtFontDual, qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale
 import { QT_TV_TOKENS } from "@/uni_modules/qt-ui/composables/qt-tv-tokens";
 import { qtConfirm } from "@/services/confirm";
 import { qtShowToast } from "@/services/toast";
+import QtListFilter from "@/uni_modules/qt-ui/components/qt-list-filter/qt-list-filter.uvue";
+import QtSegmented from "@/uni_modules/qt-ui/components/qt-segmented/qt-segmented.uvue";
+import { matchesListeningQuery, matchesEpisodeFilter } from "@/services/listening-tools";
+import type { EpisodeFilter } from "@/services/listening-tools";
+import QtPodcastBookmarks from "@/uni_modules/qt-ui/components/qt-podcast-bookmarks/qt-podcast-bookmarks.uvue";
+import { PODCAST_PROGRESS_EVENT } from "@/services/podcast-progress";
+import { qtOpenListeningRoute } from "@/uni_modules/qt-ui/composables/listening-navigation";
+const bookmarksVisible = ref(false);
 
-/** 进度落盘间隔（qt-pc 同款 5s）：太密会一直写盘，太疏则崩溃/被杀时丢太多 */
-const SAVE_INTERVAL_MS = 5000;
-/** The input and its placeholder use one responsive, globally scaled font source. */
+/** The input and placeholder share the global font scale. */
 const subscriptionFont = computed((): string => podcastFont(25, 14));
-/** 心跳里真正写盘的最小位移：一集 300 条单集的 JSON 每 5s 重写一次太浪费，
- *  位置没走出 15s 就先只在内存里记着，暂停/切集/离开页面时再落盘 */
-const PROGRESS_WRITE_MIN_MS = 15000;
-/** 听到 95% 记「已听完」：单集结尾常是口播/广告，等 100% 才算听完会一直卡在「继续播放」 */
 const FINISH_RATIO = 0.95;
-/** 进度条位置与原目标相差多少秒以内就不再 seek（省得每次进页面都抖一下） */
-const SEEK_TOLERANCE_SEC = 3;
 /** 进入页面时自动补拉的最小间隔：15 分钟内拉过的订阅不再重复拉
  *  （喜马拉雅这类大源一次 2.6MB，每次进页面都拉太费流量） */
 const AUTO_REFRESH_MIN_INTERVAL_MS = 15 * 60 * 1000;
@@ -183,8 +194,16 @@ function podcastFont(handsetRpx: number, desktopPx: number): string {
 const shows = ref<PodcastShow[]>([]);
 const episodes = shallowRef<PodcastEpisode[]>([]);
 const episodeLimit = ref(EPISODE_BATCH_SIZE);
-const visibleEpisodes = computed((): PodcastEpisode[] => episodes.value.slice(0, episodeLimit.value));
-const hasMoreEpisodes = computed((): boolean => episodeLimit.value < episodes.value.length);
+const query = ref("");
+const filterIndex = ref(0);
+const oldestFirst = ref(false);
+const filters: EpisodeFilter[] = ["all", "unfinished", "progress", "played"];
+const filteredEpisodes = computed((): PodcastEpisode[] => episodes.value.filter((ep: PodcastEpisode): boolean =>
+  matchesListeningQuery(query.value, [ep.title, ep.description]) && matchesEpisodeFilter(ep.played, ep.positionMs, filters[filterIndex.value]))
+  .sort((a: PodcastEpisode, b: PodcastEpisode): number => oldestFirst.value ? a.publishedAt - b.publishedAt : b.publishedAt - a.publishedAt));
+const visibleEpisodes = computed((): PodcastEpisode[] => filteredEpisodes.value.slice(0, episodeLimit.value));
+const hasMoreEpisodes = computed((): boolean => episodeLimit.value < filteredEpisodes.value.length);
+watch((): string => query.value + ":" + filterIndex.value + ":" + oldestFirst.value, (): void => { episodeLimit.value = EPISODE_BATCH_SIZE; });
 const initialLoading = ref(true);
 const selectedId = ref("");
 const urlInput = ref("");
@@ -197,18 +216,18 @@ const showBackToTop = ref(false);
 
 /**
  * 单集索引：key 是音频直链（也就是播放器曲目 id）。
- * 跨订阅累积（qt-pc C16 的同一考虑）——听着 A 的时候切到 B 的节目单，
- * 进度仍然要能落到 A 的那一集上，所以不能只索引当前选中的订阅。
+ * 跨订阅累积，供当前单集文稿查找和已保存进度的界面更新使用。
+ * 进度持久化由应用级 podcast-progress 负责。
  */
 const epByUrl = new Map<string, PodcastEpisode>();
 
-/** 续播目标：起播后播放器把 current 换成这一集、progress 起来之后再 seek 一次 */
-let pendingSeekUrl = "";
-let pendingSeekSec = 0;
 /** 正在跟踪的那一集（播放位置来自 player.progress，单位秒） */
 let trackedUrl = "";
 let trackedSec = 0;
-let saveTimer: number | null = null;
+/** 正在听单集的文稿当前句（trackTick 随进度刷新；空 = 没文稿 / 没到首句 / 还没拉到） */
+const playingCue = ref("");
+let cueList: SubtitleCue[] = [];
+let cueToken = 0;
 let loadTimer: number | null = null;
 let autoRefreshTimer: number | null = null;
 let disposed = false;
@@ -250,10 +269,6 @@ const selectedMeta = computed((): string => {
 const subFieldStyle = computed((): string => {
   return "background-color:" + themeStore.skin.surfaceMuted + ";border-color:" + themeStore.skin.border + ";" + (layout.isTv ? "height:" + QT_TV_TOKENS.controlPx + "px;" : "");
 });
-const subscribeStyle = computed((): string => {
-  const bg = busy.value ? themeStore.skin.surfaceMuted : themeStore.skin.accent;
-  return "background-color:" + bg + ";border-color:" + themeStore.skin.border + ";" + (layout.isTv ? "height:" + QT_TV_TOKENS.controlPx + "px;" : "");
-});
 const ghostBtnStyle = computed((): string => {
   return "background-color:" + themeStore.skin.surfaceMuted + ";border-color:" + themeStore.skin.border + ";" + (layout.isTv ? "width:" + QT_TV_TOKENS.controlPx + "px;height:" + QT_TV_TOKENS.controlPx + "px;" : "");
 });
@@ -285,10 +300,23 @@ function showMeta(show: PodcastShow): string {
 function episodeMeta(ep: PodcastEpisode): string {
   let out = formatDay(ep.publishedAt);
   if (ep.durationMs > 0) out += " · " + formatSeconds(ep.durationMs / 1000);
+  if (ep.transcriptUrl.length > 0) out += " · 文稿";
   if (ep.played) return out + " · 已听完";
   const at = Math.round(ep.positionMs / 1000);
   if (at >= 5) return out + " · 继续播放 " + formatSeconds(at);
   return out;
+}
+
+function markEpisode(ep: PodcastEpisode): void {
+  if (isCurrentEpisode(ep)) return;
+  errorMsg.value = "";
+  const updated: PodcastEpisode = { ...ep, played: !ep.played, positionMs: ep.played ? 0 : ep.positionMs };
+  if (!savePodcastProgress(ep.showId, ep.id, updated.positionMs, updated.played)) {
+    errorMsg.value = "保存收听标记失败，请重试";
+    return;
+  }
+  epByUrl.set(ep.audioUrl, updated);
+  episodes.value = episodes.value.map((item: PodcastEpisode): PodcastEpisode => item.id == ep.id ? updated : item);
 }
 
 function showRowStyle(showId: string): string {
@@ -319,7 +347,7 @@ function findShow(showId: string): PodcastShow | null {
   return null;
 }
 
-/** 只在需要保存播客进度且索引未命中时查找，普通音乐/首次进页不读其他订阅。
+/** 只在需要当前单集文稿且索引未命中时查找，普通音乐/首次进页不读其他订阅。
  * album 是创建播客 Song 时的节目名，优先查它；旧名字或同名节目仍按 URL 兜底。 */
 function findTrackedEpisode(): PodcastEpisode | null {
   const indexed = epByUrl.get(trackedUrl);
@@ -345,7 +373,7 @@ function findTrackedEpisode(): PodcastEpisode | null {
 
 /**
  * 选一个订阅：单集列表整份换掉，并让索引指向这一批对象
- * （这样进度改动直接落在当前渲染的那几个对象上，列表能立刻刷新）。
+ * （全局进度事件随后按单集 ID 更新当前列表）。
  * 选完如果数据已经陈旧，就在后台静默补拉一次最新单集。
  */
 function selectShow(showId: string): void {
@@ -495,8 +523,6 @@ function onRemoveTap(showId: string): void {
     danger: true,
   }).then((ok: boolean) => {
     if (!ok || disposed) return;
-    // 移除前先把正在听的那一集进度落盘（订阅没了就找不回这一集了）
-    flushTracked(true);
     removePodcastShow(showId);
     noticeMsg.value = "已取消订阅「" + title + "」";
     errorMsg.value = "";
@@ -520,76 +546,69 @@ function onPlayTap(ep: PodcastEpisode): void {
     const totalSec = ep.durationMs / 1000;
     if (totalSec > 0 && resumeSec >= totalSec * FINISH_RATIO) resumeSec = 0;
   }
-  pendingSeekUrl = resumeSec > 0 ? ep.audioUrl : "";
-  pendingSeekSec = resumeSec;
   errorMsg.value = "";
-  // 队列只放这一集：播客之间「下一首」没有意义，更不能串到音乐队列里
+  // 单集播放会话；续播位置直接交给本次原生时间线，不依赖页面停留。
   const song = podcastEpisodeToSong(ep, show);
-  void player.play(song, [song]);
+  void player.play(song, [song], false, false, false, true, resumeSec);
 }
 
-/**
- * 起播后把进度挪到上次听到的位置。
- * seek 必须等 progress 真的起来（音频就绪、current 确实是这一集）才做，
- * 否则播放器内部还在切源，seek 会被随后的起播覆盖掉。
- */
-function applyPendingSeek(): void {
-  if (pendingSeekUrl.length == 0) return;
-  if (!player.playing) return;
-  if (currentUrl.value != pendingSeekUrl) return;
-  const target = pendingSeekSec;
-  pendingSeekUrl = "";
-  pendingSeekSec = 0;
-  if (target <= 0) return;
-  if (Math.abs(player.progress - target) <= SEEK_TOLERANCE_SEC) return;
-  player.seek(target);
-}
-
-/** 跟随播放器：发现换集就把上一集最后看到的位置落盘 */
+/** 跟随播放器刷新当前文稿提示；页面不负责保存播放进度。 */
 function trackTick(): void {
   const url = currentUrl.value;
   if (url != trackedUrl) {
-    flushTracked(false);
     trackedUrl = url;
     trackedSec = 0;
+    ensureCues(url);
   }
   if (trackedUrl.length > 0) trackedSec = player.progress;
+  refreshPlayingCue();
 }
 
-/**
- * 把跟踪中的这一集写回存储。
- * `force=false` 时位置没变就跳过（5s 心跳大部分时候无事可做）；
- * 位置为 0 且原本也没听过时也不写——刚起播/换集的瞬间 progress 是 0，
- * 那会把之前存的进度冲掉。
- */
-function flushTracked(force: boolean = false): void {
-  if (trackedUrl.length == 0) return;
-  const ep = findTrackedEpisode();
-  if (ep == null) return;
-  const positionMs = Math.round(trackedSec * 1000);
-  let totalMs = ep.durationMs;
-  if (totalMs <= 0 && trackedUrl == currentUrl.value) totalMs = Math.round(player.duration * 1000);
-  let played = ep.played;
-  if (totalMs > 0 && positionMs >= Math.round(totalMs * FINISH_RATIO)) played = true;
-  if (positionMs <= 0 && !played) return;
-  if (!force && played == ep.played && Math.abs(positionMs - ep.positionMs) < PROGRESS_WRITE_MIN_MS) return;
-  savePodcastProgress(ep.showId, ep.id, positionMs, played);
-  ep.positionMs = positionMs;
-  ep.played = played;
-  // 索引与列表可能是两批对象（切订阅时重建过），按 id 同步回去并让列表重渲染
-  const list = episodes.value;
-  for (let i = 0; i < list.length; i++) {
-    if (list[i].id == ep.id && list[i].showId == ep.showId) {
-      list[i].positionMs = positionMs;
-      list[i].played = played;
-      epByUrl.set(list[i].audioUrl, list[i]);
-      episodes.value = list.slice();
-      break;
-    }
-  }
+/** 换集时重置文稿提示并按需拉这一集的 VTT/SRT（service 按 URL 缓存，切页回来不重拉） */
+function ensureCues(url: string): void {
+  if (disposed) return;
+  const token = ++cueToken; // 无文稿和停止播放也要使旧请求失效
+  playingCue.value = "";
+  cueList = [];
+  if (url.length == 0) return;
+  let ep = epByUrl.get(url);
+  if (ep == null) ep = findTrackedEpisode();
+  const transcriptUrl = ep != null ? ep.transcriptUrl : "";
+  if (transcriptUrl.length == 0) return;
+  loadSubtitleCues(transcriptUrl)
+    .then((cues: SubtitleCue[]): void => {
+      if (disposed || token != cueToken) return;
+      cueList = cues;
+      refreshPlayingCue();
+    })
+    .catch((_e: unknown): void => {
+      // 静默：文稿是锦上添花，拉取失败保持空行即可，不影响播放与进度
+    });
+}
+
+/** 把「此刻这句」写进提示行；文本没变不动 ref（进度 watcher 每拍都会进来） */
+function refreshPlayingCue(): void {
+  const text =
+    trackedUrl.length == 0 || cueList.length == 0
+      ? ""
+      : currentCueText(cueList, Math.round(trackedSec * 1000));
+  if (text != playingCue.value) playingCue.value = text;
+}
+
+/** 单集行显示：只有正在听的这集给 cue 文本，其余行恒空 */
+function episodeCue(ep: PodcastEpisode): string {
+  if (!isCurrentEpisode(ep)) return "";
+  return playingCue.value;
+}
+
+/** Only reflect confirmed writes from the app-level tracker; pages never own progress. */
+function onPodcastProgress(ep: PodcastEpisode): void {
+  epByUrl.set(ep.audioUrl, ep);
+  episodes.value = episodes.value.map((item: PodcastEpisode): PodcastEpisode => item.id == ep.id ? ep : item);
 }
 
 onMounted(() => {
+  uni.$on(PODCAST_PROGRESS_EVENT, onPodcastProgress);
   // 先提交页面框架，再读当前订阅，避免阻塞导航切换的第一帧。
   loadTimer = setTimeout(() => {
     loadTimer = null;
@@ -597,31 +616,19 @@ onMounted(() => {
     loadShows();
     initialLoading.value = false;
   }, 32);
-  saveTimer = setInterval(() => {
-    // 心跳：跟着播放器换集/落进度，页面离开后定时器就没了（进度由进页面/切集兜底）
-    trackTick();
-    flushTracked(false);
-  }, SAVE_INTERVAL_MS);
 });
 
 onUnmounted(() => {
   disposed = true;
+  uni.$off(PODCAST_PROGRESS_EVENT, onPodcastProgress);
   if (loadTimer != null) clearTimeout(loadTimer);
   if (autoRefreshTimer != null) clearTimeout(autoRefreshTimer);
-  // 离开页面时把最后几秒也存下来，否则这一段进度就白听了
-  trackTick();
-  flushTracked(true);
-  if (saveTimer != null) {
-    clearInterval(saveTimer);
-    saveTimer = null;
-  }
 });
 
 watch(
   () => player.progress,
   () => {
     trackTick();
-    applyPendingSeek();
   }
 );
 
@@ -629,7 +636,6 @@ watch(
   () => player.current,
   () => {
     trackTick();
-    applyPendingSeek();
   }
 );
 
@@ -637,9 +643,6 @@ watch(
   () => player.playing,
   () => {
     trackTick();
-    applyPendingSeek();
-    // 暂停 = 一个天然的落盘点（用户切 App / 锁屏前也常是这次暂停），这里强制写盘
-    if (!player.playing) flushTracked(true);
   }
 );
 </script>
@@ -702,18 +705,8 @@ watch(
   height: 76rpx;
 }
 .sub-btn {
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-  height: 76rpx;
-  padding: 0 34rpx;
   margin-left: 14rpx;
-  border-radius: 38rpx;
-  border-width: 1rpx;
-  border-style: solid;
-}
-.sub-btn-text {
-  font-weight: 500;
+  flex-shrink: 0;
 }
 .notice-item {
   padding: 16rpx 26rpx 0 26rpx;
@@ -850,6 +843,9 @@ watch(
 .ep-meta {
   margin-top: 6rpx;
 }
+.ep-cue {
+  margin-top: 4rpx;
+}
 .ep-flag {
   margin-left: 12rpx;
   font-weight: 500;
@@ -868,7 +864,7 @@ watch(
 .sub-row-wide { margin-top: 12px; }
 .sub-field-wide { height: 40px; padding: 0 12px; border-width: 1px; border-radius: 20px; }
 .sub-input-wide { margin-left: 6px; height: 40px; }
-.sub-btn-wide { height: 40px; padding: 0 20px; margin-left: 8px; border-radius: 20px; border-width: 1px; flex-shrink: 0; }
+.sub-btn-wide { margin-left: 8px; }
 .notice-item-wide { padding: 10px 0 0; }
 .notice-wide { border-width: 1px; border-radius: 12px; padding: 10px 12px; }
 .notice-text-wide { margin-left: 6px; }
@@ -892,5 +888,6 @@ watch(
 .ep-play-wide { width: 40px; height: 40px; border-width: 1px; border-radius: 20px; flex-shrink: 0; }
 .ep-info-wide { margin-left: 10px; }
 .ep-meta-wide { margin-top: 4px; }
+.ep-cue-wide { margin-top: 3px; }
 .ep-flag-wide { margin-left: 8px; }
 </style>

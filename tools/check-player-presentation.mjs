@@ -164,7 +164,8 @@ for (const [width, height, wide, safe] of [[375,667,false,0],[500,800,false,24],
     const m = playerQueueMetrics(width, height, wide, safe, scale);
     const baselineRow = wide ? 60 : 104 * width / 750; // Existing row density; no competing class height.
     assert.ok(m.stridePx + 0.000001 >= baselineRow, 'font growth must never shrink the existing queue row');
-    const measured = wide ? height - 56 - safe - 2 : height * 0.7 - (cssRpx('sheet-head','height') + cssRpx('sheet-handle','height') + cssRpx('sheet-handle','margin-top') + cssRpx('sheet-handle','margin-bottom')) * width / 750 - safe - 2;
+    const measured = Math.max(56, Math.floor(height * 0.6) - (wide ? 56 : (cssRpx('sheet-head','height') + cssRpx('sheet-handle','height') + cssRpx('sheet-handle','margin-top') + cssRpx('sheet-handle','margin-bottom')) * width / 750) - safe - 2);
+    assert.ok(m.panelHeightPx <= height * 0.6, 'whole queue panel, including header and safe area, fits the popup cap');
     assert.ok(Math.abs(m.viewportPx - measured) < 0.00001, 'first-frame estimate must subtract the actual fixed header, handle, border and safe area');
     const q = playerQueueWindow(5000, m.stridePx, m.viewportPx, 1200.5, 10);
     assert.ok(q.first * m.stridePx <= q.scrollPx);
@@ -211,7 +212,7 @@ for (const [width,height,wide,safe] of [[375,667,false,34],[500,720,false,0],[64
     const m = playerOffsetMetrics(width,height,wide,420,safe,scale);
     assert.equal(m.thumbSizePx, wide ? cssPx('offset-thumb-wide','width') : cssRpx('offset-thumb','width') * (width / 750));
     if (wide) assert.equal(m.trackWidthPx,364, '420px sheet body remains 364px at every wide width/font tier');
-    assert.ok(m.viewportPx > 0 && m.viewportPx < height * 0.86 - safe, 'short offset sheet body must scroll rather than cover the header/safe area');
+    assert.ok(m.viewportPx > 0 && m.viewportPx < height * 0.6 - safe, 'short offset sheet body must scroll rather than cover the header/safe area');
     assert.equal(playerOffsetThumbLeft(-10000,10000,m.trackWidthPx,m.thumbSizePx),0);
     assert.equal(playerOffsetThumbLeft(10000,10000,m.trackWidthPx,m.thumbSizePx),m.trackWidthPx-m.thumbSizePx);
     assert.equal(playerOffsetFromClientX(m.trackLeftPx, m.trackLeftPx,m.trackWidthPx,10000,50,10),-10000);

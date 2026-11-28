@@ -56,6 +56,8 @@ export const QT_WIDE_TOOL_ROUTES: string[] = [
   "/pages/daily-recommend/index",
   "/pages/radio/index",
   "/pages/podcast/index",
+  "/pages/broadcast/index",
+  "/pages/song-recognition/index",
   "/pages/daily/index",
   "/pages/playlists/index",
   "/pages/chart/index",

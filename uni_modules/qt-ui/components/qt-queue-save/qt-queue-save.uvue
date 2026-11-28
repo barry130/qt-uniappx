@@ -1,0 +1,50 @@
+<template>
+  <QtPlaylistPicker :visible="visible" :song="null" :playlists="player.pickerPlaylists()" :selected-ids="[]"
+    title="保存队列到歌单" :subtitle="'保存打开时的 ' + songs.length + ' 首，可新建或选择已有歌单'"
+    :create-playlist="createPlaylist" @update:visible="emit('update:visible', $event)" @confirm="save" />
+</template>
+<script setup lang="ts">
+import { ref, watch } from "vue";
+import type { Song, Playlist } from "@/types/music";
+import { usePlayerStore } from "@/stores/player";
+import { getSessionEpoch } from "@/services/auth";
+import { qtShowToast } from "@/services/toast";
+import QtPlaylistPicker from "@/uni_modules/qt-ui/components/qt-playlist-picker/qt-playlist-picker.uvue";
+
+// Business adapter only. The picker owns layout, TV focus and create controls.
+const props = defineProps<{ visible: boolean }>();
+const emit = defineEmits<{ "update:visible": [value: boolean] }>();
+const player = usePlayerStore();
+const songs = ref<Song[]>([]);
+let epoch = 0;
+let saving = false;
+watch((): boolean => props.visible, (visible: boolean): void => {
+  if (!visible) return;
+  songs.value = player.queue.map((song: Song): Song => ({ ...song }));
+  epoch = getSessionEpoch();
+}, { immediate: true });
+function createPlaylist(name: string): Playlist | null {
+  if (epoch != getSessionEpoch()) {
+    qtShowToast({ title: "账号已变化，请重新打开", icon: "none" });
+    return null;
+  }
+  return player.createLocalPlaylist(name);
+}
+async function save(ids: string[]): Promise<void> {
+  if (saving || ids.length == 0 || songs.value.length == 0) return;
+  saving = true;
+  const snapshot = songs.value.slice();
+  const owner = epoch;
+  try {
+    for (const id of ids) {
+      if (owner != getSessionEpoch()) throw new Error("账号已变化，请重新打开");
+      const changed = await player.collectWithChoice(snapshot, id);
+      if (owner != getSessionEpoch()) throw new Error("账号已变化，请重新打开");
+      const list = player.pickerPlaylists().find((item: Playlist): boolean => item.id == id);
+      qtShowToast({ title: changed ? "已保存到「" + (list != null ? list.name : "歌单") + "」" : "未新增歌曲", icon: "none" });
+    }
+  } catch (e) {
+    qtShowToast({ title: "保存队列失败：" + String(e), icon: "none" });
+  } finally { saving = false; }
+}
+</script>

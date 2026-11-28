@@ -13,7 +13,10 @@ function cssRule(text, selector) {
   }));
 }
 function wideDimensions(text, label) {
-  const template = text.split('</template>')[0];
+  // 模板区切到 <script 之前：页面里 #trailing 等插槽自带 </template> 闭合标签，
+  // 按第一个 </template> 切会把插槽之后的真实节点（如 FM hero-desc）误切出去
+  // （2026-11-20：radio 页账号场景选择行加了插槽后该启发式失效，属存量缺陷）
+  const template = text.split('<script')[0];
   const style = text.split('<style>')[1];
   let properties = 0;
   for (const match of style.matchAll(/\.([\w-]+)\s*\{([^}]*)\}/g)) {
@@ -42,10 +45,10 @@ function wideDimensions(text, label) {
 const radio = source('pages/radio/index.uvue');
 const radioProperties = wideDimensions(radio, 'FM');
 assert.equal(cssRule(radio, 'hero-btn-wide').get('height'), '40px');
-assert.equal(cssRule(radio, 'now-cover-wide').get('width'), '64px');
-assert.equal(cssRule(radio, 'now-cover-wide').get('height'), '64px');
-assert.equal(cssRule(radio, 'now-act-wide').get('height'), '36px');
-assert.equal(cssRule(radio, 'now-acts-wide').get('flex-wrap'), 'wrap', 'FM actions may wrap rather than clip at large font scale');
+assert.equal(cssRule(radio, 'now-cover-wide').get('width'), '112px');
+assert.equal(cssRule(radio, 'now-cover-wide').get('height'), '112px');
+assert.match(radio, /<QtButton[^>]+label="下一首"[^>]+@click="onNext"/, 'FM uses shared controls for consistent touch targets');
+assert.equal(cssRule(radio, 'now-acts').get('flex-wrap'), 'wrap', 'FM actions may wrap on compact and wide layouts at large font scale');
 const podcast = source('pages/podcast/index.uvue');
 const podcastProperties = wideDimensions(podcast, 'podcast');
 assert.equal(cssRule(podcast, 'sub-field-wide').get('height'), '40px');
@@ -77,7 +80,7 @@ assert.ok(playlist.includes(':width="wideCoverPx" :height="wideCoverPx"'), 'load
 const listTools = playlist.match(/<sticky-header>([\s\S]*?)<\/sticky-header>/)?.[1] ?? '';
 assert.ok(listTools.includes('@input="onSearchInput"') && listTools.includes('@click="openSortPanel"'), 'wide single/split layouts retain search and sorting in the sticky list header');
 assert.ok(!playlist.includes('class="whero-tools"'), 'the cover column must not duplicate floating list controls');
-assert.equal(cssRule(playlist, 'head-actions-wide').get('flex-wrap'), 'wrap', 'fallback toolbar must allow scaled labels to wrap');
+assert.equal(cssRule(source('uni_modules/qt-ui/components/qt-song-list-actions/qt-song-list-actions.uvue'), 'song-list-buttons').get('flex-wrap'), 'wrap', 'fallback toolbar must allow scaled labels to wrap');
 const { detailLayoutMetrics } = await import('../uni_modules/qt-ui/composables/detail-layout.ts');
 const geometryCases = [
   { wide: false, content: 2560, split: false, aside: 0, list: 2520, cover: 0 },

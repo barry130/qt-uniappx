@@ -263,10 +263,11 @@ await check('real page slot and shared touch handle reorder measured account car
     const view = await mountedPage(b);
     try {
       assert.deepEqual(view.cardOrder(), ['网易云', 'QQ音乐', '酷我']);
+      for (const card of mountedClass(view.root, 'src-card')) assert.equal(view.style(card)['box-shadow'], undefined, 'touch handles have no shadowed card ancestor');
       const handle = view.cardHandle('wyy');
       assert.equal(view.style(handle).width, '44px'); assert.equal(view.style(handle).height, '44px');
       await view.dispatch(handle, 'touchstart', { y: 80 });
-      assert.equal(view.scroll().props.direction, 'none'); await view.reply();
+      assert.equal(view.scroll().props.direction, 'none'); await view.settleLayout();
       await view.dispatch(handle, 'touchmove', { y: 440 });
       assert.equal(view.preview().length, 1);
       assert.equal(view.style(view.preview()[0]).top, '324px', '190px + 110px neighbours and measured 12px gaps set the destination');
@@ -278,15 +279,29 @@ await check('real page slot and shared touch handle reorder measured account car
       assert.equal(b.quality.sourcePlayQualityOf('wyy', ''), '128'); assert.deepEqual(plain(b.page.expandedIds.value), []);
       assert.equal(view.scroll().props.direction, 'vertical');
       await view.dispatch(handle, 'click'); assert.deepEqual(plain(b.page.expandedIds.value), []);
-      view.setHeights({ '网易云': 80, 'QQ音乐': 190, '酷我': 110 });
+      const secondHandle = view.cardHandle('kw');
+      await view.dispatch(secondHandle, 'touchstart', { y: 280 }); await view.settleLayout();
+      await view.dispatch(secondHandle, 'touchmove', { y: 80 }); await view.dispatch(secondHandle, 'touchend', { y: 80 });
+      await drain(); await view.flush();
+      assert.deepEqual(view.cardOrder(), ['酷我', 'QQ音乐', '网易云']);
+      assert.deepEqual(plain(b.policy.sourcePolicySnapshot()), { version: 1, enabled: ['wyy', 'kw'], order: ['kw', 'gone', 'qq', 'wyy'] });
+      const thirdHandle = view.cardHandle('qq');
+      await view.dispatch(thirdHandle, 'touchstart', { y: 200 }); await view.settleLayout();
+      await view.dispatch(thirdHandle, 'touchmove', { y: 500 }); await view.dispatch(thirdHandle, 'touchend', { y: 500 });
+      await drain(); await view.flush();
+      assert.deepEqual(view.cardOrder(), ['酷我', '网易云', 'QQ音乐']);
+      assert.deepEqual(plain(b.policy.sourcePolicySnapshot()), { version: 1, enabled: ['wyy', 'kw'], order: ['kw', 'gone', 'wyy', 'qq'] });
+      assert.equal(b.policyCalls().length, before + 3);
+      assert.equal(b.storage.get('qt-source-auth-accounts'), accounts);
+      assert.equal(b.quality.sourcePlayQualityOf('wyy', ''), '128');
       const nextHandle = view.cardHandle('kw'), saved = b.storage.get(b.key), calls = b.policyCalls().length;
-      await view.dispatch(nextHandle, 'touchstart', { y: 270 }); await view.reply();
-      await view.dispatch(nextHandle, 'touchmove', { y: 80 }); await view.dispatch(nextHandle, 'touchcancel', { y: 80 });
+      await view.dispatch(nextHandle, 'touchstart', { y: 80 }); await view.settleLayout();
+      await view.dispatch(nextHandle, 'touchmove', { y: 440 }); await view.dispatch(nextHandle, 'touchcancel', { y: 440 });
       assert.equal(b.storage.get(b.key), saved); assert.equal(b.policyCalls().length, calls); assert.equal(view.scroll().props.direction, 'vertical');
       for (const callback of b.hooks.show) callback(); await drain(); await view.flush();
-      assert.deepEqual(view.cardOrder(), ['QQ音乐', '酷我', '网易云']);
+      assert.deepEqual(view.cardOrder(), ['酷我', '网易云', 'QQ音乐']);
       const reentered = await fixture({ wide, initialPolicy: saved });
-      assert.deepEqual(ids(publicReorder(reentered).props.items), ['qq', 'kw', 'wyy']);
+      assert.deepEqual(ids(publicReorder(reentered).props.items), ['kw', 'wyy', 'qq']);
     } finally { await view.unmount(); }
   }
 });
@@ -322,7 +337,7 @@ await check('real in-card QtSwitch clicks reach platform and aggregate services 
       assert.equal(b.storage.get('qt-source-auth-accounts'), accounts); assert.equal(b.storage.get('qt-source-auth-toggles-v3'), authToggles);
       assert.equal(b.quality.sourcePlayQualityOf('wyy', ''), '128'); assert.equal(b.quality.sourceDownloadQualityOf('wyy', ''), '320');
       const handle = view.cardHandle('wyy'), saved = b.storage.get(b.key), callsNow = b.policyCalls().length;
-      await view.dispatch(handle, 'touchstart', { y: 80 }); await view.reply();
+      await view.dispatch(handle, 'touchstart', { y: 80 }); await view.settleLayout();
       await view.dispatch(handle, 'touchmove', { y: 440 }); await view.dispatch(handle, 'touchcancel', { y: 440 });
       assert.equal(b.storage.get(b.key), saved); assert.equal(b.policyCalls().length, callsNow);
       assert.deepEqual(plain(b.page.expandedIds.value), ['wyy']); assert.equal(view.scroll().props.direction, 'vertical');
@@ -335,19 +350,20 @@ await check('real dropped cards wait for engine acknowledgement and reject extra
     await view.dispatch(mountedClass(view.card('wyy'), 'src-title')[0], 'click');
     b.state.policyMode = 'hold'; const calls = b.policyCalls().length;
     const handle = view.cardHandle('wyy');
-    await view.dispatch(handle, 'touchstart', { y: 80 }); await view.reply();
+    await view.dispatch(handle, 'touchstart', { y: 80 }); await view.settleLayout();
     await view.dispatch(handle, 'touchmove', { y: 440 }); await view.dispatch(handle, 'touchend', { y: 440 }); await drain(); await view.flush();
     assert.equal(b.state.held.length, 1); assert.equal(b.page.policySaving.value, true);
     assert.deepEqual(view.cardOrder(), ['QQ音乐', '酷我', '网易云']); assert.equal(view.scroll().props.direction, 'vertical');
     const saved = b.storage.get(b.key), revision = b.policy.sourcePolicyRevision(), aggregate = b.aggregate.readAggregateSources();
-    await view.dispatch(view.cardHandle('qq'), 'touchstart', { y: 80 });
-    assert.equal(view.replies.length, 0); assert.equal(view.scroll().props.direction, 'vertical');
+    const measured = view.records.measurements.length;
+    await view.dispatch(view.cardHandle('qq'), 'touchstart', { y: 80 }); await view.settleLayout();
+    assert.equal(view.records.measurements.length, measured); assert.equal(view.scroll().props.direction, 'vertical');
     for (const row of ['platform-toggle-row', 'aggregate-toggle-row'])
       await view.dispatch(mountedClass(mountedClass(view.card('wyy'), row)[0], 'qsw')[0], 'click');
     assert.equal(b.storage.get(b.key), saved); assert.equal(b.policy.sourcePolicyRevision(), revision);
     assert.equal(b.aggregate.readAggregateSources(), aggregate); assert.equal(b.policyCalls().length, calls + 1);
     b.replyPolicy(); await drain(); await view.flush(); assert.equal(b.page.policySaving.value, false);
-    await view.dispatch(view.cardHandle('qq'), 'touchstart', { y: 80 }); await view.reply();
+    await view.dispatch(view.cardHandle('qq'), 'touchstart', { y: 80 }); await view.settleLayout();
     await view.dispatch(view.cardHandle('qq'), 'touchcancel'); assert.equal(view.scroll().props.direction, 'vertical');
   } finally { b.replyPolicy(); await drain(); await view.unmount(); }
 });
@@ -357,14 +373,14 @@ await check('real touch storage rejection preserves durable order and releases t
   try {
     b.uni.setStorageSync = (key, value) => { if (key === b.key) throw new Error('owned reorder disk full'); return write(key, value); };
     const handle = view.cardHandle('wyy');
-    await view.dispatch(handle, 'touchstart', { y: 80 }); await view.reply();
+    await view.dispatch(handle, 'touchstart', { y: 80 }); await view.settleLayout();
     await view.dispatch(handle, 'touchmove', { y: 440 }); await view.dispatch(handle, 'touchend', { y: 440 }); await drain(); await view.flush();
     assert.deepEqual(view.cardOrder(), ['网易云', 'QQ音乐', '酷我']); assert.equal(b.storage.has(b.key), false);
     assert.equal(b.policy.sourcePolicyRevision(), revision); assert.equal(b.policyCalls().length, calls);
     assert.equal(b.page.policySaving.value, false); assert.equal(view.scroll().props.direction, 'vertical');
     assert.equal(b.toasts.length, 1); assert.match(b.toasts[0].title, /保存失败.*owned reorder disk full/);
     b.uni.setStorageSync = write;
-    await view.dispatch(view.cardHandle('wyy'), 'touchstart', { y: 80 }); await view.reply();
+    await view.dispatch(view.cardHandle('wyy'), 'touchstart', { y: 80 }); await view.settleLayout();
     await view.dispatch(view.cardHandle('wyy'), 'touchmove', { y: 440 }); await view.dispatch(view.cardHandle('wyy'), 'touchend', { y: 440 });
     await drain(); await view.flush(); assert.deepEqual(view.cardOrder(), ['QQ音乐', '酷我', '网易云']);
     assert.equal(b.policyCalls().length, calls + 1);
@@ -380,7 +396,7 @@ await check('real touch rejects stale policy or registry snapshots and cancels l
       if (cause === 'hide') for (const callback of view.lifecycle.hide) callback();
       await drain(); await view.flush();
       const saved = b.storage.get(b.key), revision = b.policy.sourcePolicyRevision(), calls = b.policyCalls().length;
-      await view.reply(); await view.dispatch(handle, 'touchmove', { y: 440 }); await view.dispatch(handle, 'touchend', { y: 440 });
+      await view.settleLayout(); await view.dispatch(handle, 'touchmove', { y: 440 }); await view.dispatch(handle, 'touchend', { y: 440 });
       await drain(); await view.flush();
       assert.equal(b.storage.get(b.key), saved, cause + ' cannot publish a stale drag');
       assert.equal(b.policy.sourcePolicyRevision(), revision); assert.equal(b.policyCalls().length, calls);

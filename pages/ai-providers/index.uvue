@@ -1,6 +1,9 @@
 <template>
   <qt-page-frame width-kind="list" title="AI 与模型">
     <scroll-view class="page qt-tv-scroll" :class="layout.isWide ? 'page-wide' : ''" :style="layout.isTv ? 'padding-left:0px;padding-right:0px;' : ''" :show-scrollbar="false">
+      <!-- 页签：与 qt-pc AI 设置同构——「通用模型」管网关，「本地字幕模型」管端侧模型库存。 -->
+      <qt-segmented class="page-tabs" :class="layout.isWide ? 'page-tabs-wide' : ''" :list="tabLabels" :model-value="activeTab" @change="pickTab" />
+      <view v-if="activeTab == 0" class="tab-pane">
       <!-- 第 1 步：引擎。原先设置里「AI 模式」与「接口配置」是两行并列入口，
            用户看不出「模型配置」只服务于其中一种模式，故合并成一页两步（2026-10-30）。 -->
       <qt-card
@@ -67,6 +70,41 @@
       </view>
       </view>
       <view class="pad"></view>
+      </view>
+
+      <!-- 第 2 个页签 · 本地字幕模型：三引擎的下载/进度/取消/删除；
+           Zipformer 与播放器字幕弹层共享同一次下载（单飞在 services/local-models）。 -->
+      <view v-if="activeTab == 1" class="tab-pane">
+        <qt-card
+          class="intro-card"
+          :class="layout.isWide ? 'intro-card-wide' : ''"
+          title="本地字幕模型"
+          :description="lmIntro"
+        >
+        </qt-card>
+        <qt-card
+          v-for="(e, i) in lmEngines"
+          :key="e.id"
+          class="lm-card"
+          :class="layout.isWide ? 'lm-card-wide' : ''"
+          :title="e.label"
+          :description="e.purpose"
+        >
+          <text class="lm-hint" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(21, 12) + tvLine(12)">{{ e.hint }}</text>
+          <text v-if="lmManaged" class="lm-status" :style="'color:' + (lmOf(i).installed ? theme.skin.success : theme.skin.textMuted) + ';' + qtFontDual(23, 13) + tvLine(13)">{{ lmStatusText(i) }}</text>
+          <view v-if="lmOf(i).downloading" class="lm-progress" :style="'background-color:' + theme.skin.divider + ';'">
+            <view class="lm-progress-bar" :style="'width:' + lmProgressPercent(i) + '%;background-color:' + qtSelectionColor(theme.dark) + ';'"></view>
+          </view>
+          <text v-if="lmOf(i).downloading" class="lm-progress-text" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(21, 12) + tvLine(12)">{{ lmProgressText(i) }}</text>
+          <view v-if="lmManaged" class="lm-btn-row" :class="layout.isWide ? 'lm-btn-row-wide' : ''" :style="tvActionRowStyle">
+            <qt-button v-if="e.wired && !lmOf(i).installed && !lmOf(i).downloading" :data-qt-tv-id="'ai:lm:' + e.id + ':download'" class="lm-btn" :style="tvProfileActionStyle" label="下载" variant="secondary" size="sm" @click="downloadModel(i)" />
+            <qt-button v-if="lmOf(i).downloading" :data-qt-tv-id="'ai:lm:' + e.id + ':cancel'" class="lm-btn" :style="tvProfileActionStyle" label="取消" variant="outline" size="sm" @click="cancelModel(i)" />
+            <qt-button v-if="lmOf(i).installed" :data-qt-tv-id="'ai:lm:' + e.id + ':delete'" class="lm-btn" :style="tvProfileActionStyle" label="删除" variant="outline" size="sm" @click="removeModel(i)" />
+          </view>
+        </qt-card>
+        <qt-card v-if="!lmManaged" class="lm-card" :class="layout.isWide ? 'lm-card-wide' : ''" title="实时字幕无需下载模型" description="此平台的实时字幕由系统语音识别提供；Whisper 与 SenseVoice 离线转写库暂未支持该平台。"></qt-card>
+        <view class="pad"></view>
+      </view>
     </scroll-view>
 
     <!-- 编辑弹层：列表页进入单档编辑（qt-pc 的 AiProvidersDialog 移动端形态） -->
@@ -126,6 +164,7 @@ import QtCard from "@/uni_modules/qt-ui/components/qt-card/qt-card.uvue";
 import { qtConfirm } from "@/services/confirm";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
 import { qtFontDual, qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale";
 import { qtContentWidth, qtSheetWidth } from "@/uni_modules/qt-ui/composables/use-qt-widths";
 import { qtShowToast } from "@/services/toast";
@@ -143,6 +182,16 @@ import {
 } from "@/services/ai-providers";
 import { readAiMode, saveAiMode } from "@/services/ai-mode";
 import type { AiEngineMode } from "@/services/ai-mode";
+import QtSegmented from "@/uni_modules/qt-ui/components/qt-segmented/qt-segmented.uvue";
+import {
+  localModelEngines,
+  localModelManagedOnPlatform,
+  localModelStatus,
+  downloadLocalModel,
+  cancelLocalModel,
+  deleteLocalModel,
+  type LocalModelStatus,
+} from "@/services/local-models";
 import { isQtAdmin } from "@/services/music-api";
 
 const theme = useThemeStore();
@@ -195,7 +244,168 @@ function pickEngine(mode: AiEngineMode): void {
 onShow((): void => {
   const latest = readAiMode();
   if (latest != engineMode.value) engineMode.value = latest;
+  // 模型文件可能被播放器字幕弹层删过，回到本页刷新库存状态。
+  refreshLmRows();
 });
+
+/* ============ 页签 · 本地字幕模型（services/local-models 同口径） ============ */
+
+/** 页签栏：0 = 通用模型（引擎 + 网关），1 = 本地字幕模型（端侧模型库存）。 */
+const tabLabels: string[] = ["通用模型", "本地字幕模型"];
+const activeTab = ref(0);
+const lmManaged = localModelManagedOnPlatform();
+
+function pickTab(index: number): void {
+  if (activeTab.value == index) return;
+  activeTab.value = index;
+  refreshLmRows();
+}
+
+interface LmRowState {
+  installed: boolean;
+  downloading: boolean;
+  fileIndex: number;
+  fileCount: number;
+  fileName: string;
+  receivedBytes: number;
+  totalBytes: number;
+}
+
+const lmEngines = localModelEngines();
+const lmRows = ref<LmRowState[]>([]);
+
+/** 行态兜底：下载回调先于行数组重建到达时不炸模板渲染。 */
+function lmOf(i: number): LmRowState {
+  const row = lmRows.value[i];
+  if (row != null) return row;
+  return { installed: false, downloading: false, fileIndex: 0, fileCount: 0, fileName: "", receivedBytes: 0, totalBytes: 0 };
+}
+
+function lmRowFromStatus(s: LocalModelStatus): LmRowState {
+  return {
+    installed: s.installed,
+    downloading: s.downloading,
+    fileIndex: s.fileIndex,
+    fileCount: s.fileCount,
+    fileName: s.fileName,
+    receivedBytes: s.receivedBytes,
+    totalBytes: s.totalBytes,
+  };
+}
+
+/** 每次进页/切页签/动作结束重查文件在位与下载态；下载中的字节进度由回调维护。 */
+function refreshLmRows(): void {
+  const rows: LmRowState[] = [];
+  for (const e of lmEngines) {
+    rows.push(lmRowFromStatus(localModelStatus(e.id)));
+  }
+  lmRows.value = rows;
+}
+refreshLmRows();
+
+const lmIntro = computed((): string => {
+  return "Android 实时字幕使用 Zipformer 识别中文；其他平台使用系统语音识别。播客优先展示发布者文稿，可在播放页翻译为中文。Whisper 与 SenseVoice 暂不能在移动端转写，无需预先下载。";
+});
+
+function lmStatusText(i: number): string {
+  const row = lmOf(i);
+  if (row.downloading) return "下载中…";
+  if (row.installed) return lmEngines[i].wired ? "已安装 · 实时字幕可用" : "文件已保存 · 暂不能使用，可删除";
+  return lmEngines[i].wired ? "未安装" : "暂不可用";
+}
+
+function lmProgressPercent(i: number): number {
+  const row = lmOf(i);
+  if (row.totalBytes > 0) return Math.min(100, Math.floor((row.receivedBytes * 100) / row.totalBytes));
+  if (row.fileCount > 0) return Math.min(100, Math.floor((row.fileIndex * 100) / row.fileCount));
+  return 0;
+}
+
+function lmMbText(bytes: number): string {
+  const mb = Math.floor((bytes / (1024 * 1024)) * 10) / 10;
+  return mb.toString() + "MB";
+}
+
+function lmProgressText(i: number): string {
+  const row = lmOf(i);
+  const fileTail = row.fileCount > 0 ? "（文件 " + (row.fileIndex + 1) + "/" + row.fileCount + (row.fileName.length > 0 ? "，" + row.fileName : "") + "）" : "";
+  if (row.totalBytes > 0) {
+    return "已下载 " + lmMbText(row.receivedBytes) + " / " + lmMbText(row.totalBytes) + fileTail;
+  }
+  return "正在下载" + fileTail;
+}
+
+function downloadModel(i: number): void {
+  const e = lmEngines[i];
+  const row = lmOf(i);
+  if (!e.wired || row.downloading || row.installed) return;
+  row.downloading = true;
+  row.receivedBytes = 0;
+  row.totalBytes = 0;
+  downloadLocalModel(
+    e.id,
+    (fileIndex: number, fileCount: number, fileName: string, receivedBytes: number, totalBytes: number): void => {
+      const cur = lmOf(i);
+      cur.downloading = true;
+      cur.fileIndex = fileIndex;
+      cur.fileCount = fileCount;
+      cur.fileName = fileName;
+      cur.receivedBytes = receivedBytes;
+      cur.totalBytes = totalBytes;
+    },
+    (ok: boolean, message: string): void => {
+      refreshLmRows();
+      if (ok) {
+        qtShowToast({ title: "模型已就绪", icon: "none" });
+        return;
+      }
+      if (message == "cancelled") {
+        qtShowToast({ title: "已取消下载", icon: "none" });
+        return;
+      }
+      qtShowToast({ title: lmFailureText(message), icon: "none" });
+    }
+  );
+}
+
+function lmFailureText(message: string): string {
+  if (message == "asr-unsupported") return "当前平台暂不支持端侧识别";
+  if (message == "dir-create-failed") return "无法创建模型目录，请检查存储空间";
+  if (message.startsWith("download-failed:")) return "模型下载失败（多镜像已重试），请稍后再试";
+  if (message.startsWith("download-path-missing:") || message.startsWith("file-read-failed:")) return "下载文件读取失败，请重试或查看日志";
+  if (message.startsWith("rename-failed:")) return "模型文件保存失败，请检查存储空间";
+  if (message == "unknown-engine") return "未知模型，请升级应用";
+  if (message == "platform-unsupported") return "此平台暂不支持模型下载";
+  return "模型下载失败（多镜像已重试），请稍后再试";
+}
+
+function cancelModel(i: number): void {
+  const e = lmEngines[i];
+  // 取消后等待方会收到 onDone(false, "cancelled")，由那里统一刷新与提示。
+  cancelLocalModel(e.id);
+}
+
+async function removeModel(i: number): Promise<void> {
+  const e = lmEngines[i];
+  // 删除后对应功能回到未安装状态，属破坏性操作，与删供应商同过一次确认。
+  const ok = await qtConfirm({ title: "删除模型", content: "将删除「" + e.label + "」的已下载文件，对应功能会回到未安装状态。", confirmText: "删除", danger: true });
+  if (!ok) return;
+  const res = deleteLocalModel(e.id);
+  refreshLmRows();
+  if (res.ok) {
+    qtShowToast({ title: "已删除", icon: "none" });
+    return;
+  }
+  if (res.message == "downloading") {
+    qtShowToast({ title: "下载中，请先取消再删除", icon: "none" });
+    return;
+  }
+  if (res.message == "caption-active") {
+    qtShowToast({ title: "实时字幕使用中，请先关闭", icon: "none" });
+    return;
+  }
+  qtShowToast({ title: "删除失败，请稍后再试", icon: "none" });
+}
 
 /** 列表态：每次进页/保存后从 storage 重读，避免页面与其它入口写穿 */
 const profiles = ref<AiProviderProfile[]>([]);
@@ -419,11 +629,11 @@ const editPanelStyle = computed((): string => {
   // QtSheet 负责壳与安全区；内部滚动区为标题和底部留足空间。
   if (layout.isTv) {
     const header = Math.max(56, Math.ceil(qtFontValuePx(16) * 1.35)) + 29;
-    const body = Math.max(0, Math.floor(layout.paneHeight * 0.86) - layout.safeBottomPx - header - 12);
+    const body = Math.max(56, qtPopupHeightPx() - header - 12);
     return "height:" + body + "px;max-height:" + body + "px;min-height:0px;padding:12px 20px 0px;";
   }
-  const maxH = Math.max(160, Math.floor(layout.paneHeight * 0.86) - layout.safeBottomPx - (layout.isWide ? 110 : 132));
-  return "max-height:" + maxH + "px;";
+  const maxH = Math.max(80, qtPopupHeightPx() - (layout.isWide ? 110 : 132));
+  return "height:" + maxH + "px;";
 });
 
 const fieldInputStyle = computed((): string => {
@@ -476,4 +686,17 @@ const fieldInputStyle = computed((): string => {
 .edit-pad { height: 60rpx; }
 .field-ph { color: #b8bec9; font-size: 24rpx; }
 .field-ph-wide { color: #b8bec9; font-size: 13px; }
+.page-tabs { margin-bottom: 20rpx; }
+.page-tabs-wide { margin-bottom: 12px; }
+.tab-pane { flex-direction: column; }
+.lm-card { margin-bottom: 20rpx; }
+.lm-card-wide { margin-bottom: 12px; margin-right: 0; }
+.lm-hint { margin-top: 4rpx; line-height: 34rpx; }
+.lm-status { margin-top: 10rpx; }
+.lm-progress { height: 10rpx; border-radius: 5rpx; margin-top: 12rpx; }
+.lm-progress-bar { height: 10rpx; border-radius: 5rpx; }
+.lm-progress-text { margin-top: 8rpx; }
+.lm-btn-row { flex-direction: row; justify-content: flex-end; margin-top: 16rpx; }
+.lm-btn-row-wide { margin-top: 10px; }
+.lm-btn { margin-left: 16rpx; }
 </style>

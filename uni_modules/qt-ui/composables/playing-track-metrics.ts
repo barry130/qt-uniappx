@@ -55,7 +55,7 @@ export function playbackSourceViewport(width: number, height: number, wide: bool
   const headingPx = (titleLines * titlePx + subtitleLines * subtitlePx) * 1.4 + (wide ? 3 : 6 * unit);
   const headerPx = (wide ? 29 : 49 * unit) + Math.max(closePx, Math.ceil(headingPx));
   const bottomPx = wide ? 12 : Math.max(8 * unit, safeBottom);
-  const availablePx = Math.max(0, height * 0.86 - safeBottom - headerPx - bottomPx);
+  const availablePx = Math.max(100, height * 0.6 - headerPx - bottomPx);
   const rowPx = Math.max(44, (wide ? 15 : 28 * unit) * scale * 1.35 + 16) + (wide ? 1 : unit);
   return Math.min(availablePx, rows * rowPx + (wide ? 100 : 180 * unit) * scale);
 }

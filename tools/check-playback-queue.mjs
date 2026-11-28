@@ -45,6 +45,8 @@ for (const [width,height,wide] of [[320,568,false],[393,852,false],[600,360,true
   for (const scale of [0.8,1,1.3,1.5]) for (const count of [0,1,2,10000]) {
     const m = metrics(width,height,wide,24,16,76,scale,count);
     assert.ok(m.viewportPx >= 0);
+    assert.ok(m.panelHeightPx <= height * 0.6, 'whole anchored queue stays below sixty percent');
+    assert.ok(m.panelHeightPx + m.insetBottomPx + 24 <= height, 'queue retains room above the playback dock');
     assert.ok(m.viewportPx + m.headerPx + m.insetBottomPx + m.panelBottomPx + 24 <= height);
     if (count <= 2) assert.ok(m.viewportPx <= m.stridePx * 2, 'short queues shrink to content');
     const w = math.playerQueueWindow(count,m.stridePx,m.viewportPx,500000,5);

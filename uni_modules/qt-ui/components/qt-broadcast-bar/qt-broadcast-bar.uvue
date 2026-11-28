@@ -1,0 +1,71 @@
+<template>
+  <view v-if="broadcast.state != 'idle' && (layout.isTv || (layout.isWide && miniSettings.mode == 'docked')) && !sheetVisible" class="brbar qt-tv-skip" :style="barStyle">
+    <view class="brbar-copy" data-qt-tv-id="broadcast:open" @click="open">
+      <text class="brbar-title" :style="'color:' + theme.skin.text + ';' + qtFontDual(27, 15)" :max-lines="1">{{ broadcast.stationName }}</text>
+      <text :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(22, 12)" :max-lines="1">{{ statusLabel }}</text>
+    </view>
+    <view v-if="broadcast.state == 'loading'" class="brbar-action" :style="actionStyle">
+      <QtLoading :visible="true" :size="loadingSize" :color="theme.skin.textMuted" />
+    </view>
+    <view v-else class="brbar-action" :style="actionStyle" data-qt-tv-id="broadcast:toggle" @click.stop="toggle">
+      <QtIcon :name="broadcast.state == 'error' ? 'refresh' : broadcast.state == 'playing' ? 'pause' : 'play'" :size="layout.isWide ? 22 : 40" :color="theme.skin.text" />
+    </view>
+    <view class="brbar-action" :style="actionStyle" data-qt-tv-id="broadcast:stop" @click.stop="broadcast.stop()">
+      <QtIcon name="close" :size="layout.isWide ? 20 : 36" :color="theme.skin.textMuted" />
+    </view>
+  </view>
+</template>
+<script setup lang="ts">
+import { computed } from "vue";
+import { useBroadcastStore } from "@/stores/broadcast";
+import { useQtLayout, qtRpx, qtRailWidth, qtPlayerBarHeightPx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtMiniDockBarHeightPx, qtMiniDockTopPx } from "@/uni_modules/qt-ui/composables/mini-player-layout";
+import { qtOpenListeningRoute } from "@/uni_modules/qt-ui/composables/listening-navigation";
+import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
+import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
+import { qtSheetOverlayCount } from "@/uni_modules/qt-ui/stores/sheet-visibility";
+import { useMiniPlayerSettings } from "@/uni_modules/qt-ui/stores/mini-player";
+import { QT_TV_TOKENS } from "@/uni_modules/qt-ui/composables/qt-tv-tokens";
+import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
+import QtLoading from "@/uni_modules/qt-ui/components/qt-loading/qt-loading.uvue";
+const props = defineProps<{ aboveTab?: boolean }>();
+const broadcast = useBroadcastStore();
+const layout = useQtLayout();
+const theme = useThemeStore();
+const miniSettings = useMiniPlayerSettings();
+const sheetVisible = computed((): boolean => qtSheetOverlayCount().value > 0);
+const statusLabel = computed((): string => {
+  if (broadcast.state == "playing") return "直播中";
+  if (broadcast.state == "paused") return "已暂停";
+  if (broadcast.state == "error") return "连接失败 · 点右侧重试";
+  return "正在连接";
+});
+const actionStyle = computed((): string => {
+  const size = layout.isTv ? QT_TV_TOKENS.controlPx : Math.max(44, layout.isWide ? 44 : qtRpx(80));
+  return "width:" + size + "px;height:" + size + "px;border-radius:" + size / 2 + "px;";
+});
+const loadingSize = computed((): number => (layout.isTv ? 26 : 20) * 750 / Math.max(1, layout.windowWidth));
+const barStyle = computed((): string => {
+  const inset = layout.isWide ? 0 : qtRpx(24);
+  const left = layout.isWide ? qtRailWidth() : inset;
+  const height = layout.isWide ? qtPlayerBarHeightPx() : qtMiniDockBarHeightPx();
+  const top = layout.isWide ? layout.paneHeight - height : qtMiniDockTopPx(props.aboveTab == true);
+  const joined = !layout.isWide && props.aboveTab == true && miniSettings.mode == "docked";
+  const radius = qtRpx(28);
+  const corners = layout.isWide ? "0" : joined ? radius + "px " + radius + "px 0 0" : radius + "px";
+  const border = joined ? "border-width:0;" : layout.isWide ? "border-width:0;border-top-width:1px;" : "border-width:1px;";
+  return "position:absolute;left:" + left + "px;top:" + Math.max(0, top) + "px;width:" + Math.max(0, layout.paneWidth - left - inset) + "px;height:" + height + "px;background-color:" + (joined ? "transparent" : theme.skin.surface) + ";border-color:" + theme.skin.border + ";border-radius:" + corners + ";" + border;
+});
+function open(): void { qtOpenListeningRoute("/pages/broadcast/player"); }
+function toggle(): void {
+  if (broadcast.state == "error") broadcast.retry();
+  else if (broadcast.state == "playing") broadcast.pause();
+  else if (broadcast.state == "paused") broadcast.resume();
+}
+</script>
+<style>
+.brbar { z-index: 940; flex-direction: row; align-items: center; padding: 6px 12px; border-style: solid; }
+.brbar-copy { flex: 1; min-width: 0; align-self: stretch; justify-content: center; padding-right: 8px; }
+.brbar-title { font-weight: 600; margin-bottom: 4px; }
+.brbar-action { flex-shrink: 0; align-items: center; justify-content: center; }
+</style>

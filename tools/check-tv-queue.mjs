@@ -411,7 +411,7 @@ async function queueRemovalCase() {
   try {
     const song = id => ({ id, platform: 'local', name: id, singer: '', album: '', picUrl: '', url: 'file:///sample.mp3', duration: 200 });
     player.queue = [song('first'), song('middle'), song('last')]; player.current = player.queue[1];
-    await b.mount(QUEUE, {}, false);
+    await b.mount(QUEUE, {}, true);
     const starts = () => b.nativeCalls.filter(call => call.name === 'audioSetPlaylist').length;
     const initial = starts(), writes = b.storageWrites.length;
     await b.dispatch(b.byClass('qpq-move-up')[0]);
@@ -432,6 +432,15 @@ async function queueRemovalCase() {
     assert.ok(b.text().includes('队列为空')); assert.equal(b.tv.qtTvHasModal(), true, 'empty queue remains dismissible');
     player.queue = [song('clear')]; player.current = player.queue[0]; await b.flush();
     await b.dispatch(b.byClass('qpq-action').find(node => node.props.id === 'qpq-clear'));
+    assert.equal(player.current.id, 'clear', 'opening management does not stop playback');
+    assert.equal(b.css(b.byClass('qpq-mask')[0])['z-index'], '998', 'queue yields the layer to the shared action sheet');
+    b.tv.qtTvDispatchRemote({ key: 'back', action: 'down', repeat: 0 }); await b.flush();
+    assert.equal(b.byClass('as-content').length, 0, 'remote Back dismisses the action sheet first');
+    assert.equal(b.byClass('qpq-mask').length, 1, 'remote Back preserves the queue underneath');
+    assert.equal(b.css(b.byClass('qpq-mask')[0])['z-index'], '1400', 'dismissal restores the queue layer');
+    assert.equal(player.current.id, 'clear'); assert.equal(b.tv.qtTvHasModal(), true);
+    await b.dispatch(b.byClass('qpq-action').find(node => node.props.id === 'qpq-clear'));
+    await b.dispatch(b.option('清空并停止播放'));
     assert.equal(player.current, null); assert.equal(player.queue.length, 0); assert.equal(b.tv.qtTvHasModal(), false);
     assert.equal(b.byClass('qpq-mask').length, 0, 'clear stops actual playback and closes its queue owner');
   } finally { await f.close(); }
@@ -471,7 +480,105 @@ async function queueModalCase() {
   } finally { await b.close(); }
 }
 
-const cases = { 'queue-modal': queueModalCase, 'queue-actions': queueActionsCase, 'queue-restore': queueRestoreCase, 'queue-density': queueDensityCase, 'dock-seek': dockSeekCase, 'dock-volume': dockVolumeCase, 'dock-revision': dockRevisionCase, 'dock-touch': dockTouchCase, 'dock-density': dockDensityCase, 'dock-narrow': dockNarrowCase, 'dock-modal': dockModalCase, 'queue-removal': queueRemovalCase, 'queue-confirm': queueConfirmCase };
+async function queueWorkflowCase() {
+  for (const width of [375, 1280]) for (const mode of ['sequence', 'random', 'single']) {
+    const f = await queueFixture({ savedMode: 'touch', width, height: width === 375 ? 812 : 720 }), { b, player } = f;
+    try {
+      const song = id => ({ id, platform: 'local', name: id, singer: '歌手', album: '', picUrl: '', url: 'file:///sample.mp3', duration: 200 });
+      player.queue = [song('first'), song('second'), song('third')]; player.mode = mode; await player.play(player.queue[0]);
+      player.progress = 63; player.playing = false;
+      await b.mount(QUEUE, {}, true);
+      const playing = player.current, revision = player.playbackRevision();
+      const starts = () => b.nativeCalls.filter(call => ['audioSetPlaylist', 'audioPlay', 'audioSeek'].includes(call.name)).length;
+      const initial = starts();
+      assert.equal(b.byClass('qpq-move-up').length, 0, 'phone/tablet rows use visible More instead of tiny arrows');
+      await b.dispatch(b.byClass('qpq-more')[2]);
+      await b.dispatch(b.option('下一首播放'));
+      assert.equal(player.queue[1].id, 'third', 'visible More schedules the chosen song next');
+      assert.equal(player.current, playing); assert.equal(starts(), initial);
+      assert.equal(player.progress, 63); assert.equal(player.playbackRevision(), revision);
+      const clear = () => b.byClass('qpq-action').find(node => node.props.id === 'qpq-clear');
+      await b.dispatch(clear());
+      await b.dispatch(b.byClass('as-cancel')[0]);
+      assert.equal(player.queue.length, 3); assert.equal(player.current, playing);
+      await b.dispatch(clear());
+      await b.dispatch(b.option('仅保留当前歌曲'));
+      assert.deepEqual(Array.from(player.queue), [playing]);
+      assert.equal(player.current, playing); assert.equal(player.progress, 63); assert.equal(player.playing, false);
+      assert.equal(player.playbackRevision(), revision); assert.equal(starts(), initial, 'cleanup only synchronizes the native timeline');
+      assert.ok(b.byClass('qpq-mask').length > 0, 'keep-current leaves the queue open');
+      const persisted = JSON.parse(b.storage.get('qt-player-state'));
+      assert.equal(persisted.queue.length, 1); assert.ok(!persisted.lockedNext, 'removed play-next reservation is cleared in persistence');
+      await b.dispatch(clear()); await b.dispatch(b.option('清空并停止播放'));
+      assert.equal(player.current, null); assert.equal(player.queue.length, 0);
+      assert.equal(b.byClass('qpq-mask').length, 0);
+      assert.deepEqual(b.warnings, [], 'complete compact/wide queue and menu templates render without Vue warnings');
+    } finally { await f.close(); }
+  }
+}
+
+async function queueStaleMenuCase() {
+  for (const change of ['replace', 'reorder', 'replay', 'identity', 'close']) {
+    const f = await queueFixture({ savedMode: 'touch' }), { b, player } = f;
+    try {
+      const song = id => ({ id, platform: 'local', name: id, singer: '', album: '', picUrl: '', url: 'file:///sample.mp3', duration: 200 });
+      player.queue = [song('one'), song('two')]; await player.play(player.queue[0]);
+      await b.mount(QUEUE, {}, true);
+      await b.dispatch(b.byClass('qpq-action').find(node => node.props.id === 'qpq-clear'));
+      if (change === 'replace') player.queue = [song('replacement')];
+      if (change === 'reorder') player.queue = [player.queue[1], player.queue[0]];
+      if (change === 'replay') await player.play(player.current);
+      if (change === 'identity') player.queue[1].id = 'replacement';
+      if (change === 'close') await b.dispatch(b.byClass('qpq-action').find(node => node.props.id === 'qpq-close'));
+      const queue = Array.from(player.queue), current = player.current, revision = player.playbackRevision();
+      await b.dispatch(b.option('清空并停止播放'));
+      assert.deepEqual(Array.from(player.queue), queue, change + ' invalidates the old management action');
+      assert.equal(player.current, current); assert.equal(player.playbackRevision(), revision);
+    } finally { await f.close(); }
+  }
+}
+
+async function queueKeepFmCase() {
+  const f = await queueFixture({ savedMode: 'touch' }), { b, player } = f;
+  try {
+    const song = id => ({ id, platform: 'local', name: id, singer: '', album: '', picUrl: '', url: 'file:///sample.mp3', duration: 200 });
+    player.queue = [song('original')]; player.mode = 'random'; await player.play(player.queue[0]);
+    player.beginRadio();
+    player.queue = [song('radio-current'), song('radio-next')];
+    player.current = player.queue[0]; player.progress = 63; player.playing = true; player.syncTimeline();
+    const current = player.current, revision = player.playbackRevision();
+    const audioCalls = () => b.nativeCalls.filter(call => ['audioSetPlaylist', 'audioPlay', 'audioPause', 'audioStop', 'audioSeek'].includes(call.name)).length;
+    const before = audioCalls();
+    await b.mount(QUEUE, {}, true);
+    await b.dispatch(b.byClass('qpq-action').find(node => node.props.id === 'qpq-clear'));
+    await b.dispatch(b.option('仅保留当前歌曲'));
+    assert.equal(player.radioActive, false, 'keeping one song releases the FM recommendation session');
+    assert.equal(player.mode, 'random', 'leaving FM restores the previous playback mode');
+    assert.deepEqual(Array.from(player.queue), [current]); assert.equal(player.current, current);
+    assert.equal(player.progress, 63); assert.equal(player.playing, true); assert.equal(player.playbackRevision(), revision);
+    assert.equal(audioCalls(), before, 'keeping an FM song does not stop, restart or seek its audio');
+    const persisted = JSON.parse(b.storage.get('qt-player-state'));
+    assert.equal(persisted.queue.length, 1); assert.ok(!persisted.radioBackup, 'restore no longer replaces the kept song with the old queue');
+  } finally { await f.close(); }
+}
+
+async function queueBrowseCase() {
+  const f = await queueFixture({ savedMode: 'touch' }), { b, player } = f;
+  try {
+    player.queue = Array.from({ length: 50 }, (_, i) => ({ id: 'track-' + i, platform: 'local', name: 'track-' + i, singer: '', album: '', picUrl: '' }));
+    player.current = player.queue[0];
+    await b.mount(QUEUE, {}, true);
+    const list = b.byClass('qpq-list')[0];
+    await b.dispatch(list, 'touchstart'); await b.dispatch(list, 'scroll', { scrollTop: 1200 });
+    const command = list.props['scroll-top'];
+    player.current = player.queue[1]; await b.flush();
+    assert.equal(list.props['scroll-top'], command, 'changing songs does not pull back a manually browsed queue');
+    await b.dispatch(b.byClass('qpq-action').find(node => node.props.id === 'qpq-locate'));
+    assert.equal(list.props['scroll-top'], 0, 'explicit locate returns to the playing section');
+  } finally { await f.close(); }
+}
+
+const cases = { 'queue-modal': queueModalCase, 'queue-actions': queueActionsCase, 'queue-restore': queueRestoreCase, 'queue-density': queueDensityCase, 'dock-seek': dockSeekCase, 'dock-volume': dockVolumeCase, 'dock-revision': dockRevisionCase, 'dock-touch': dockTouchCase, 'dock-density': dockDensityCase, 'dock-narrow': dockNarrowCase, 'dock-modal': dockModalCase, 'queue-removal': queueRemovalCase, 'queue-confirm': queueConfirmCase, 'queue-workflow': queueWorkflowCase, 'queue-stale-menu': queueStaleMenuCase, 'queue-keep-fm': queueKeepFmCase, 'queue-browse': queueBrowseCase };
 export async function runTvQueueChecks(selected = 'all') {
   const entries = selected === 'all' ? Object.entries(cases) : [[selected, cases[selected]]];
   assert.ok(entries.every(([, run]) => typeof run === 'function'), 'known focused TV queue case');

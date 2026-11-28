@@ -177,6 +177,7 @@ function playerFixture({ enabled = true, wide = true, style = 'classic', queue =
   });
   const track = publicModule('uni_modules/qt-ui/composables/playing-track-metrics.ts');
   const presentation = publicModule('uni_modules/qt-ui/composables/player-presentation.ts', track);
+  const queueManagement = publicModule('uni_modules/qt-ui/composables/playback-queue.ts', { ...presentation, ...tokens });
   const turntable = publicModule('uni_modules/qt-ui/composables/turntable-presentation.ts');
   const lyricPresentation = publicModule('uni_modules/qt-ui/composables/lyric-presentation.ts');
   const backgrounds = publicModule('uni_modules/qt-ui/composables/playing-style.ts');
@@ -184,12 +185,13 @@ function playerFixture({ enabled = true, wide = true, style = 'classic', queue =
   const settings = publicModule('services/player-setting-options.ts');
   const modal = publicModule('uni_modules/qt-ui/composables/use-qt-tv-modal.ts', { ...lifecycle, ...tvApi,
     qtTopRoute: () => owner.route, qtWideToolActive: () => false, qtWideToolHostRoute: () => '', qtWideToolRoute: () => '' });
-  const scope = { ...lifecycle, ...tvApi, ...tokens, ...modal, ...track, ...presentation, ...turntable, ...lyricPresentation, ...backgrounds, ...lrc, ...settings, uni: b.uni,
+  const scope = { ...lifecycle, ...tvApi, ...tokens, ...modal, ...track, ...presentation, ...queueManagement, ...turntable, ...lyricPresentation, ...backgrounds, ...lrc, ...settings, uni: b.uni,
     qtTopRoute: () => owner.route,
     useQtLayout: () => window, qtRpx: value => value * window.windowWidth / 750, qtSheetWidth: () => 680,
     qtFixedPaneStyle: () => '', qtFontDual: () => '', qtFontPx: () => '', qtFont: () => '',
     useFontScaleStore: () => ({ scale: 1 }), usePlayingStyle: () => playingStyle, useCoverPalette: () => Vue.ref(null),
-    usePlayerStore: () => player, useDownloadsStore: () => ({ has: () => false }), useDislikesStore: () => ({ isDisliked: () => false }),
+    usePlayerStore: () => player, useRadioStore: () => ({ queueClaimed: false }),
+    useDownloadsStore: () => ({ has: () => false }), useDislikesStore: () => ({ isDisliked: () => false }),
     usePlayerBarStore: () => ({ isVisible: () => false, restore: noop }), PLAYER_BAR_TOOLS: [], PLAYER_BAR_MAX_VISIBLE: 4,
     playerBarFixed: () => false, playerBarCountedShared: () => false, useShareCardStore: () => ({ open: blocked }),
     useSourceRegistryStore: () => ({ generation: 1, qualityGeneration: 1, qualities: [], sourceQualities: () => [], ensure: async () => {} }),
@@ -200,7 +202,11 @@ function playerFixture({ enabled = true, wide = true, style = 'classic', queue =
     qtPerformance: Vue.reactive({ reduceMotion: true, expensiveEffects: false }), qtDiag: message => native.activations.push({ diagnostic: message }),
     qtTrackPage: noop, beginLoading: blocked, finishLoading: blocked,
     dlnaUiState: () => ({ state: Vue.ref(null) }), dlnaSupported: () => false, openDlna: blocked,
-    desktopLyric: { isEnabled: () => false }, audioPlayer: { rate: 1, setCarLyricOffset: noop },
+    desktopLyric: { isEnabled: () => false }, audioPlayer: { rate: 1, setCarLyricOffset: noop, getPitch: () => 0 },
+    audioCapabilities: () => ({ pitch: false }), PLAYER_CAPABILITIES_CHANGED_EVENT: 'capabilities', PLAYER_PITCH_CHANGED_EVENT: 'pitch',
+    PODCAST_PLATFORM: 'podcast', podcastTranscriptUrlOf: () => '', loadSubtitleCues: async () => [],
+    subtitleTranslations: () => ({ providers: [], selectedId: '', hasProvider: false }), cancelSubtitleTranslation: noop,
+    cancelRecognizeSong: noop, stopLiveCaption: noop,
     musicApi: { hasPickedLyric: () => false, cachedLyric: () => '[00:00.00]第一句\n[00:10.00]第二句\n[00:20.00]第三句\n[00:30.00]末句', cachedLyricTranslation: () => '[00:10.00]译文', cachedLyricWordByWord: () => '', cachedLyricRomanization: () => '',
       playbackInfoOf: () => ({ source: song, quality: '128', size: 0 }), playConfigEpoch: () => 1 },
     isQtAdmin: () => false, MusicApi: class {}, isHarmonyOs: () => false,
@@ -296,6 +302,13 @@ async function fullPlayerFixture({ width = 1280, height = 720, savedMode = 'tv',
       progress:initialProgress, duration:initialDuration, mode:'sequence', quality:'320', playCounts:{} }),
       'qt-lyric-offset':JSON.stringify({ global:500, songs:{} }) },
     boundaryOverrides:{ 'services/tv-platform':boundary.platform, 'uni_modules/qt-app-native':sdk, 'uni_modules/qt-js-engine':sdk,
+      // This queue/seek fixture has no microphone or native ASR engine.
+      // Keep the real recognition service and own only its native SDK boundary.
+      'uni_modules/qt-audio-recognition':{
+        micCaptureSupported:() => false, micTapActive:() => false, micStopPcmTap:noop,
+        asrEngineSupported:() => false, asrStreamActive:() => false, asrModelFilesReady:() => false, asrStopStream:noop,
+        micEnsurePermission:blocked, micStartPcmTap:blocked, asrStartStream:blocked, asrStartPlaybackStream:blocked,
+      },
       // Frozen loader resolves .ts/.uts/.uvue only. Node loads this actual full .js vendor;
       // this is module resolution, not a mocked image/business implementation.
       'uni_modules/qt-ui/services/vendor/media-codecs':mediaCodecs,
@@ -388,6 +401,23 @@ async function fullPlayerSeekCapabilityModalCase() {
     assert.equal(b.byClass('player-tv-seek-editor').length, 0, 'closing the busy sheet does not restore an old draft');
     assert.deepEqual(b.runtimeErrors, []);
   } finally { if (picked) picked.fail({ errMsg:'fixture cleanup' }); await b.close(); }
+}
+async function fullPlayerFmMenuCase() {
+  const host = await fullPlayerFixture();
+  try {
+    const radio = host.load('stores/radio.ts').useRadioStore();
+    const menu = () => host.byClass('qt-button').find(node => node.props['data-qt-tv-id'] === 'player-fm-menu');
+    assert.equal(menu(), undefined);
+    host.player.radioActive = true; await host.flush();
+    assert.equal(menu(), undefined, 'FM must own the displayed queue');
+    radio.queueClaimed = true; await host.flush();
+    assert.ok(menu()); assert.ok(host.text().includes('私人 FM'));
+    assert.equal(host.focus('player-fm-menu'), true); await host.key('ok');
+    assert.deepEqual([...host.action.qtActionSheetState().items.value], ['推荐设置', '退出 FM（恢复原来的播放列表）']);
+    assert.equal(host.player.current.id, 'seek-song');
+    host.player.radioActive = false; await host.flush();
+    assert.equal(menu(), undefined, 'ordinary songs do not show FM controls');
+  } finally { await host.close(); }
 }
 async function fullPlayerSeekBoundsCase() {
   const b = await fullPlayerFixture();
@@ -588,6 +618,60 @@ export async function runTvPlayerTouchModeSwitchChecks() {
     } finally { await b.close(); }
   }
   console.log('TV Player touch mode switch: 1 focused full-production group / same-mounted wide+compact passed');
+}
+
+export async function runPodcastPlayerChecks() {
+  for (const options of [{ width:375, height:800, savedMode:'touch' }, { width:960, height:600, savedMode:'touch' }, { width:1280, height:720 }]) {
+    const b = await fullPlayerFixture(options);
+    try {
+      const old = b.player.current;
+      const episode = { ...old, platform:'podcast', id:'https://fixture.invalid/episode', name:'播客播放测试' };
+      const seeksBeforeResume = b.seeks().length;
+      await b.player.play(episode, [episode], false, false, false, true, 60);
+      await b.flush();
+      const timeline = b.nativeCalls.filter(call => call.name === 'audioSetPlaylist').at(-1);
+      assert.ok(timeline, 'resume reaches the actual native audio boundary');
+      assert.equal(timeline.args[0][0].mediaId, 'podcast:https://fixture.invalid/episode');
+      assert.equal(timeline.args[3], 60, 'initial resume position belongs to the new native timeline');
+      assert.equal(b.seeks().length, seeksBeforeResume, 'resume requires no deferred page seek');
+      assert.equal(b.byClass('pt-row').length, 1, 'whole page selects exactly one podcast transport');
+      assert.equal(b.byClass('control-center-wide').length, 0);
+      assert.equal(b.byClass('controls').length, 0);
+      assert.ok(b.button('订阅'));
+      const tools = b.byClass(options.width >= 900 ? 'tool-btn' : 'bar-hit');
+      assert.ok(tools.length >= 4, 'podcast tools remain visible regardless of the music toolbar preference');
+      const revision = b.player.playbackRevision();
+      await b.dispatch(b.button('退15秒'));
+      assert.equal(b.player.progress, 45);
+      await b.dispatch(b.button('进30秒'));
+      assert.equal(b.player.progress, 75);
+      assert.equal(b.player.playbackRevision(), revision, 'skip does not request a new episode');
+      await b.dispatch(tools[0]);
+      assert.ok(b.text().includes('本集书签与回听'));
+      await b.dispatch(b.byClass('qs-close')[0]);
+      await b.dispatch(tools[1]);
+      assert.ok(b.text().includes('播放倍速'), 'speed opens a real selection sheet');
+      const speedOption = b.byClass('qo').find(node => nativeText(node).includes('1.5x'));
+      assert.ok(speedOption);
+      await b.dispatch(speedOption);
+      assert.equal(b.load('services/audio-player.uts').audioPlayer.rate, 1.5);
+      assert.equal(b.player.playbackRevision(), revision);
+      b.load('services/dlna.uts').initDlna();
+      const state = b.nativeCalls.filter(call => call.name === 'audioDlnaOnState').at(-1).args[0];
+      b.audioBoundary.dlna = true;
+      state({ target:'dlna', sessionId:1, generation:1, deviceId:'receiver', deviceName:'电视', phase:'playing',
+        mediaId:'podcast:https://fixture.invalid/episode', positionMs:75000, durationMs:180000, volume:50, canSeek:false, canSetVolume:false, error:'' });
+      await b.flush();
+      const before = b.seeks().length;
+      await b.dispatch(b.button('退15秒'));
+      assert.equal(b.seeks().length, before, 'unsupported casting disables podcast jumps');
+      b.audioBoundary.dlna = false;
+      b.player.current = old; await b.flush();
+      assert.equal(b.byClass('pt-row').length, 0, 'returning to music restores the music transport');
+      assert.deepEqual(b.runtimeErrors, []);
+    } finally { await b.close(); }
+  }
+  console.log('Podcast player: complete compact/wide/TV pages, tools, rate selection, casting guard and music return passed');
 }
 export async function runTvSurfaceChecks() {
   {
@@ -882,12 +966,37 @@ export async function runTvSurfaceChecks() {
     assert.equal(byClass(b.render(), 'queue-row-active')[0].props['data-qt-tv-id'], id, 'awaited public play completion keeps the chosen repeated-reference occurrence, not currentIndex first-match');
     b.dispose(); cases++;
   }
+  for (const wide of [false, true]) {
+    const queue = Array.from({ length: 3 }, (_, i) => ({ id: 'queue-' + i, platform: 'owned', name: '曲目' + i, singer: '歌手', duration: 180 }));
+    const b = playerFixture({ enabled: false, wide, queue }); await b.mount();
+    const root = b.render();
+    byClass(root, wide ? 'control-side' : 'control-hit').find(node => descendants(node).some(child => child.props?.name === 'list')).props.onClick(event());
+    await Vue.nextTick(); await drain();
+    const rows = byClass(b.render(), 'queue-row');
+    button(rows[2], '更多').props.onClick(event()); await Vue.nextTick(); await drain();
+    let sheet = descendants(b.render()).find(node => ['QtActionSheet', 'qt-action-sheet'].includes(node.type?.name));
+    const moveIndex = sheet.props.actions.findIndex(action => action.name === '移到上一位');
+    assert.ok(moveIndex >= 0, 'ordinary phone/tablet queue exposes reorder through visible More');
+    sheet.props.onSelect(sheet.props.actions[moveIndex], moveIndex); await Vue.nextTick(); await drain();
+    assert.equal(b.player.queue[1].id, 'queue-2'); assert.deepEqual(b.plays, []);
+    byClass(b.render(), 'sheet-act').find(node => node.props?.name === 'trash').props.onClick(event());
+    await Vue.nextTick(); await drain();
+    sheet = descendants(b.render()).find(node => ['QtActionSheet', 'qt-action-sheet'].includes(node.type?.name));
+    assert.deepEqual(plain(sheet.props.actions.map(action => action.name)), ['保存队列到歌单', '移除重复歌曲', '仅保留当前歌曲', '清空并停止播放']);
+    b.player.queue = [b.player.queue[0]];
+    const stopIndex = sheet.props.actions.findIndex(action => action.name === '清空并停止播放');
+    sheet.props.onSelect(sheet.props.actions[stopIndex], stopIndex); await Vue.nextTick(); await drain();
+    assert.ok(!b.persistence.includes('stop'), 'stale inner-page management cannot stop a changed queue');
+    b.dispose(); cases++;
+  }
   await fullPlayerSeekCase(); cases++;
   await fullPlayerSeekContextCase(); cases++;
   await fullPlayerSeekBoundsCase(); cases++;
   await fullPlayerSeekCapabilityModalCase(); cases++;
+  await fullPlayerFmMenuCase(); cases++;
   await runTvPlayerTouchTakeoverChecks(); cases++;
   await runTvPlayerTouchModeSwitchChecks(); cases++;
+  await runPodcastPlayerChecks(); cases++;
   console.log('TV surfaces: ' + cases + ' approved public-page groups passed');
 }
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) await runTvSurfaceChecks();

@@ -327,10 +327,11 @@ cases['guide-public-modal-document'] = async () => {
     await remote(b, 'ok'); await b.flush();
     b.tv.qtTvRefreshFocus();
     assert.equal(b.tv.qtTvHasModal(), true, 'visible original metadata guide owns TV modal before page navigation');
-    const panel = b.byClass('mg-card')[0], document = b.byClass('mg-tv-document')[0];
+    const panel = b.byClass('mg-card')[0], document = b.byClass('qps-viewport')[0];
     assert.equal(b.collectedRoots.at(-1), Vue.toRaw(panel), 'actual guide panel ref, not mask or a synthetic missing ref, is native modal root');
     assert.equal(document.tag, 'scroll-view'); assert.ok(classes(document).includes('qt-tv-scroll'));
-    assert.ok(px(b, document, 'height') > 100 && px(b, document, 'height') <= 304, '480x360 huge guide leaves pane gutters and positive native document budget');
+    assert.ok(px(b, document, 'height') > 0 && px(b, document, 'height') <= 216, '480x360 huge guide scrolls within sixty percent of the pane');
+    assert.equal(px(b, panel, 'max-height'), 216);
     assert.equal(b.css(panel).padding, '0px'); assert.equal(b.css(panel).width, '424px');
     assert.equal(textOf(b.byClass('mg-title')[0]), '安装数据包，启用在线功能');
     assert.equal(textOf(b.byClass('mg-sub')[0]), '在线搜索 · 歌单 · 歌词 · 封面');
@@ -365,9 +366,9 @@ cases['guide-tv-touch-lifecycle'] = async () => {
       await b.mount('../_tmp/tv-documents/guide-host.uvue', { removeOnDismiss:true, onGo:() => { go++; }, onDismiss:() => { dismiss++; } });
       await b.dispatch(b.button('打开数据包指路')); b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvHasModal(), true);
       for (const name of ['mg-title','mg-sub','mg-body']) { const text = b.byClass(name)[0]; assert.ok(px(b, text, 'font-size') >= 20); assert.ok(px(b, text, 'line-height') >= px(b, text, 'font-size') * 1.4); }
-      assert.equal(b.css(b.byClass('mg-card')[0]).width, '424px'); assert.equal(b.css(b.byClass('mg-tv-document')[0]).height, '304px');
+      assert.equal(b.css(b.byClass('mg-card')[0]).width, '424px'); assert.ok(px(b, b.byClass('qps-viewport')[0], 'height') <= 216);
       b.tv.qtTvFocus('native:custom:meta-guide-dismiss'); b.tv.qtSetTvMode('touch'); await b.flush();
-      assert.equal(b.tv.qtTvHasModal(), false); assert.equal(b.byClass('mg-tv-document').length, 0);
+      assert.equal(b.tv.qtTvHasModal(), false); assert.equal(b.byClass('mg-tv-content').length, 0);
       assert.equal(b.css(b.byClass('mg-card')[0]).width, '384px', 'same-mounted touch recovers original 600rpx preferred width');
       assert.equal(b.css(b.byClass('mg-card')[0]).padding, undefined); assert.equal(b.css(b.byClass('mg-title')[0])['line-height'], undefined);
       assert.equal(b.byClass('mg-actions').length, 1); assert.equal(b.css(b.button('暂不'))['min-height'], undefined); assert.equal(b.css(b.button('暂不')).height, undefined, 'original touch button keeps its existing rpx class height, not a TV inline height');

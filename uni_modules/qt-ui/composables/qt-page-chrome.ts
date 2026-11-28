@@ -57,6 +57,7 @@ const QT_ROUTES: string[] = [
   "/pages/play-settings/index",
   "/pages/source-auth/index",
   "/pages/ai-assistant/index",
+  "/pages/song-recognition/index",
 ];
 
 const QT_TITLES: string[] = [
@@ -100,6 +101,7 @@ const QT_TITLES: string[] = [
   "播放设置",
   "音源平台管理",
   "音乐助手",
+  "听歌识曲",
 ];
 
 /**

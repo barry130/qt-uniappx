@@ -173,7 +173,7 @@ for (const hostRoute of ['/pages/home/index', '/pages/profile/index']) {
     assert.ok(fn, 'page binds its explicit host predicate');
     const predicate = runInNewContext(runnable(fn) + '\n' + wrapper, { qtPaneOn: h.workspace.qtPaneOn });
     assert.equal(predicate('/pages/settings/index'), host == '/pages/home/index');
-    assert.equal((page.match(new RegExp(wrapper + "\\('/pages/", 'g')) ?? []).length, 8, 'every tool slot uses the host-bound predicate');
+    assert.equal((page.match(new RegExp(wrapper + "\\('/pages/", 'g')) ?? []).length, 9, 'every tool slot uses the host-bound predicate');
   }
   const settings = h.create('/pages/settings/index', true, '/pages/settings/index', false);
   for (const order of [[home, profile, settings], [settings, profile, home]]) {

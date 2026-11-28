@@ -10,7 +10,7 @@ const source = readFileSync(new URL('../pages/player/index.uvue', import.meta.ur
 const names = ['lyricLineMetrics', 'computeLyricOpacity', 'lineOpacityStyle', 'lyricScrollValue',
   'lyricTargetFromScrollTop', 'setLyricScrollTop', 'onLyricUserScroll', 'measureLyricCenter', 'measureLyricLineHeights',
   'lyricBlurPx', 'lrcStyle', 'lrcRomaStyle', 'lrcTrStyle', 'isKaraokeLine', 'karaokeWordStyle',
-  'karaokeLitStyle', 'karaokeFillStyle', 'karaokeText', 'hasRoma', 'hasTr', 'format', 'onLyricScrollTouchStart'];
+  'karaokeLitStyle', 'karaokeFillStyle', 'karaokeText', 'hasRoma', 'hasTr', 'subtitlePrimaryText', 'format', 'onLyricScrollTouchStart'];
 const fonts = source.match(/^const (?:WIDE_LYRIC_FONT|PORTRAIT_LYRIC_FONT) = .+;$/gm);
 const karaokeFont = source.match(/const karaokeFontSize = computed\([^]*?\n\}\);/);
 assert.equal(fonts?.length, 2);
@@ -41,6 +41,7 @@ function setup(wide = false) {
     touchFromLyricScroll: false, toggleLyric() {}, onLyricBackgroundTap() {}, copyLyric() {}, onLyricLineTap() {}, qtFontDual: () => '',
     layout: { isWide: wide }, lyricUnit: 0.5, pageAlive: true, pageVisible: box(true), lyricLoadGeneration: 0, lyricLinesKey: box('fixture'),
     tv: { enabled: false }, tvLyricBrowsing: box(false),
+    podcastCues: box([]), subtitleDisplayMode: box('bilingual'), subtitleBrowsing: box(false),
     lyricLines: box(Array.from({ length: 20 }, (_, i) => ({ text: 'line ' + i, time: i * 3 }))),
     lyricViewportHeightPx: box(600), lyricPadPx: box(300), lyricPadRpx: box(600),
     lyricLineHeightsPx: box(Array(20).fill(50)), lyricLineOpacity: box([]), lyricLineBlur: box([]),
@@ -293,6 +294,7 @@ const controlRender = template => new Function('Vue', compile(template, { mode: 
 const renderSizeControls = controlRender(sizeControls);
 const renderProgress = progressTemplates.map(controlRender);
 const gestureNames = ['cancelTvSeek', 'applyLyricSize', 'nudgeLyricSize', 'resetLyricSize', 'updateLyricScroll',
+  'resumeSubtitleFollowing', 'hideLyricTimes',
   'applyLyricPreview', 'previewBySeconds', 'progPct', 'progFromClientX', 'progTrackWidth',
   'progTrackLeft', 'progThumbLeft', 'onProgTouchStart', 'onProgTouchMove', 'onProgTouchEnd', 'onProgTouchCancel'];
 const gestureCode = stripTypeScriptTypes(gestureNames.map(name => {
@@ -410,6 +412,42 @@ for (const wide of [false, true]) {
   } finally { v.dispose(); }
 }
 console.log('✓ 宽窄真实字号按钮 70%→100%：原位重测后前后拖动进度，当前句保持居中可见');
+
+for (const wide of [false, true]) {
+  const v = sizeSeekFixture(wide);
+  try {
+    v.c.podcastCues.value = [{ text: 'podcast', startMs: 0, endMs: 3000 }];
+    const viewport = v.render();
+    viewport.props.onTouchstart();
+    viewport.props.onScroll({ detail: { scrollTop: 500 } });
+    assert.equal(v.c.subtitleBrowsing.value, true);
+    const targetBefore = v.c.lyricLastTarget;
+    v.advance(30000);
+    v.flushTimers();
+    v.c.player.progress = 180;
+    v.c.updateLyricScroll(true);
+    assert.equal(v.c.activeLyric.value, 33, 'playback highlighting continues while reading');
+    assert.equal(v.c.lyricLastTarget, targetBefore, 'even a forced remeasure must preserve manual podcast browsing after idle');
+    assert.equal(v.c.subtitleBrowsing.value, true);
+    v.c.resumeSubtitleFollowing();
+    await v.settleScroll();
+    assert.equal(v.c.subtitleBrowsing.value, false);
+    assert.equal(v.c.lyricTimesVisible.value, false);
+    assert.equal(v.render().props['scroll-top'], v.c.lyricScrollValue(33));
+    v.advance(2000);
+    v.render().props.onTouchstart();
+    v.render().props.onScroll({ detail: { scrollTop: 500 } });
+    assert.equal(v.c.subtitleBrowsing.value, true);
+    v.progress().props.onTouchstart({ touches: [{ clientX: 48.7 }] });
+    v.progress().props.onTouchend({ changedTouches: [{ clientX: 48.7 }] });
+    await v.settleScroll();
+    assert.equal(v.c.subtitleBrowsing.value, false, 'explicit seek resumes following');
+    assert.equal(v.c.lyricTimesVisible.value, false, 'explicit seek clears the old browsing time target');
+    assert.equal(v.c.lyricTargetIndex.value, -1);
+    assert.equal(v.seeks.at(-1), 48.7);
+  } finally { v.dispose(); }
+}
+console.log('✓ 宽窄文稿手动浏览：长时间停留与重测不抢位置，高亮继续，返回与拖动进度恢复跟随');
 
 for (const wide of [false, true]) {
   const v = sizeSeekFixture(wide);

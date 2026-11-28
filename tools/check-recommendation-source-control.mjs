@@ -12,7 +12,7 @@ const ref = value => ({ value });
 const computed = getter => ({ get value() { return getter(); } });
 export function controlFixture({ kind = 'daily' } = {}) {
   const host = ownedHost(), choices = choiceFixture(host), env = environmentFixture(host);
-  const hooks = { mounted: [], unmounted: [], unload: [] }, watchers = [], receipts = [], toasts = [], routes = [], shown = [];
+  const hooks = { mounted: [], unmounted: [], unload: [], show: [], hide: [] }, watchers = [], receipts = [], toasts = [], routes = [], shown = [];
   const props = { kind };
   for (const source of env.registry.catalog) Object.assign(source, { name: ({ wyy: '网易云', kg: '酷狗', qq: 'QQ音乐' })[source.id] });
   const selection = loadProduction(readProduction('uni_modules/qt-ui/composables/selection.ts'), ['qtSelectionIndex'], {}, 'composables/selection.ts');
@@ -27,8 +27,9 @@ export function controlFixture({ kind = 'daily' } = {}) {
     ref, computed, watch: (get, fn) => watchers.push({ get, fn, previous: get() }),
     defineProps: () => props, defineEmits: () => (...args) => receipts.push(args),
     onMounted: fn => hooks.mounted.push(fn), onBeforeUnmount: fn => hooks.unmounted.push(fn), onUnload: fn => hooks.unload.push(fn),
+    onShow: fn => hooks.show.push(fn), onHide: fn => hooks.hide.push(fn),
   };
-  const control = loadProduction(readProduction(CONTROL), ['open', 'refresh', 'dispose', 'sourceLabel', 'sourceHint'], {
+  const control = loadProduction(readProduction(CONTROL), ['open', 'openSourceManagement', 'refresh', 'dispose', 'sourceLabel', 'sourceAccount', 'sourceHint'], {
     ...vue, ...choices, ...platform, uni: host.uni, useSourceRegistryStore: () => env.registry,
     useQtLayout: () => ({ isWide: false }), useThemeStore: () => ({ skin: { iconMuted: '#666' } }),
     readSourceAuthEntries: () => env.state.loggedIn ? ['wyy', 'kg'].map(source => ({ source, account: { user: { id: env.state.accountId, nickname: env.state.nickname } } })) : [],
@@ -42,6 +43,8 @@ export function controlFixture({ kind = 'daily' } = {}) {
   const flushWatch = () => { for (const watcher of watchers) { const next = watcher.get(); if (next !== watcher.previous) { const previous = watcher.previous; watcher.previous = next; watcher.fn(next, previous); } } };
   return { ...host, ...env, choices, control, props, sheet, hooks, shown, receipts, toasts, routes, flushWatch,
     select: async index => { sheet.qtActionSheetPick(index); await drain(); },
+    hide: () => { for (const fn of hooks.hide) fn(); },
+    show: () => { for (const fn of hooks.show) fn(); },
     dispose: () => { for (const fn of hooks.unmounted) fn(); },
   };
 }
@@ -99,13 +102,13 @@ async function open(b) { const pending = b.control.open(); await drain(); assert
 export async function runSourceControlChecks() {
   await check('SC-01 daily defaults app, advertises strict WYY/KG daily and excludes unsupported sources', async () => {
     const b = controlFixture(); const { pending } = await open(b);
-    assert.deepEqual(b.shown[0].itemList, ['应用算法', '网易云 · Fixture A', '酷狗 · Fixture A', '音源平台管理']);
+    assert.deepEqual(b.shown[0].itemList, ['应用算法', '网易云 · Fixture A', '酷狗 · Fixture A']);
     assert.equal(b.shown[0].selectedIndex, 0); assert.equal(b.shown[0].title, '每日推荐来源');
     b.sheet.qtActionSheetCancel(); await pending; assert.equal(b.writes.length, 0); b.dispose();
   });
   await check('SC-02 FM advertises every source whose package declares fm, mirroring the desktop four-source map', async () => {
     const b = controlFixture({ kind: 'fm' }); const { pending } = await open(b);
-    assert.deepEqual(b.shown[0].itemList, ['应用算法', '网易云 · Fixture A', '酷狗 · Fixture A', '音源平台管理']);
+    assert.deepEqual(b.shown[0].itemList, ['应用算法', '网易云 · Fixture A', '酷狗 · Fixture A']);
     assert.equal(b.shown[0].selectedIndex, 0); b.sheet.qtActionSheetCancel(); await pending; b.dispose();
   });
   await check('SC-03 daily/fm choices are isolated and choosing a snapshot does not enable auth', async () => {
@@ -132,7 +135,7 @@ export async function runSourceControlChecks() {
       { id: 'old', name: 'Old' }, { id: 'wyy', name: '网易云', accountRecommendations: { daily: true, fm: true } },
     ];
     b.policy.toggleSource('wyy', ['numeric', 'string', 'old', 'wyy']);
-    const { pending } = await open(b); assert.deepEqual(b.shown[0].itemList, ['应用算法', '音源平台管理']);
+    const { pending } = await open(b); assert.deepEqual(b.shown[0].itemList, ['应用算法']);
     b.sheet.qtActionSheetCancel(); await pending; b.dispose();
   });
   for (const mutation of ['account', 'logout', 'relogin', 'meta', 'pack', 'policy', 'choice']) await check(`SC-07 ${mutation} while open cancels old snapshot and cannot write/navigate`, async () => {
@@ -149,7 +152,7 @@ export async function runSourceControlChecks() {
     const again = b.control.open(); await drain(); b.props.kind = 'fm'; b.flushWatch(); await again;
     assert.equal(b.receipts.length, 0); assert.equal(b.routes.length, 0); b.dispose();
   });
-  for (const index of [1, 3]) await check(`SC-09 unmount after pick but before continuation blocks late ${index === 1 ? 'write' : 'navigation'}`, async () => {
+  for (const index of [1, 2]) await check(`SC-09 unmount after pick=${index} but before continuation blocks a late choice`, async () => {
     const b = controlFixture(); const { pending } = await open(b); b.sheet.qtActionSheetPick(index); b.dispose(); await pending;
     assert.equal(b.writes.length, 0); assert.equal(b.receipts.length, 0); assert.equal(b.routes.length, 0);
     assert.equal([...b.listeners.values()].reduce((sum, fns) => sum + fns.size, 0), 0);
@@ -161,7 +164,7 @@ export async function runSourceControlChecks() {
     assert.equal(b.sheet.qtActionSheetState().visible.value, true); assert.equal(b.sheet.qtActionSheetState().title.value, 'Other feature');
     assert.equal(b.writes.length, 0); b.sheet.qtActionSheetCancel(); await foreign;
   });
-  for (const index of [1, 3]) await check(`SC-11 a global owner replacing an already picked request blocks late ${index === 1 ? 'write' : 'navigation'}`, async () => {
+  for (const index of [1, 2]) await check(`SC-11 a global owner replacing pick=${index} blocks a late choice`, async () => {
     const b = controlFixture(); const { pending } = await open(b); b.sheet.qtActionSheetPick(index);
     const foreign = b.sheet.qtShowActionSheet({ title: 'Other feature', itemList: ['Other'] }); await pending;
     assert.equal(b.writes.length, 0, 'a superseded global request cannot save a late pick');
@@ -180,16 +183,26 @@ export async function runSourceControlChecks() {
     b.sheet.qtActionSheetCancel(); await pending; b.dispose();
   });
   await check('SC-14 source labels/hints expose app, missing capability, login and disabled meta without enabling anything', async () => {
-    const b = controlFixture(); assert.match(b.control.sourceLabel.value, /应用算法/);
+    const b = controlFixture(); assert.equal(b.control.sourceLabel.value, '应用算法'); assert.equal(b.control.sourceAccount.value, '');
     b.choices.writeRecommendationChoice('daily', { origin: 'account', sourceId: 'wyy' }); assert.match(b.control.sourceHint.value, /官方/);
+    b.state.nickname = '用于确认长账号名不会挤占来源和管理按钮的昵称';
+    b.control.refresh();
+    assert.equal(b.control.sourceLabel.value, '网易云');
+    assert.equal(b.control.sourceAccount.value, '账号：' + b.state.nickname);
+    const { pending } = await open(b);
+    assert.equal(b.shown[0].itemList[1], '网易云 · ' + b.state.nickname);
+    b.sheet.qtActionSheetCancel(); await pending;
     b.state.useMeta = false; b.control.refresh(); assert.match(b.control.sourceHint.value, /授权已关闭/);
     b.state.loggedIn = false; b.control.refresh(); assert.match(b.control.sourceHint.value, /先登录/);
+    assert.equal(b.control.sourceAccount.value, '账号：未登录');
     b.choices.writeRecommendationChoice('daily', { origin: 'account', sourceId: 'unknown' }); assert.match(b.control.sourceHint.value, /不支持/);
+    b.choices.writeRecommendationChoice('daily', { origin: 'app', sourceId: '' }); assert.equal(b.control.sourceAccount.value, '');
     assert.equal(b.calls.length, 0); b.dispose();
   });
   await check('SC-15 QtOption business trigger and the existing global sheet, not a copied sheet shell (supplementary)', () => {
     const source = readProduction(CONTROL), template = source.match(/<template>([\s\S]*?)<\/template>/)[1];
     assert.match(template, /<QtOption\b[^>]*@select="open"/); assert.doesNotMatch(source, /<QtSheet\b|<qt-sheet\b|<QtActionSheetHost\b|<qt-action-sheet-host\b/);
+    assert.match(template, /<QtButton\b[^>]*label="管理"[^>]*@click="openSourceManagement"/);
     assert.match(source, /from "@\/services\/action-sheet"/);
   });
   for (const kind of ['daily-recommend', 'radio']) await check(`SC-16 ${kind} page keeps a source trigger outside loading/error/empty branches (supplementary)`, () => {
@@ -223,8 +236,9 @@ export async function runSourceControlChecks() {
     const b = controlFixture(); b.choices.writeRecommendationChoice('daily', { origin: 'account', sourceId: 'wyy' }); const before = b.writes.length;
     const { pending } = await open(b); assert.equal(b.shown[0].selectedIndex, 1); await b.select(1); await pending;
     assert.equal(b.writes.length, before); assert.equal(b.receipts.length, 0);
-    const manage = b.control.open(); await drain(); await b.select(3); await manage;
-    assert.deepEqual(b.routes, ['/pages/source-auth/index']); assert.equal(b.writes.length, before); b.dispose();
+    b.control.openSourceManagement();
+    assert.deepEqual(b.routes, ['/pages/source-auth/index']); assert.equal(b.writes.length, before);
+    assert.equal(b.shown.length, 1); assert.equal(b.sheet.qtActionSheetState().visible.value, false); b.dispose();
   });
   await check('SC-19 repeat open invalidates its old promise without canceling or unlocking the new request', async () => {
     const b = controlFixture(); const first = b.control.open(); await drain(); const second = b.control.open(); await drain(); await first;
@@ -236,6 +250,93 @@ export async function runSourceControlChecks() {
     if (mutation === 'choice') { b.choices.writeRecommendationChoice('daily', { origin: 'account', sourceId: 'wyy' }); b.choices.writeRecommendationChoice('daily', { origin: 'app', sourceId: '' }); }
     else { b.change('meta'); b.change('meta'); }
     gate.resolve(); await pending; assert.equal(b.shown.length, 0); assert.equal(b.receipts.length, 0); assert.equal(b.routes.length, 0); b.dispose();
+  });
+  await check('SC-21 hiding during registry loading prevents a late sheet, including after returning', async () => {
+    const boundary = controlFixture(), gate = deferred();
+    boundary.registry.ensure = () => gate.promise;
+    const pending = boundary.control.open();
+    boundary.hide();
+    await boundary.control.open();
+    boundary.show();
+    gate.resolve();
+    await pending;
+    assert.equal(boundary.shown.length, 0);
+    const reopened = boundary.control.open();
+    await drain();
+    assert.equal(boundary.sheet.qtActionSheetState().visible.value, true);
+    boundary.sheet.qtActionSheetCancel();
+    await reopened;
+    boundary.dispose();
+  });
+  await check('SC-22 hiding closes the owned sheet without changing the recommendation or navigating', async () => {
+    const boundary = controlFixture();
+    const { pending } = await open(boundary);
+    boundary.hide();
+    await pending;
+    assert.equal(boundary.sheet.qtActionSheetState().visible.value, false);
+    assert.equal(boundary.writes.length, 0);
+    assert.equal(boundary.routes.length, 0);
+    boundary.show();
+    const reopened = boundary.control.open();
+    await drain();
+    assert.equal(boundary.shown.length, 2);
+    boundary.sheet.qtActionSheetCancel();
+    await reopened;
+    boundary.dispose();
+  });
+  await check('SC-23 a hidden source control cannot cancel a replacement menu or apply a late pick', async () => {
+    const boundary = controlFixture();
+    const { pending } = await open(boundary);
+    boundary.sheet.qtActionSheetPick(1);
+    const replacement = boundary.sheet.qtShowActionSheet({ title: 'Other feature', itemList: ['Other'] });
+    boundary.hide();
+    await pending;
+    assert.equal(boundary.sheet.qtActionSheetState().visible.value, true);
+    assert.equal(boundary.sheet.qtActionSheetState().title.value, 'Other feature');
+    assert.equal(boundary.writes.length, 0);
+    boundary.sheet.qtActionSheetCancel();
+    await replacement;
+    boundary.dispose();
+  });
+  await check('SC-24 management navigation invalidates a pending menu before registry loading finishes', async () => {
+    const boundary = controlFixture(), gate = deferred();
+    boundary.registry.ensure = () => gate.promise;
+    const pending = boundary.control.open();
+    boundary.control.openSourceManagement();
+    assert.deepEqual(boundary.routes, ['/pages/source-auth/index']);
+    gate.resolve();
+    await pending;
+    assert.equal(boundary.shown.length, 0);
+    assert.equal(boundary.writes.length, 0);
+    boundary.dispose();
+  });
+  await check('SC-25 management closes its menu and rejects a picked choice that has not resumed', async () => {
+    const boundary = controlFixture();
+    const first = await open(boundary);
+    boundary.control.openSourceManagement();
+    await first.pending;
+    assert.equal(boundary.sheet.qtActionSheetState().visible.value, false);
+    const second = await open(boundary);
+    boundary.sheet.qtActionSheetPick(1);
+    boundary.control.openSourceManagement();
+    await second.pending;
+    assert.equal(boundary.writes.length, 0);
+    assert.equal(boundary.receipts.length, 0);
+    assert.equal(boundary.routes.length, 2);
+    boundary.dispose();
+  });
+  await check('SC-26 hidden or disposed management actions neither navigate nor cancel another menu', async () => {
+    const boundary = controlFixture();
+    const replacement = boundary.sheet.qtShowActionSheet({ title: 'Other feature', itemList: ['Other'] });
+    boundary.hide();
+    boundary.control.openSourceManagement();
+    boundary.show();
+    boundary.dispose();
+    boundary.control.openSourceManagement();
+    assert.equal(boundary.routes.length, 0);
+    assert.equal(boundary.sheet.qtActionSheetState().visible.value, true);
+    boundary.sheet.qtActionSheetCancel();
+    await replacement;
   });
   const beforePage = groups;
   await check('PG-01 complete page script publishes a current official cache in original order', async () => {

@@ -96,7 +96,7 @@ function button(root, label) {
 }
 
 export async function tvSettingsFixture({ width = 375, height = 800, television = false,
-  nativeAvailable = false, savedMode = '', platform = 'APP-ANDROID', initialStorage = {}, boundaryOverrides = {}, realFrame = false } = {}) {
+  nativeAvailable = false, savedMode = '', platform = 'APP-ANDROID', initialStorage = {}, boundaryOverrides = {}, realFrame = false, nativeAudio = null, sdkOverrides = {} } = {}) {
   const root = nativeNode('fixture-root'), cache = new Map(), storage = new Map(Object.entries(initialStorage));
   if (savedMode.length > 0) storage.set('qt-tv-presentation', savedMode);
   const storageWrites = [], nativeCalls = [], routes = [], toastCalls = [], permissions = [], warnings = [];
@@ -156,6 +156,7 @@ export async function tvSettingsFixture({ width = 375, height = 800, television 
       };
     },
     getFileSystemManager: unexpected('filesystem'),
+    ...sdkOverrides,
   };
   const native = new Proxy({}, { get(_target, name) {
     if (name === 'audioDlnaActive') return () => audioBoundary.dlna;
@@ -194,6 +195,10 @@ export async function tvSettingsFixture({ width = 375, height = 800, television 
     'stores/player-bar': { PLAYER_BAR_MAX_VISIBLE: 4, playerBarCounted: () => true,
       usePlayerBarStore: () => ({ countVisible: () => 0, restore: noop }) },
     'uni_modules/qt-stat': { qtTrackPage: noop },
+    'uni_modules/qt-audio-recognition': {
+      asrEngineSupported: () => false, asrModelFilesReady: () => false, asrStreamActive: () => false,
+      micCaptureSupported: () => false, micTapActive: () => false, asrStopStream: noop,
+    },
   };
   Object.assign(overrides, boundaryOverrides);
   const fixtureVue = { ...Vue };
@@ -210,7 +215,7 @@ export async function tvSettingsFixture({ width = 375, height = 800, television 
   function load(request, from = resolve(ROOT, 'fixture.ts')) {
     if (request === 'vue') return fixtureVue;
     if (request === '@dcloudio/uni-app') return Object.fromEntries(Object.entries(lifecycle).map(([key, callbacks]) => ['on' + key[0].toUpperCase() + key.slice(1), fn => callbacks.push(fn)]));
-    if (request === '@/uni_modules/qt-audio-player') return native;
+    if (request === '@/uni_modules/qt-audio-player') return nativeAudio ?? native;
     let path = request.startsWith('@/') ? resolve(ROOT, request.slice(2)) : request.startsWith('.') ? resolve(dirname(from), request) : resolve(ROOT, request);
     const key = relative(ROOT, path).replaceAll('\\', '/').replace(/\.(ts|uts|uvue)$/, '');
     if (overrides[key]) return overrides[key];
@@ -601,7 +606,7 @@ async function desktopControlsCase() {
   } finally { await harmony.close(); }
 }
 
-async function playbackFixture(options = {}) {
+export async function playbackFixture(options = {}) {
   const sdk = { publicDataDir: () => '', queryPermissionStates: () => [], statLocalFile: () => ({ exists: false }), readEmbeddedTags: (_path, reply) => reply?.(null) };
   const exits = [];
   const b = await tvSettingsFixture({ ...options, boundaryOverrides: {
@@ -627,6 +632,15 @@ async function playbackControlsCase() {
   const natives = (b, name) => b.nativeCalls.filter(call => call.name === name);
   const b = await playbackFixture({ width: 1920, height: 1080, television: true });
   try {
+    const preferences = b.load('services/playback-preferences.ts');
+    assert.equal(preferences.startupAutoplayEnabled(), false);
+    const startupNativeCalls = b.nativeCalls.length;
+    await b.dispatch(b.cell('启动时自动播放音乐'));
+    assert.equal(preferences.startupAutoplayEnabled(), true);
+    assert.equal(b.storage.get('qt-playback-auto-play-on-startup'), 'true');
+    await b.dispatch(b.cell('启动时自动播放音乐'));
+    assert.equal(preferences.startupAutoplayEnabled(), false);
+    assert.equal(b.nativeCalls.length, startupNativeCalls, 'changing startup preferences must not start playback now');
     await openCustom(b);
     assert.equal(b.byClass('cache-input')[0].props.focus, false, 'opening TV custom cache does not automatically request the IME');
     assert.ok(b.button('输入数值'), 'TV exposes an existing QtButton for explicit input activation');
@@ -672,19 +686,20 @@ async function playbackControlsCase() {
     await b.dispatch(b.cell('默认倍速')); assert.deepEqual(selectedLabel(b), ['1.5x']);
     await b.dispatch(b.byClass('as-cancel')[0]);
     await b.dispatch(b.cell('定时关闭'));
-    assert.deepEqual(optionLabels(b), ['关闭定时', '10 分钟后', '20 分钟后', '30 分钟后', '45 分钟后', '60 分钟后', '播放完当前歌曲后', '120 分钟后']);
+    assert.deepEqual(optionLabels(b), ['停止播放，保留应用', '停止播放并退出应用', '10 分钟后', '15 分钟后', '20 分钟后', '30 分钟后', '45 分钟后', '60 分钟后', '90 分钟后', '120 分钟后', '播放完当前歌曲后']);
     await b.dispatch(b.option('30 分钟后'));
     assert.equal(b.player.sleepRequestedMinutes, 30); assert.equal(b.player.sleepEndTime, 2800000);
     assert.equal(b.player.sleepStopAfterCurrent, false); assert.equal(b.clock.timeoutCount(1800000), 1);
-    b.clock.advance(600000); await b.flush();
-    assert.equal(current(b, '定时关闭'), '30 分钟后', 'the displayed preset is not the changing countdown remainder');
-    await b.dispatch(b.cell('定时关闭')); assert.deepEqual(selectedLabel(b), ['30 分钟后']);
+    await b.clock.runTimers(600000);
+    assert.equal(current(b, '定时关闭'), '剩余 20:00', 'the row displays the actual remaining time');
+    b.player.current = { id: 'sleep-test', platform: 'local', name: 'Sleep', artist: '', duration: 180 };
+    await b.dispatch(b.cell('定时关闭')); assert.deepEqual(selectedLabel(b), ['停止播放并退出应用', '30 分钟后']);
     await b.dispatch(b.option('播放完当前歌曲后'));
-    assert.equal(b.player.sleepRequestedMinutes, 90); assert.equal(b.player.sleepStopAfterCurrent, true); assert.equal(b.player.sleepEndTime, -1);
+    assert.equal(b.player.sleepRequestedMinutes, -1); assert.equal(b.player.sleepStopAfterCurrent, true); assert.equal(b.player.sleepEndTime, -1);
     assert.equal(b.clock.timeoutCount(1800000), 0, 'the actual store clears the old minute timer');
     assert.equal(b.clock.timeoutCount(5400000), 0, 'the stop-after-current sentinel never creates a 90-minute timer');
-    await b.dispatch(b.cell('定时关闭')); assert.deepEqual(selectedLabel(b), ['播放完当前歌曲后']);
-    await b.dispatch(b.option('关闭定时'));
+    await b.dispatch(b.cell('定时关闭')); assert.deepEqual(selectedLabel(b), ['停止播放并退出应用', '播放完当前歌曲后']);
+    await b.dispatch(b.button('关闭定时'));
     assert.equal(b.player.sleepRequestedMinutes, 0); assert.equal(b.player.sleepEndTime, 0); assert.equal(b.player.sleepStopAfterCurrent, false);
     assert.equal(current(b, '定时关闭'), '关闭');
     await b.dispatch(b.cell('定时关闭')); await b.dispatch(b.option('10 分钟后'));
@@ -714,9 +729,10 @@ async function playbackControlsCase() {
       await phone.dispatch(phone.byClass('cache-input')[0], 'input', { value: '3072' }); await phone.dispatch(phone.button('确定'));
       assert.equal(phone.audio.audioPlayer.getCacheLimitMb(), 3072); assert.equal(current(phone, '音乐缓存上限'), '3 GB');
       assert.equal(css(phone.cell('默认倍速'))['min-height'], undefined, 'touch rows retain original CSS density');
+      phone.player.current = { id: 'sleep-test', platform: 'local', name: 'Sleep', artist: '', duration: 180 };
       await phone.dispatch(phone.cell('定时关闭')); await phone.dispatch(phone.option('播放完当前歌曲后'));
       assert.equal(phone.player.sleepStopAfterCurrent, true); assert.equal(phone.clock.timeoutCount(5400000), 0);
-      await phone.dispatch(phone.cell('定时关闭')); await phone.dispatch(phone.option('关闭定时'));
+      await phone.dispatch(phone.cell('定时关闭')); await phone.dispatch(phone.button('关闭定时'));
     } finally { await phone.close(); }
   }
 }
@@ -750,8 +766,8 @@ async function overviewDensityCase() {
     assert.deepEqual(new Set(b.byClass('cell-title').map(textOf)), new Set(titles));
     await b.dispatch(b.cell(title)); assert.ok(b.option('触控'));
     await b.dispatch(b.option('触控')); assert.equal(b.tv.useQtTv().enabled, false);
-    assert.equal(css(b.cell('播放设置'))['min-height'], undefined, 'switching to touch restores the old row density');
-    assert.equal(byClass(b.cell('播放设置'), 'cell-main').length, 0, 'touch restores the original side-summary arrangement');
+    assert.equal(css(b.cell('播放设置'))['min-height'], '72px', 'switching to touch restores the shared wide row density');
+    assert.equal(byClass(b.cell('播放设置'), 'cell-main').length, 1, 'touch keeps summaries below titles');
     assert.equal(css(b.cell(title)).height, 'auto', 'the new long mode entry also stays readable on a touch screen');
     widths.qtClearContentWidthCap(cap); await b.flush();
   } finally { await b.close(); }
@@ -768,12 +784,12 @@ async function overviewDensityCase() {
     const phone = await tvSettingsFixture({ width, height: width === 375 ? 800 : 1080 });
     try {
       await phone.mount();
-      assert.equal(phone.byClass('cell-summary').length, 1, 'only the new long entry changes touch summary arrangement');
+      assert.equal(phone.byClass('cell-summary').length, phone.byClass('cell').length, 'every overview entry places its summary below the title');
       assert.equal(byClass(phone.cell(title), 'cell-main').length, 1);
       assert.equal(css(phone.cell(title)).height, 'auto');
-      assert.equal(css(phone.cell('播放设置'))['min-height'], undefined);
-      assert.equal(byClass(phone.cell('播放设置'), 'cell-main').length, 0);
-      assert.equal(byClass(phone.cell('播放设置'), 'cell-value').length, 1, 'existing phone settings retain their original summary');
+      assert.equal(css(phone.cell('播放设置'))['min-height'], width === 375 ? '56px' : '72px');
+      assert.equal(byClass(phone.cell('播放设置'), 'cell-main').length, 1);
+      assert.equal(byClass(phone.cell('播放设置'), 'cell-value').length, 1, 'settings retain their original summary content');
     } finally { await phone.close(); }
   }
 }

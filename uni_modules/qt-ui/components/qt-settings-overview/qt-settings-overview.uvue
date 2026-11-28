@@ -1,23 +1,38 @@
 <template>
   <view class="page">
+    <view class="search-head" :class="[layout.isWide ? 'search-head-wide' : '', inPane ? 'search-head-pane' : '']">
+      <QtListFilter v-model="searchQuery" placeholder="搜索设置，如歌词、音质" />
+      <text v-if="searching" class="search-summary" :style="'color:' + theme.skin.textMuted + ';' + overviewFont(23, 13)">{{ searchResults.length > 0 ? '找到 ' + searchResults.length + ' 项设置' : '未找到相关设置' }}</text>
+    </view>
     <!-- 设置项较多，宽屏/横屏内容超出可视高度时必须能下滑 -->
-    <scroll-view class="list" :class="layout.isWide ? 'list-wide' : ''" direction="vertical" :show-scrollbar="false">
+    <scroll-view class="list" :class="layout.isWide ? 'list-wide' : ''" direction="vertical" :show-scrollbar="false" :scroll-top="listScrollTop">
+    <view v-if="searching" class="search-results">
+      <view v-if="searchResults.length > 0" class="group" :class="[layout.isWide ? 'group-wide' : '', inPane ? 'group-pane' : '']" :style="groupStyle">
+        <QtOption v-for="result in searchResults" :key="result.key" :data-qt-tv-id="'settings-search:' + result.key" :label="result.title" :description="result.path" @select="openSearchResult(result)">
+          <template #trailing><QtIcon name="chevron-right" :size="layout.isWide ? 18 : 28" :color="theme.skin.iconMuted" /></template>
+        </QtOption>
+      </view>
+      <view v-else class="search-empty" :class="layout.isWide ? 'search-empty-wide' : ''">
+        <text :style="'color:' + theme.skin.textMuted + ';' + overviewFont(26, 14)">试试“音质”“壁纸”或“定时关闭”，也可以清除搜索查看全部设置。</text>
+      </view>
+    </view>
     <!-- 两列只在共享 isWide 密度下、扣除留白与栏间距后仍有 ≥700px 时启用。
          分组按累计高度切分而非 flex-wrap；inPane 恒单列。
          812–899px 竖屏即使放得下两列也保留单列，避免固定 px 行高搭配 compact rpx 字号。 -->
-    <view v-if="twoColumn" class="cols">
+    <view v-else-if="twoColumn" class="cols">
       <view class="col" :style="colStyle">
         <view v-for="g in columns[0]" :key="g.id" class="group group-wide group-col" :style="groupStyle">
+          <text class="group-title group-title-wide" :style="'color:' + theme.skin.textMuted + ';' + overviewFont(23, 12)">{{ groupTitle(g.id) }}</text>
           <view v-for="(c, ci) in g.cells" :key="c.key" class="cell cell-wide" :class="ci == g.cells.length - 1 ? 'cell-no-border' : ''" :style="cellStyleFor(c.key)" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="c.go">
-            <QtIcon class="cell-icon cell-icon-wide" :name="c.icon" :size="36" :color="c.color" />
-            <view v-if="stackedCell(c.key)" class="cell-main">
+            <QtIcon class="cell-icon cell-icon-wide" :name="c.icon" :size="layout.isTv ? 28 : 22" :color="theme.skin.iconMuted" />
+            <view v-if="stackedCell()" class="cell-main">
               <text class="cell-title cell-title-stack" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + overviewFont(28, 17)">{{ c.title }}</text>
               <text class="cell-value cell-summary" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
             </view>
             <text v-else class="cell-title" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + overviewFont(28, 17)">{{ c.title }}</text>
             <view v-if="c.dot" class="cell-dot" />
             <view class="cell-right">
-              <text v-if="!stackedCell(c.key)" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
+              <text v-if="!stackedCell()" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
               <QtIcon name="chevron-right" :size="28" :color="theme.skin.iconMuted" />
             </view>
           </view>
@@ -25,16 +40,17 @@
       </view>
       <view class="col col-right" :style="colStyle">
         <view v-for="g in columns[1]" :key="g.id" class="group group-wide group-col" :style="groupStyle">
+          <text class="group-title group-title-wide" :style="'color:' + theme.skin.textMuted + ';' + overviewFont(23, 12)">{{ groupTitle(g.id) }}</text>
           <view v-for="(c, ci) in g.cells" :key="c.key" class="cell cell-wide" :class="ci == g.cells.length - 1 ? 'cell-no-border' : ''" :style="cellStyleFor(c.key)" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="c.go">
-            <QtIcon class="cell-icon cell-icon-wide" :name="c.icon" :size="36" :color="c.color" />
-            <view v-if="stackedCell(c.key)" class="cell-main">
+            <QtIcon class="cell-icon cell-icon-wide" :name="c.icon" :size="layout.isTv ? 28 : 22" :color="theme.skin.iconMuted" />
+            <view v-if="stackedCell()" class="cell-main">
               <text class="cell-title cell-title-stack" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + overviewFont(28, 17)">{{ c.title }}</text>
               <text class="cell-value cell-summary" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
             </view>
             <text v-else class="cell-title" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + overviewFont(28, 17)">{{ c.title }}</text>
             <view v-if="c.dot" class="cell-dot" />
             <view class="cell-right">
-              <text v-if="!stackedCell(c.key)" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
+              <text v-if="!stackedCell()" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
               <QtIcon name="chevron-right" :size="28" :color="theme.skin.iconMuted" />
             </view>
           </view>
@@ -45,9 +61,10 @@
     <!-- 竖屏 / 中等宽度 / 三栏中间栏：单列 -->
     <view v-else>
       <view v-for="g in visibleGroups" :key="g.id" class="group" :class="[layout.isWide ? 'group-wide' : '', inPane ? 'group-pane' : '']" :style="groupStyle">
+        <text v-if="!inPane" class="group-title" :class="layout.isWide ? 'group-title-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + overviewFont(23, 12)">{{ groupTitle(g.id) }}</text>
         <view v-for="(c, ci) in g.cells" :key="c.key" class="cell" :class="[layout.isWide ? 'cell-wide' : '', inPane ? 'cell-pane' : '', ci == g.cells.length - 1 ? 'cell-no-border' : '']" :style="cellStyleFor(c.key)" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="c.go">
-          <QtIcon class="cell-icon" :class="[layout.isWide ? 'cell-icon-wide' : '', inPane ? 'cell-icon-pane' : '']" :name="c.icon" :size="inPane ? 22 : 36" :color="c.color" />
-          <view v-if="stackedCell(c.key)" class="cell-main">
+          <QtIcon class="cell-icon" :class="[layout.isWide ? 'cell-icon-wide' : '', inPane ? 'cell-icon-pane' : '']" :name="c.icon" :size="layout.isTv ? 28 : layout.isWide ? 22 : 36" :color="cellActive(c.key) ? theme.skin.accent : theme.skin.iconMuted" />
+          <view v-if="stackedCell()" class="cell-main">
             <text class="cell-title cell-title-stack" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + (cellActive(c.key) ? theme.skin.accent : theme.skin.text) + ';') + overviewFont(28, 17)">{{ c.title }}</text>
             <text class="cell-value cell-summary" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
           </view>
@@ -55,7 +72,7 @@
           <view v-if="c.dot" class="cell-dot" />
           <!-- 中间栏不显示行尾摘要：400px 宽下「倍速 1x · 播完本曲关闭」这类串必然折行挤掉标题 -->
           <view v-if="!inPane" class="cell-right">
-            <text v-if="!stackedCell(c.key)" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
+            <text v-if="!stackedCell()" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
             <QtIcon name="chevron-right" :size="28" :color="theme.skin.iconMuted" />
           </view>
         </view>
@@ -79,6 +96,10 @@ import { qtShowActionSheet } from "@/services/action-sheet";
 import { supportsHomeBackMode } from "@/services/app-native";
 import { QT_HOME_BACK_OPTIONS, useHomeBackSettings, setHomeBackMode } from "@/uni_modules/qt-ui/stores/home-back";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
+import QtListFilter from "@/uni_modules/qt-ui/components/qt-list-filter/qt-list-filter.uvue";
+import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
+import { searchSettings } from "@/uni_modules/qt-ui/composables/settings-search";
+import type { QtSettingsSearchResult } from "@/uni_modules/qt-ui/composables/settings-search";
 import { audioPlayer } from "@/services/audio-player";
 import { desktopLyric } from "@/services/desktop-lyric";
 import { usePlayerStore } from "@/stores/player";
@@ -109,8 +130,6 @@ import { qtFontDual, qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale
 import { qtTopRoute, qtIsSettingsRoute } from "@/uni_modules/qt-ui/composables/qt-page-chrome";
 
 /**
- * 设置总览（9 组 / 14 个入口）。
- *
  * 为什么单独抽成组件：宽屏三栏模式下它要同时出现在两个地方 ——
  *   1. `/pages/settings/index` 自己（整页即总览）
  *   2. 任何设置子页（如外观与皮肤）的**中间栏**，满足用户「中间整体的设置页，
@@ -160,7 +179,7 @@ const aiMode = ref<AiEngineMode>(readAiMode());
 const layout = useQtLayout();
 const tv = useQtTv();
 const theme = useThemeStore();
-const groupStyle = computed<string>(() => "background-color:" + theme.skin.surface + ";border-color:" + theme.skin.border + ";");
+const groupStyle = computed<string>(() => "background-color:" + (props.inPane == true ? "transparent" : theme.skin.surface) + ";border-color:" + (props.inPane == true ? "transparent" : theme.skin.border) + ";");
 const cellStyle = computed<string>(() => "border-bottom-color:" + theme.skin.divider + ";" + (tv.enabled ? "height:auto;min-height:" + qtTvTokens().rowPx + "px;" : ""));
 function overviewFont(compact: number, wide: number): string {
   return qtFontDual(compact, wide) + (layout.isTv ? "line-height:" + Math.round(qtFontValuePx(wide) * 1.4) + "px;" : "");
@@ -200,14 +219,12 @@ function cellActive(key: string): boolean {
   return page.length > 0 && page == routeNow.value;
 }
 
-/** 当前项除了把标题染成强调色，还给一行淡淡的强调底色 —— 深色皮肤下只有文字变色不够醒目 */
-function stackedCell(key: string): boolean {
-  return props.inPane != true && (tv.enabled || key == "tv-mode");
+function stackedCell(): boolean {
+  return props.inPane != true;
 }
 function cellStyleFor(key: string): string {
   let style = cellStyle.value;
-  // 新增模式摘要较长；触控只放宽这一条，已有入口保持原行高和行尾排列。
-  if (!tv.enabled && stackedCell(key)) style += "height:auto;min-height:" + (layout.isWide ? 64 : qtRpx(96)) + "px;";
+  if (!tv.enabled && stackedCell()) style += "height:auto;min-height:" + (layout.isWide ? 72 : qtRpx(112)) + "px;";
   if (cellActive(key)) style += "background-color:" + theme.skin.accentSoft + ";";
   return style;
 }
@@ -230,9 +247,6 @@ const logSizeText = ref<string>("");
  * 内联在 scroll-view 里时蒙层只有视口高、还会被悬浮迷你播放器压住。 */
 
 /**
- * 设置页的 8 个分组 / 11 个入口描述（原本是 124 行手写模板，每组结构完全相同：
- * 图标 + 标题 + 可选红点 + 行尾值 + 箭头）。
- *
  * 改成数据驱动是为了**两列**：分组高度从 1 行到 3 行不等，两列必须在数据层切分
  * （`qtSplitByHeight`），模板层写死会退化成 flex-wrap 的锯齿。
  *
@@ -243,22 +257,19 @@ const logSizeText = ref<string>("");
 type SettingsCell = { key: string; icon: string; color: string; title: string; value: string; dot: boolean; go: () => void };
 type SettingsGroup = { id: string; cells: SettingsCell[] };
 
-/**
- * 组的顺序不是随手排的：两列切分只能落在组边界上，所以要让「高度相近的两半」
- * 恰好能被某个组边界切开。playback 是最高的一组（3 个 cell），把它放在第 3 位
- * 之后，切分点正好落在它后面 —— 左边 4 个组约 494dp、右边 3 个组约 552dp。
- * 若按旧顺序（appearance 在 playback 前）最优切分是 430 / 616，左列会空一大块。
- */
+function groupTitle(id: string): string {
+  if (id == "source") return "音源与账号";
+  if (id == "playback") return "播放与下载";
+  if (id == "appearance") return "外观与偏好";
+  if (id == "ai") return "智能功能";
+  return "系统与存储";
+}
+
 const groups = computed((): SettingsGroup[] => [
   {
     id: "source",
     cells: [
       { key: "source", icon: "disc", color: "#6d8fd6", title: "默认音源", value: sourceText(), dot: false, go: showSource },
-    ],
-  },
-  {
-    id: "pack",
-    cells: [
       { key: "pack", icon: "music", color: "#5f9ea0", title: "音源包管理", value: "安装 / 更新 / 卸载", dot: sourceUpdateStore.updatePending, go: showSourcePackage },
       { key: "source-auth", icon: "user", color: "#c9904f", title: "音源平台管理", value: authSummaryText(), dot: false, go: goSourceAuth },
     ],
@@ -269,6 +280,7 @@ const groups = computed((): SettingsGroup[] => [
       { key: "play-settings", icon: "play", color: "#4fb186", title: "播放设置", value: playSummaryText(), dot: false, go: goPlaySettings },
       { key: "player-bar", icon: "sliders", color: "#5f9ea0", title: "播放页展示", value: "已展示 " + barToolCounted.value + "/" + maxVisible, dot: false, go: goPlayerBar },
       { key: "download-settings", icon: "download", color: "#6d8fd6", title: "下载设置", value: downloadSummaryText(), dot: false, go: goDownloadSettings },
+      { key: "desktop-lyric", icon: "music", color: "#4fb186", title: "桌面歌词", value: lyricOn.value ? "已开启" : "已关闭", dot: false, go: goDesktopLyric },
     ],
   },
   {
@@ -277,18 +289,7 @@ const groups = computed((): SettingsGroup[] => [
       { key: "theme", icon: "edit", color: "#7c6cf2", title: "外观与皮肤", value: "宽屏 / 壁纸 / 主题", dot: false, go: goTheme },
       { key: "tv-mode", icon: "sliders", color: "#5f9ea0", title: "电视/遥控器展示设置", value: tvModeSummary(), dot: false, go: showTvMode },
       { key: "dislikes", icon: "ban", color: "#d97b66", title: "不喜欢列表", value: dislikesCountText(), dot: false, go: goDislikes },
-    ],
-  },
-  {
-    id: "navigation",
-    cells: [
       { key: "home-back", icon: "chevron-left", color: "#6d8fd6", title: "首页返回按键", value: homeBackSummary(), dot: false, go: showHomeBackMode },
-    ],
-  },
-  {
-    id: "lyric",
-    cells: [
-      { key: "desktop-lyric", icon: "music", color: "#4fb186", title: "桌面歌词", value: lyricOn.value ? "已开启" : "已关闭", dot: false, go: goDesktopLyric },
     ],
   },
   {
@@ -298,31 +299,42 @@ const groups = computed((): SettingsGroup[] => [
     ],
   },
   {
-    id: "permissions",
+    id: "system",
     cells: [
       { key: "permissions", icon: "lock", color: "#6d8fd6", title: "权限管理", value: "查看授权状态", dot: false, go: goPermissions },
-    ],
-  },
-  {
-    id: "logs",
-    cells: [
       { key: "logs", icon: "list", color: "#6d8fd6", title: "运行日志", value: logSizeText.value, dot: false, go: goLogs },
-    ],
-  },
-  {
-    id: "cache",
-    cells: [
       { key: "cache", icon: "trash", color: "#6d8fd6", title: "清除缓存与数据", value: "按需清理", dot: false, go: goCache },
     ],
   },
 ]);
 
 /** 日志按账号权限展示；没有系统返回键的平台不展示首页返回设置。 */
-const visibleGroups = computed((): SettingsGroup[] => groups.value.filter((g: SettingsGroup): boolean => {
-  if (g.id == "logs") return qtAdmin.value;
-  if (g.id == "navigation") return homeBackSupported;
-  return true;
-}));
+const visibleGroups = computed((): SettingsGroup[] => groups.value.map((group: SettingsGroup): SettingsGroup => ({
+  id: group.id,
+  cells: group.cells.filter((cell: SettingsCell): boolean => {
+    if (cell.key == "logs") return qtAdmin.value;
+    if (cell.key == "home-back") return homeBackSupported;
+    return true;
+  }),
+})).filter((group: SettingsGroup): boolean => group.cells.length > 0));
+
+const searchQuery = ref("");
+const listScrollTop = ref(0);
+const searching = computed((): boolean => searchQuery.value.trim().length > 0);
+const searchResults = computed((): QtSettingsSearchResult[] => searchSettings(searchQuery.value,
+  visibleGroups.value.flatMap((group: SettingsGroup): SettingsCell[] => group.cells)));
+
+watch((): string => searchQuery.value.trim(), (): void => {
+  listScrollTop.value = listScrollTop.value == 0 ? 1 : 0;
+});
+
+function openSearchResult(result: QtSettingsSearchResult): void {
+  const entry = visibleGroups.value.flatMap((group: SettingsGroup): SettingsCell[] => group.cells)
+    .find((cell: SettingsCell): boolean => cell.key == result.entryKey);
+  if (entry == null) return;
+  uni.hideKeyboard();
+  entry.go();
+}
 
 /** Keep the existing 700px effective-width threshold, but only within the
  * shared wide density used by qtFontDual. inPane remains a single navigation
@@ -332,14 +344,10 @@ const twoColumn = computed((): boolean => {
   return settingsOverviewTwoColumn(layout.isWide, props.inPane == true, qtContentWidth("flow"), QT_GUTTER_PX);
 });
 
-/**
-   * 按「累计高度」切分。触控宽屏 cell 沿用 64px；TV 使用共享 76px 下限、组间 14px，
-   * 另外每组还有约 48px 的组头（标题 + 上下内边距）—— 这一项漏掉的话，
-   * cell 少的组会被严重低估，切分点被推到偏左（真机症状：左列下方空一大块）。
-   */
 const columns = computed((): [SettingsGroup[], SettingsGroup[]] => {
   const list = visibleGroups.value;
-  const heights = list.map((g: SettingsGroup): number => 48 + g.cells.length * (tv.enabled ? qtTvTokens().rowPx : 64) + 14);
+  const rowHeight = Math.max(tv.enabled ? qtTvTokens().rowPx : 72, (qtFontValuePx(17) + qtFontValuePx(14)) * 1.4 + 24);
+  const heights = list.map((group: SettingsGroup): number => Math.max(48, qtFontValuePx(12) * 1.4 + 28) + group.cells.length * rowHeight + 14);
   return qtSplitByHeight<SettingsGroup>(list, heights);
 });
 
@@ -610,14 +618,36 @@ function goLogs(): void {
 </script>
 
 <style>
+.search-head {
+  flex-shrink: 0;
+  margin-left: 24rpx;
+  margin-right: 24rpx;
+}
+.search-head-wide {
+  margin-left: 24px;
+  margin-right: 24px;
+}
+.search-head-pane {
+  margin-left: 0;
+  margin-right: 0;
+}
+.search-summary {
+  padding-bottom: 4px;
+}
+.search-results {
+  flex-shrink: 0;
+}
+.search-empty {
+  padding: 32rpx 24rpx;
+}
+.search-empty-wide {
+  padding: 24px;
+}
 .cell-main {
   flex: 1;
   min-width: 0;
-  padding-top: 8px;
-  padding-bottom: 8px;
-}
-.cell-title-stack {
-  flex: 0;
+  padding-top: 10px;
+  padding-bottom: 10px;
 }
 .cell-summary {
   margin-top: 4px;
@@ -650,12 +680,6 @@ function goLogs(): void {
 .col-right {
   margin-left: 16px;
 }
-/* 两列里的分组不再带左右外边距：列宽已经把两侧 24px 留白和 16px 间距算进去了
-   （见 colStyle），分组再带 24px 会变成双重缩进，右列还会被挤出内容列。 */
-.group-col {
-  margin-left: 0;
-  margin-right: 0;
-}
 .group {
   margin-top: 20rpx;
   margin-left: 24rpx;
@@ -666,9 +690,14 @@ function goLogs(): void {
   border-width: 1px; border-style: solid;
 
 }
+.group-title {
+  padding: 24rpx 28rpx 12rpx;
+  font-weight: 500;
+}
+.group-title-wide { padding: 18px 20px 10px; }
 .cell {
   height: 96rpx;
-  padding: 0 32rpx;
+  padding: 0 28rpx;
   flex-direction: row;
   align-items: center;
   border-bottom-width: 1px; border-bottom-style: solid;
@@ -689,6 +718,9 @@ function goLogs(): void {
   font-size: 28rpx;
   font-weight: 500;
 }
+.cell-title-stack {
+  flex: 0;
+}
 .cell-right {
   flex-direction: row;
   align-items: center;
@@ -705,8 +737,9 @@ function goLogs(): void {
   margin-right: 12rpx;
 }
 /* 宽屏下 rpx 会随窗口放大膨胀，固定 px 尺寸 */
-.group-wide { margin-top: 14px; margin-left: 24px; margin-right: 24px; border-radius: 14px; }
-.cell-wide { height: 64px; padding-left: 24px; padding-right: 24px; }
+.group-wide { margin-top: 14px; margin-left: 24px; margin-right: 24px; border-radius: 12px; }
+.group-col { margin-left: 0; margin-right: 0; }
+.cell-wide { height: 72px; padding-left: 20px; padding-right: 20px; }
 .cell-title-wide { font-size: 17px; }
 .cell-value-wide { font-size: 14px; margin-right: 12px; }
 .cell-icon-wide { margin-right: 10px; }

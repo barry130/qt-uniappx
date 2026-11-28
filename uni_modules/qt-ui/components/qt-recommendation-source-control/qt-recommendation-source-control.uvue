@@ -1,20 +1,29 @@
 <template>
   <!-- Business trigger only: the ordinary selection sheet is rendered by the global frame host. -->
   <view class="recommendation-source-control">
-    <QtOption kind="row" :label="sourceLabel" :description="sourceHint" :row-min-height-px="44" @select="open">
-      <template #trailing>
-        <QtIcon name="chevron-down" :size="layout.isWide ? 14 : 24" :color="theme.skin.iconMuted" />
-      </template>
-    </QtOption>
+    <text v-if="!compact" class="recommendation-source-title" :class="layout.isWide ? 'recommendation-source-title-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 13)">推荐来源</text>
+    <view class="recommendation-source-row">
+      <view class="recommendation-source-picker" :class="[layout.isWide ? 'recommendation-source-picker-wide' : '', compact ? 'recommendation-source-picker-compact' : '', compact && layout.isWide ? 'recommendation-source-picker-compact-wide' : '', layout.isTv ? 'recommendation-source-picker-tv' : '']">
+        <QtOption kind="field" size="sm" :label="sourceLabel" :truncate-label="true" @select="open" />
+      </view>
+      <view class="recommendation-source-management" :class="layout.isWide ? 'recommendation-source-management-wide' : ''">
+        <QtButton label="管理" icon="settings" variant="ghost" size="sm" label-weight="normal" @click="openSourceManagement" />
+      </view>
+    </view>
+    <view v-if="(!compact && sourceAccount.length > 0) || sourceHint.length > 0" class="recommendation-source-notes" :class="layout.isWide ? 'recommendation-source-notes-wide' : ''">
+      <text v-if="!compact && sourceAccount.length > 0" class="recommendation-source-account" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 12)" :max-lines="1">{{ sourceAccount }}</text>
+      <text v-if="sourceHint.length > 0" class="recommendation-source-hint" :style="'color:' + (sourceWarning.length > 0 ? theme.skin.danger : theme.skin.textMuted) + ';' + qtFontDual(23, 12)">{{ sourceHint }}</text>
+    </view>
   </view>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
-import { onUnload } from "@dcloudio/uni-app";
+import { onShow, onHide, onUnload } from "@dcloudio/uni-app";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
-import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useSourceRegistryStore } from "@/stores/source-registry";
 import {
@@ -32,13 +41,17 @@ import { platformLabel } from "@/services/platform";
 import { qtShowActionSheet, qtActionSheetCancel, qtActionSheetState } from "@/services/action-sheet";
 import { qtShowToast } from "@/services/toast";
 
-const props = defineProps({ kind: { type: String, default: "daily" } });
+const props = defineProps({
+  kind: { type: String, default: "daily" },
+  compact: { type: Boolean, default: false },
+});
 const emit = defineEmits(["change"]);
 const registry = useSourceRegistryStore();
-const layout = useQtLayout();
 const theme = useThemeStore();
+const layout = useQtLayout();
 const environmentRevision = ref(0);
 let alive = true;
+let pageShown = true;
 let openSeq = 0;
 let ownedSheetRequest = 0;
 
@@ -58,14 +71,25 @@ const choice = computed(() => {
 });
 const sourceLabel = computed((): string => {
   const selected = choice.value;
-  return "推荐来源：" + (selected.origin == "app" ? "应用算法" : platformLabel(selected.sourceId) + " · " + accountLabel(selected.sourceId));
+  return selected.origin == "app" ? "应用算法" : platformLabel(selected.sourceId);
 });
-const sourceHint = computed((): string => {
+const sourceAccount = computed((): string => {
   const selected = choice.value;
-  if (selected.origin == "app") return feature() == "fm" ? "按应用画像持续选歌，保留原有私人 FM" : "按应用画像和推荐设置生成";
+  return selected.origin == "app" ? "" : "账号：" + accountLabel(selected.sourceId);
+});
+const sourceWarning = computed((): string => {
+  const selected = choice.value;
+  if (selected.origin == "app") return "";
   if (!registry.supportsAccountRecommendation(selected.sourceId, feature())) return "当前数据包不支持此账号推荐，请更新音源包或更改来源";
   if (accountLabel(selected.sourceId) == "未登录") return "先登录这个音源的账号；未登录不会回退到公共推荐";
   if (!readSourceAuthTogglesFor(selected.sourceId).useMeta) return "账号的数据授权已关闭，可在音源平台管理中开启";
+  return "";
+});
+const sourceHint = computed((): string => {
+  if (sourceWarning.value.length > 0) return sourceWarning.value;
+  const selected = choice.value;
+  if (props.compact) return "";
+  if (selected.origin == "app") return feature() == "fm" ? "按应用画像持续选歌，保留原有私人 FM" : "按应用画像和推荐设置生成";
   return feature() == "fm" ? "官方账号供给；下一首只在本机切歌，不提交账号反馈" : "直接读取官方账号日推，不经过应用算法重排";
 });
 
@@ -87,11 +111,18 @@ function refreshRegistry(): void {
   // The first registry load may finish during open(); only an already shown snapshot is stale.
   if (ownedSheetRequest > 0) { openSeq++; cancelOwnedSheet(); }
 }
+function openSourceManagement(): void {
+  if (!alive || !pageShown) return;
+  openSeq++;
+  cancelOwnedSheet();
+  uni.navigateTo({ url: "/pages/source-auth/index" });
+}
 async function open(): Promise<void> {
+  if (!alive || !pageShown) return;
   const seq = ++openSeq;
   const kind = feature();
   await registry.ensure();
-  if (!alive || seq != openSeq || kind != feature()) return;
+  if (!alive || !pageShown || seq != openSeq || kind != feature()) return;
   const selected = readRecommendationChoice(kind);
   const revision = recommendationChoiceRevision(kind);
   const generation = registry.generation;
@@ -104,7 +135,6 @@ async function open(): Promise<void> {
     ids.push(all[i]);
     names.push(platformLabel(all[i]) + " · " + accountLabel(all[i]));
   }
-  names.push("音源平台管理");
   const accountIndex = ids.indexOf(selected.sourceId);
   const selectedIndex = selected.origin == "app" ? 0 : accountIndex < 0 ? -1 : accountIndex + 1;
   const pending = qtShowActionSheet({
@@ -115,10 +145,9 @@ async function open(): Promise<void> {
   ownedSheetRequest = qtActionSheetState().requestId.value;
   const request = ownedSheetRequest;
   const index = await pending;
-  if (!alive || seq != openSeq || kind != feature() || qtActionSheetState().requestId.value != request) return;
+  if (!alive || !pageShown || seq != openSeq || kind != feature() || qtActionSheetState().requestId.value != request) return;
   ownedSheetRequest = 0;
   if (index < 0 || environment != environmentRevision.value || generation != registry.generation || !recommendationChoiceCurrent(kind, selected, revision)) return;
-  if (index == names.length - 1) { uni.navigateTo({ url: "/pages/source-auth/index" }); return; }
   if (index > ids.length) return;
   const next: RecommendationChoice = index == 0 ? { origin: "app", sourceId: "" } : { origin: "account", sourceId: ids[index - 1] };
   if (next.origin == selected.origin && next.sourceId == selected.sourceId) return;
@@ -139,6 +168,12 @@ function dispose(): void {
   uni.$off(SOURCE_POLICY_CHANGED_EVENT, refresh);
   uni.$off(RECOMMENDATION_SOURCE_CHANGED_EVENT, refresh);
 }
+onShow((): void => { pageShown = true; });
+onHide((): void => {
+  pageShown = false;
+  openSeq++;
+  cancelOwnedSheet();
+});
 watch(() => registry.generation, refreshRegistry);
 watch(() => props.kind, refresh);
 onMounted(() => {
@@ -154,4 +189,18 @@ onUnload(dispose);
 
 <style>
 .recommendation-source-control { flex-shrink: 0; flex-direction: column; }
+.recommendation-source-title { margin-bottom: 12rpx; line-height: 1.4; }
+.recommendation-source-title-wide { margin-bottom: 8px; }
+.recommendation-source-row { flex-direction: row; align-items: center; justify-content: flex-start; }
+.recommendation-source-picker { width: 320rpx; flex-shrink: 1; min-width: 0; }
+.recommendation-source-picker-wide { width: 176px; }
+.recommendation-source-picker-compact { width: 248rpx; }
+.recommendation-source-picker-compact-wide { width: 160px; }
+.recommendation-source-picker-tv { width: 224px; }
+.recommendation-source-management { flex-shrink: 0; margin-left: 8rpx; }
+.recommendation-source-management-wide { margin-left: 8px; }
+.recommendation-source-notes { margin-top: 12rpx; }
+.recommendation-source-notes-wide { margin-top: 8px; }
+.recommendation-source-account { align-self: stretch; line-height: 1.5; text-overflow: ellipsis; }
+.recommendation-source-hint { line-height: 1.5; }
 </style>

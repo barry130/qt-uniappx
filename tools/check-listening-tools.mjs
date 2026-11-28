@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import * as Vue from 'vue';
+import { tvSettingsFixture } from './check-tv-settings.mjs';
+
+const UI = 'uni_modules/qt-ui/';
+const song = (id, name = id) => ({ id, name, platform: 'podcast', singer: 'Author', album: 'Show', picUrl: '', duration: 600 });
+async function fixture(options = {}) {
+  const sdk = { publicDataDir: () => '', queryPermissionStates: () => [], statLocalFile: () => ({ exists: false }), readEmbeddedTags: (_path, reply) => reply?.(null) };
+  const b = await tvSettingsFixture({ ...options, sdkOverrides: {
+    getNetworkType: value => value.success?.({ networkType: 'wifi' }), onNetworkStatusChange() {},
+  }, boundaryOverrides: {
+    'stores/player': undefined,
+    'stores/dislikes': undefined,
+    'stores/downloads': undefined,
+    'services/platform': undefined,
+    'services/music-api': { musicApi: { availableQualities: () => ['320'], lyric: async () => null }, isContentFailError: () => false },
+    'services/media': { DEFAULT_PLAYLIST_COVER_ASSET: '/static/playlist.png' },
+    'services/app-native': { exitApp() {}, supportsHomeBackMode: () => true, isHarmonyOs: () => false },
+    'uni_modules/qt-js-engine': sdk, 'uni_modules/qt-app-native': sdk,
+  } });
+  return { ...b, player: b.load('stores/player.ts').usePlayerStore() };
+}
+let count = 0;
+async function check(name, run) { await run(); console.log('PASS listening ' + name); count++; }
+
+await check('dedup preserves the playing occurrence, source identity, position and native intent', async () => {
+  const b = await fixture();
+  try {
+    const a = song('a'), duplicate = song('a'), cross = { ...a, platform: 'wy' };
+    b.player.queue = [a, song('b'), duplicate, cross, song('b')];
+    b.player.current = b.player.queue[2]; b.player.progress = 83; b.player.playing = true;
+    const current = b.player.current, revision = b.player.playbackRevision();
+    const { deduplicatePlaybackQueue } = b.load(UI + 'composables/playback-queue.ts');
+    assert.equal(deduplicatePlaybackQueue(b.player), 2);
+    assert.deepEqual(Array.from(b.player.queue, t => [t.platform, t.id]), [['podcast', 'b'], ['podcast', 'a'], ['wy', 'a']]);
+    assert.equal(b.player.current, current); assert.equal(b.player.currentIndex(), 1);
+    assert.equal(b.player.progress, 83); assert.equal(b.player.playing, true);
+    assert.equal(b.player.playbackRevision(), revision);
+    assert.equal(deduplicatePlaybackQueue(b.player), 0);
+    assert.equal(b.nativeCalls.filter(call => ['audioStop', 'audioPlay', 'audioSetPlaylist'].includes(call.name)).length, 0);
+  } finally { await b.close(); }
+});
+
+await check('queue picker saves the opened snapshot while the playing queue changes', async () => {
+  const b = await fixture();
+  try {
+    const target = b.player.createLocalPlaylist('Evening');
+    b.player.queue = [song('old', 'Original')];
+    await b.mount(UI + 'components/qt-queue-save/qt-queue-save.uvue', { visible: true });
+    b.player.queue = [song('new', 'Replacement')]; await b.flush();
+    await b.dispatch(b.option('Evening'));
+    await b.dispatch(b.button('确定'));
+    await b.flush();
+    assert.equal(b.player.pickerSelectedIds(song('old')).includes(target.id), true);
+    assert.equal(b.player.pickerSelectedIds(song('new')).includes(target.id), false);
+  } finally { await b.close(); }
+});
+
+await check('dedup updates a running shuffle timeline without replaying or reshuffling retained songs', async () => {
+  const b = await fixture();
+  try {
+    const a = song('a'), c = song('c'), second = song('b');
+    b.player.queue = [a, second, song('a'), c, song('b')];
+    b.player.current = b.player.queue[2]; b.player.progress = 83; b.player.playing = true;
+    b.player.mode = 'random';
+    b.player.timelineIds = ['podcast:c', 'podcast:a', 'podcast:b', 'podcast:a', 'podcast:b'];
+    const revision = b.player.playbackRevision();
+    b.player.syncTimeline();
+    const before = b.nativeCalls.filter(call => call.name === 'audioSyncTimeline');
+    assert.deepEqual(Array.from(before[0].args[0], item => item.mediaId), ['podcast:c', 'podcast:a', 'podcast:b', 'podcast:a', 'podcast:b'],
+      'ordinary synchronization retains intentional queue repetitions');
+    b.nativeCalls.length = 0;
+    b.load(UI + 'composables/playback-queue.ts').deduplicatePlaybackQueue(b.player);
+    const sync = b.nativeCalls.filter(call => call.name === 'audioSyncTimeline');
+    assert.equal(sync.length, 1);
+    assert.deepEqual(Array.from(sync[0].args[0], item => item.mediaId), ['podcast:c', 'podcast:a', 'podcast:b']);
+    assert.equal(sync[0].args[1], 'podcast:a');
+    assert.equal(b.player.progress, 83);
+    assert.equal(b.player.playbackRevision(), revision);
+    assert.equal(b.nativeCalls.filter(call => ['audioStop', 'audioPlay', 'audioSetPlaylist', 'audioSeek'].includes(call.name)).length, 0);
+  } finally { await b.close(); }
+});
+
+await check('history query matches across metadata and clearing restores all records', async () => {
+  const b = await fixture();
+  try {
+    b.player.history = [song('a', 'LIVE'), { ...song('b', 'Studio'), singer: 'Other' }];
+    await b.mount('pages/history/index.uvue');
+    await b.dispatch(b.byClass('lf-input')[0], 'input', { value: ' live author ' });
+    assert.ok(b.text().includes('LIVE')); assert.ok(!b.text().includes('Studio'));
+    await b.dispatch(b.button('清除'));
+    assert.ok(b.text().includes('Studio'));
+  } finally { await b.close(); }
+});
+
+await check('bookmarks persist, update same-second notes, isolate episodes and keep bounded layouts', async () => {
+  for (const options of [{ width: 375, height: 800 }, { width: 1000, height: 640 }, { width: 1920, height: 720, television: true }]) {
+    const b = await fixture(options);
+    try {
+      const current = song('https://audio.test/a.mp3');
+      b.player.current = current; b.player.queue = [current]; b.player.progress = 95.6; b.player.duration = 600;
+      const props = Vue.reactive({ visible: true, audioUrl: current.id });
+      await b.mount(UI + 'components/qt-podcast-bookmarks/qt-podcast-bookmarks.uvue', props);
+      await b.dispatch(b.byClass('pb-input')[0], 'input', { value: '重点' });
+      await b.dispatch(b.button('记下此刻'));
+      assert.ok(b.text().includes('1:35')); assert.ok(b.text().includes('重点'));
+      await b.dispatch(b.byClass('pb-input')[0], 'input', { value: '更新备注' });
+      await b.dispatch(b.button('记下此刻'));
+      assert.equal(b.byClass('pb-item').length, 1);
+      const service = b.load('services/listening-bookmarks.ts');
+      assert.equal(service.readListeningBookmarks(current.id)[0].label, '更新备注');
+      assert.equal(service.readListeningBookmarks('https://audio.test/b.mp3').length, 0);
+      const height = Number.parseFloat(b.css(b.byClass('pb-list')[0]).height);
+      assert.ok(height > 0 && height < options.height - 100);
+      if (options.width >= 900) assert.ok(String(b.byClass('pb-input')[0].props.class).includes('pb-input-wide'));
+      if (options.television) assert.equal(b.css(b.byClass('pb-input')[0]).height, '56px');
+      props.visible = false; await b.flush(); props.visible = true; await b.flush();
+      assert.ok(b.text().includes('更新备注'));
+      await b.dispatch(b.button('删除'));
+      assert.equal(service.readListeningBookmarks(current.id).length, 0);
+      assert.deepEqual(b.warnings, []);
+    } finally { await b.close(); }
+  }
+});
+
+await check('TV Back dismisses bookmark modal and switching episodes invalidates old controls', async () => {
+  const b = await fixture({ width: 1920, height: 720, television: true });
+  try {
+    const current = song('https://audio.test/a.mp3');
+    b.player.current = current; b.player.duration = 600; b.player.progress = 80;
+    const props = Vue.reactive({ visible: true, audioUrl: current.id, 'onUpdate:visible': value => { props.visible = value; } });
+    await b.mount(UI + 'components/qt-podcast-bookmarks/qt-podcast-bookmarks.uvue', props);
+    assert.equal(b.tv.qtTvHasModal(), true);
+    b.tv.qtTvDispatchRemote({ key: 'back', action: 'down', repeat: 0 }); await b.flush();
+    assert.equal(props.visible, false);
+    assert.equal(b.tv.qtTvHasModal(), false);
+    props.visible = true; await b.flush();
+    const oldSkip = b.button('前进 30 秒');
+    b.player.current = song('https://audio.test/b.mp3'); props.audioUrl = b.player.current.id; await b.flush();
+    assert.equal(props.visible, false);
+    await b.dispatch(oldSkip);
+    assert.equal(b.nativeCalls.filter(call => call.name === 'audioSeek').length, 0);
+  } finally { await b.close(); }
+});
+
+await check('invalid bookmark data is preserved and add is disabled after a failed read', async () => {
+  const b = await fixture();
+  try {
+    const current = song('https://audio.test/broken.mp3');
+    b.player.current = current;
+    const service = b.load('services/listening-bookmarks.ts');
+    service.updateListeningBookmark(current.id, 1000, 'original');
+    const key = [...b.storage.keys()].find(key => key.endsWith(encodeURIComponent(current.id)));
+    assert.ok(key);
+    b.storage.set(key, '{broken');
+    await b.mount(UI + 'components/qt-podcast-bookmarks/qt-podcast-bookmarks.uvue', { visible: true, audioUrl: current.id });
+    await b.dispatch(b.button('记下此刻'));
+    assert.equal(b.storage.get(key), '{broken');
+    assert.ok(b.text().includes('读取书签失败'));
+  } finally { await b.close(); }
+});
+console.log('Listening tools: ' + count + ' production UI/service groups passed');

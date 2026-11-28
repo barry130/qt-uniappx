@@ -106,10 +106,10 @@ export function widePlayerMetrics(width: number, height: number, statusBar: numb
 export function playerQueueMetrics(width: number, height: number, wide: boolean, safeBottom: number, scale: number, windowWidth: number = width) {
   const unit = Math.max(1, windowWidth) / 750;
   const stridePx = wide ? Math.max(60, Math.ceil(26 * scale * 1.35 + 15)) : Math.max(104, Math.ceil(48 * scale * 1.35 + 20)) * unit;
-  const panelHeightPx = Math.max(0, wide ? height : height * 0.7);
+  const panelHeightPx = Math.max(0, Math.floor(height * 0.6));
   const headerPx = wide ? 56 : 96 * unit;
   const handlePx = wide ? 0 : 36 * unit;
-  const viewportPx = Math.max(0, panelHeightPx - Math.max(0, safeBottom) - headerPx - handlePx - 2);
+  const viewportPx = Math.max(56, panelHeightPx - Math.max(0, safeBottom) - headerPx - handlePx - 2);
   return { stridePx, panelHeightPx, viewportPx };
 }
 
@@ -145,7 +145,7 @@ export function playerOffsetMetrics(width: number, height: number, wide: boolean
   // Match QtSheet title/subtitle, header padding, close target and its existing bottom inset.
   const headerPx = wide ? 29 + Math.max(36, Math.ceil(28 * scale * 1.4) + 3) : (48 + Math.max(64, Math.ceil(53 * scale * 1.4) + 6) + 1) * unit;
   const bottomPx = wide ? 12 : Math.max(8 * unit, safeBottom);
-  const maxViewportPx = Math.max(0, height * 0.86 - safeBottom - headerPx - bottomPx);
+  const maxViewportPx = Math.max(56, height * 0.6 - headerPx - bottomPx);
   const viewportPx = Math.min(maxViewportPx, (wide ? 334 : 600 * unit) * Math.max(1, scale));
   return { trackWidthPx, trackLeftPx, thumbSizePx, viewportPx };
 }

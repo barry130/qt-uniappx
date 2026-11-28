@@ -1,0 +1,100 @@
+<template>
+  <QtSheet :visible="visible" title="本集书签与回听" subtitle="书签保存在这台设备，点击时间回到重点" @update:visible="emit('update:visible', $event)">
+    <scroll-view direction="vertical" class="pb-list" :style="listStyle">
+      <view class="pb-body" :class="layout.isWide ? 'pb-body-wide' : ''">
+        <view class="pb-actions" :class="layout.isWide ? 'pb-actions-wide' : ''">
+          <QtButton label="后退 15 秒" variant="outline" size="sm" :disabled="!canSeek" @click="seek(player.progress - 15)" />
+          <QtButton class="pb-action-next" :class="layout.isWide ? 'pb-action-next-wide' : ''" label="前进 30 秒" variant="outline" size="sm" :disabled="!canSeek" @click="seek(player.progress + 30)" />
+        </view>
+        <input :value="label" :maxlength="120" class="pb-input" :class="layout.isWide ? 'pb-input-wide' : ''" :style="inputStyle" placeholder="书签备注（可选）" @input="onInput" />
+        <QtButton label="记下此刻" :disabled="!isCurrent || !loaded" @click="add" />
+        <text v-if="error.length > 0" class="pb-message" :class="layout.isWide ? 'pb-message-wide' : ''" :style="'color:' + theme.skin.danger + ';' + qtFontDual(24, 13)">{{ error }}</text>
+        <text v-if="isCurrent && !canSeek" class="pb-message" :class="layout.isWide ? 'pb-message-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 13)">当前播放暂不支持定位，仍可记录书签</text>
+        <text v-if="loaded && bookmarks.length == 0" class="pb-message" :class="layout.isWide ? 'pb-message-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 13)">还没有书签，听到重点时记下此刻</text>
+        <view v-for="item in bookmarks" :key="item.positionMs" class="pb-item" :class="layout.isWide ? 'pb-item-wide' : ''">
+          <QtButton :label="time(item.positionMs)" variant="secondary" size="sm" :disabled="!canSeek" @click="seek(item.positionMs / 1000)" />
+          <text class="pb-label" :class="layout.isWide ? 'pb-label-wide' : ''" :style="'color:' + theme.skin.text + ';' + qtFontDual(26, 14)">{{ item.label.length > 0 ? item.label : "收听重点" }}</text>
+          <QtButton label="删除" variant="ghost" size="sm" @click="remove(item.positionMs)" />
+        </view>
+      </view>
+    </scroll-view>
+  </QtSheet>
+</template>
+<script setup lang="ts">
+import { ref, computed, watch } from "vue";
+import QtSheet from "@/uni_modules/qt-ui/components/qt-sheet/qt-sheet.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+import { useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
+import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
+import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
+import { usePlayerStore } from "@/stores/player";
+import { bookmarkPosition } from "@/services/listening-tools";
+import type { ListeningBookmark } from "@/services/listening-tools";
+import { readListeningBookmarks, updateListeningBookmark } from "@/services/listening-bookmarks";
+import { dlnaUiState } from "@/services/dlna";
+const props = defineProps<{ visible: boolean; audioUrl: string }>();
+const emit = defineEmits<{ "update:visible": [value: boolean] }>();
+const player = usePlayerStore();
+const layout = useQtLayout();
+const theme = useThemeStore();
+const cast = dlnaUiState();
+const bookmarks = ref<ListeningBookmark[]>([]);
+const label = ref("");
+const error = ref("");
+const loaded = ref(false);
+const openedUrl = ref("");
+const isCurrent = computed((): boolean => props.visible && openedUrl.value == props.audioUrl &&
+  player.current != null && player.current.platform == "podcast" && player.current.id == props.audioUrl);
+const canSeek = computed((): boolean => isCurrent.value && (cast.state.value == null || cast.state.value!.target != "dlna" || cast.state.value!.canSeek));
+const listStyle = computed((): string => "height:" + Math.max(80, Math.min(layout.isWide ? 420 : qtRpx(720), qtPopupHeightPx() - 180)) + "px;");
+const inputStyle = computed((): string => "color:" + theme.skin.text + ";background-color:" + theme.skin.surfaceMuted + ";" + qtFontDual(26, 14) + (layout.isTv ? "height:56px;" : ""));
+watch((): string => props.audioUrl, (): void => { if (props.visible) emit("update:visible", false); });
+watch((): boolean => props.visible, (): void => {
+  if (!props.visible) return;
+  openedUrl.value = props.audioUrl;
+  error.value = ""; label.value = ""; loaded.value = false; bookmarks.value = [];
+  try { bookmarks.value = readListeningBookmarks(props.audioUrl); loaded.value = true; }
+  catch (e) { error.value = "读取书签失败：" + String(e); }
+}, { immediate: true });
+function time(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  const rest = seconds % 60;
+  return Math.floor(seconds / 60) + ":" + (rest < 10 ? "0" : "") + rest;
+}
+function onInput(e: InputEvent): void { label.value = e.detail.value; }
+function seek(seconds: number): void {
+  if (!canSeek.value) return;
+  player.seek(Math.max(0, player.duration > 0 ? Math.min(seconds, Math.max(0, player.duration - 0.001)) : seconds));
+}
+function add(): void {
+  if (!isCurrent.value || !loaded.value) return;
+  try {
+    const position = bookmarkPosition(player.progress * 1000, player.duration * 1000);
+    bookmarks.value = updateListeningBookmark(props.audioUrl, position, label.value);
+    label.value = ""; error.value = "";
+  } catch (e) { error.value = "保存书签失败：" + String(e); }
+}
+function remove(position: number): void {
+  if (!props.visible || !loaded.value || openedUrl.value != props.audioUrl) return;
+  try { bookmarks.value = updateListeningBookmark(props.audioUrl, position, null); error.value = ""; }
+  catch (e) { error.value = "删除书签失败：" + String(e); }
+}
+</script>
+<style>
+.pb-list { flex-shrink: 0; }
+.pb-body { padding: 24rpx; }
+.pb-body-wide { padding: 16px; }
+.pb-actions { flex-direction: row; flex-wrap: wrap; margin-bottom: 16rpx; }
+.pb-actions-wide { margin-bottom: 10px; }
+.pb-action-next { margin-left: 16rpx; }
+.pb-action-next-wide { margin-left: 10px; }
+.pb-input { height: 84rpx; border-radius: 12rpx; padding: 0 20rpx; margin-bottom: 16rpx; }
+.pb-input-wide { height: 40px; border-radius: 6px; padding: 0 12px; margin-bottom: 10px; }
+.pb-message { margin-top: 16rpx; line-height: 1.5; }
+.pb-message-wide { margin-top: 10px; }
+.pb-item { flex-direction: row; align-items: center; padding: 12rpx 0; }
+.pb-item-wide { padding: 8px 0; }
+.pb-label { flex: 1; min-width: 0; line-height: 1.5; margin-left: 12rpx; margin-right: 12rpx; }
+.pb-label-wide { margin-left: 8px; margin-right: 8px; }
+</style>

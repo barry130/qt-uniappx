@@ -39,60 +39,12 @@
           </view>
           <QtIcon name="chevron-right" :size="24" :color="themeStore.skin.iconMuted" />
         </view>
+        <QtHomeDiscovery :source-key="sourceStore.current" :playlists="playlists" :songs="songs" :charts="charts" :show-latest="showLatest" :show-playlists="showPlaylists" :show-charts="showChartTile" />
         <view v-if="!layout.isWide" class="portrait-home">
-          <view v-if="showPlaylists" class="portrait-hero" :style="heroStyle" @click="playFeatured">
-            <!-- 底图用今日精选歌单的封面（aspectFill 裁满整张卡），再盖一层 mediaScrim 遮罩，
-                 保证白字压在任何封面上都读得清；封面没到货时露出的就是 heroStyle 的 accent 底色。
-                 卡片右侧不再放同款缩略图：底图已经是同一张封面，再摆一个方块只是重复。
-                 铺满分两层：外层 view 四边 0（与 .hero-scrim 同款，实测能铺满），
-                 image 在外层里 width/height:100% —— 见 style 里 .hero-bg-wrap 的注释 -->
-            <view v-if="featuredPicUrl != ''" class="hero-bg-wrap">
-              <image class="hero-bg" :src="featuredPicUrl" mode="aspectFill" />
-            </view>
-            <view class="hero-scrim" :style="'background-color:' + themeStore.skin.mediaScrim + ';'"></view>
-            <view class="portrait-hero-copy">
-              <text class="hero-kicker" :style="('color:rgba(255,255,255,0.72);') + qtFont(20)">今日精选</text>
-              <text class="hero-title" :style="('color:#ffffff;line-height:' + 54 * fontScale.scale + 'rpx;') + qtFont(40)" :max-lines="2">{{ featuredName }}</text>
-              <text class="hero-desc" :style="('color:rgba(255,255,255,0.78);') + qtFont(22)" :max-lines="1">{{ playlists.length > 0 ? "精选歌单 · 好音乐每日更新" : "好音乐会自动出现" }}</text>
-              <view class="hero-play" @click.stop="playFeatured">
-                <QtIcon name="disc" :size="28" :color="themeStore.skin.accent" />
-                <text class="hero-play-text" :style="('color:' + themeStore.skin.accent + ';') + qtFont(24)">打开歌单</text>
-              </view>
-            </view>
-          </view>
-          <view v-if="tileCount > 0" class="quick-grid">
-            <!-- 顺序：每日推荐（常驻，纯本地推荐 + 全源搜索，不挑音源能力），其后 每日新歌 / 歌单 / 排行榜
-                 （随当前源功能面增减），最后 私人 FM / 播客（常驻，2026-11-03 / 2026-11-04 移植自 qt-pc）。
-                 六枚同一个 flex-wrap 网格按 2 枚/行动态换行：前四枚显隐由音源决定，私人 FM/播客 始终跟在
-                 它们后面（用户 2026-11-04：不要固定占第三行，跟着动态的排在最后即可）。
-                 FM 按口味连播、播客按订阅连播，都是「一直听下去」的流，候选来自本地/收藏/歌单/最近播放
-                 + 全部已装音源，不挑当前源能力，所以不挂 show* 开关 -->
-            <view class="quick-pill" :style="'width:' + quickPillWidth + 'px;background-color:' + themeStore.skin.accentSoft + ';'" @click="goDailyRecommend">
-              <QtIcon name="sparkles" :size="24" :color="themeStore.skin.accent" /><text class="quick-label" :style="('color:' + themeStore.skin.text + ';') + qtFont(24)">每日推荐</text>
-            </view>
-            <view v-if="showLatest" class="quick-pill" :style="'width:' + quickPillWidth + 'px;background-color:' + themeStore.skin.accentSoft + ';'" @click="showDaily">
-              <QtIcon name="calendar" :size="24" :color="themeStore.skin.accent" /><text class="quick-label" :style="('color:' + themeStore.skin.text + ';') + qtFont(24)">每日新歌</text>
-            </view>
-            <view v-if="showPlaylists" class="quick-pill" :style="'width:' + quickPillWidth + 'px;background-color:' + themeStore.skin.accentSoft + ';'" @click="goPlaylists">
-              <QtIcon name="disc" :size="24" :color="themeStore.skin.accent" /><text class="quick-label" :style="('color:' + themeStore.skin.text + ';') + qtFont(24)">歌单</text>
-            </view>
-            <view v-if="showChartTile" class="quick-pill" :style="'width:' + quickPillWidth + 'px;background-color:' + themeStore.skin.accentSoft + ';'" @click="showChart">
-              <QtIcon name="trending" :size="24" :color="themeStore.skin.accent" /><text class="quick-label" :style="('color:' + themeStore.skin.text + ';') + qtFont(24)">排行榜</text>
-            </view>
-            <view class="quick-pill" :style="'width:' + quickPillWidth + 'px;background-color:' + themeStore.skin.accentSoft + ';'" @click="goRadio">
-              <QtIcon name="music" :size="24" :color="themeStore.skin.accent" /><text class="quick-label" :style="('color:' + themeStore.skin.text + ';') + qtFont(24)">私人 FM</text>
-            </view>
-            <view class="quick-pill" :style="'width:' + quickPillWidth + 'px;background-color:' + themeStore.skin.accentSoft + ';'" @click="goPodcast">
-              <QtIcon name="mic" :size="24" :color="themeStore.skin.accent" /><text class="quick-label" :style="('color:' + themeStore.skin.text + ';') + qtFont(24)">播客</text>
-            </view>
-          </view>
-          <view v-if="showLocalMixes" class="section" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + themeStore.skin.border + ';'">
-            <!-- 「为你整理」与其他区块同一个白色卡片容器：此前它是裸放在页面里的（无卡底、
-                 左右还各多出 26rpx 卡内边距），和下方的推荐歌单/热门榜单/新歌速递对不齐。
-                 卡宽与间距由首页按「推荐歌单」同一套计算值传入，卡面尺寸也完全一致 -->
+          <view v-if="showLocalMixes" class="section">
             <QtLocalMixes :mixes="localMixes" :embedded="true" :content-width="portraitSectionInner" :card-width="shelfCardWidth" />
           </view>
-          <view v-if="showPlaylists" class="section" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + themeStore.skin.border + ';'">
+          <view v-if="showPlaylists" class="section">
             <view class="section-head"><view class="section-copy"><text class="section-title" :style="('color:' + themeStore.skin.text + ';') + qtFont(34)">推荐歌单</text></view><view class="section-more" @click="goPlaylists"><text class="section-more-text" :style="('color:' + themeStore.skin.textSubtle + ';') + qtFont(21)">全部</text><QtIcon name="chevron-right" :size="15" :color="themeStore.skin.iconMuted" /></view></view>
             <!-- 骨架屏：横向歌单架是「一行 2.5 张卡横滑」，用 tile 形状 + nowrap，
                  卡宽/间距/架高全部复用真实卡的计算值，数据到达时不会跳一下 -->
@@ -103,14 +55,14 @@
               <view class="shelf-row" :style="'width:' + shelfWidthPx + 'px;'">
                 <view v-for="list in homePlaylists" :key="list.id + list.platform" class="shelf-card" :style="'width:' + shelfCardWidth + 'px;margin-right:' + shelfGapPx + 'px;'" :hover-class="layout.isWide ? 'shelf-card-hover' : 'none'" @click="openPlaylist(list)">
                   <image class="shelf-cover" :style="'width:' + shelfCardWidth + 'px;height:' + shelfCardWidth + 'px;background-color:' + themeStore.skin.coverPlaceholder + ';'" :src="list.picUrl" mode="aspectFill" />
-                  <text class="shelf-name" :style="('color:' + themeStore.skin.text + ';line-height:' + 42 * fontScale.scale + 'rpx;') + qtFont(32)" :max-lines="2">{{ list.name }}</text>
+                  <text class="shelf-name" :style="('color:' + themeStore.skin.text + ';line-height:' + 38 * fontScale.scale + 'rpx;') + qtFont(28)" :max-lines="2">{{ list.name }}</text>
                   <text class="shelf-count" :style="('color:' + themeStore.skin.textSubtle + ';line-height:' + 30 * fontScale.scale + 'rpx;') + qtFont(23)" :max-lines="1">{{ formatCount(list.playCount) }} 次播放</text>
                 </view>
                 <view v-if="playlists.length == 0" class="home-empty"><text class="home-empty-text" :style="('color:' + themeStore.skin.textSubtle + ';line-height:' + 30 * fontScale.scale + 'rpx;') + qtFont(23)">暂无推荐内容</text></view>
               </view>
             </scroll-view>
           </view>
-          <view v-if="showCharts" class="section" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + themeStore.skin.border + ';'">
+          <view v-if="showCharts" class="section">
             <view class="section-head"><view class="section-copy"><text class="section-title" :style="('color:' + themeStore.skin.text + ';') + qtFont(34)">热门榜单</text></view><view class="section-more" @click="showChart"><text class="section-more-text" :style="('color:' + themeStore.skin.textSubtle + ';') + qtFont(21)">更多</text><QtIcon name="chevron-right" :size="15" :color="themeStore.skin.iconMuted" /></view></view>
             <view class="chart-list">
               <!-- 骨架屏：4 行与 homeCharts 同数，行高/封面/箭头全部由 row 形状对齐 -->
@@ -123,7 +75,7 @@
               <view v-if="!loading && charts.length == 0" class="home-empty"><text class="home-empty-text" :style="('color:' + themeStore.skin.textSubtle + ';line-height:' + 30 * fontScale.scale + 'rpx;') + qtFont(23)">暂无榜单</text></view>
             </view>
           </view>
-          <view v-if="showLatest" class="section section-last" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + themeStore.skin.border + ';'">
+          <view v-if="showLatest" class="section section-last">
             <view class="section-head"><view class="section-copy"><text class="section-title" :style="('color:' + themeStore.skin.text + ';') + qtFont(34)">新歌速递</text></view></view>
             <view class="song-list">
               <!-- 骨架屏：8 行与 homeSongs 同数 -->
@@ -142,29 +94,6 @@
           </view>
         </view>
         <view v-else class="wide-home" :style="wideHomeStyle">
-          <view class="wide-feature-row" :class="hdHome.featureSplit && showPlaylists ? 'wide-feature-row-split' : ''">
-            <view v-if="showPlaylists" class="wide-feature" :style="wideFeatureStyle">
-              <view v-if="featuredPicUrl != ''" class="wide-feature-backdrop"><image class="wide-feature-bg" :src="featuredPicUrl" mode="aspectFill" /></view>
-              <view class="wide-feature-scrim" :style="'background-color:' + themeStore.skin.mediaScrim + ';'" />
-              <image v-if="featuredPicUrl != ''" class="wide-feature-cover" :style="wideFeatureCoverStyle" :src="featuredPicUrl" mode="aspectFill" />
-              <view class="wide-feature-copy">
-                <text class="wide-feature-kicker" :style="homeFontPx(12)">今日精选</text>
-                <text class="wide-feature-title" :style="homeFontPx(23)" :max-lines="2">{{ featuredName }}</text>
-                <text class="wide-feature-desc" :style="homeFontPx(13)" :max-lines="1">{{ playlists.length > 0 ? '从一张好歌单，开始今天的音乐' : '正在寻找好音乐' }}</text>
-                <view class="wide-feature-actions">
-                  <view class="wide-primary" :style="layout.isTv ? 'height:' + QT_TV_TOKENS.controlPx + 'px;' : ''" @click="playFeatured"><QtIcon name="disc" :size="16" :color="themeStore.skin.accent" /><text class="wide-primary-text" :style="('color:' + themeStore.skin.accent + ';') + homeFontPx(13)">打开歌单</text></view>
-                  <view class="wide-secondary" :style="layout.isTv ? 'height:' + QT_TV_TOKENS.controlPx + 'px;' : ''" @click="goPlaylists"><text class="wide-secondary-text" :style="homeFontPx(13)">更多歌单</text><QtIcon name="chevron-right" :size="14" color="#ffffff" /></view>
-                </view>
-              </view>
-            </view>
-            <view class="wide-shortcuts" :class="hdHome.featureSplit && showPlaylists ? 'wide-shortcuts-split' : ''" :style="wideShortcutGroupStyle">
-              <view v-for="(entry, index) in wideEntries" :key="entry.route" class="wide-shortcut" :class="!hdHome.featureSplit || !showPlaylists ? 'wide-shortcut-inline' : ''" :style="wideShortcutStyle(index)" hover-class="wide-row-hover" @click="openWideEntry(entry.route)">
-                <view class="wide-shortcut-icon" :style="'background-color:' + themeStore.skin.accentSoft + ';'"><QtIcon :name="entry.icon" :size="20" :color="themeStore.skin.accent" /></view>
-                <view class="wide-shortcut-copy" :class="!hdHome.featureSplit || !showPlaylists ? 'wide-shortcut-copy-inline' : ''"><text class="wide-shortcut-title" :style="('color:' + themeStore.skin.text + ';') + homeFontPx(14)" :max-lines="1">{{ entry.title }}</text><text v-if="hdHome.featureSplit && showPlaylists" class="wide-shortcut-desc" :style="('color:' + themeStore.skin.textMuted + ';') + homeFontPx(12)" :max-lines="1">{{ entry.subtitle }}</text></view>
-                <QtIcon v-if="hdHome.featureSplit && showPlaylists" name="chevron-right" :size="14" :color="themeStore.skin.iconMuted" />
-              </view>
-            </view>
-          </view>
           <view v-if="showLocalMixes" class="wide-panel">
             <QtLocalMixes :mixes="localMixes" :embedded="true" :content-width="hdHome.innerPx" :card-width="hdHome.cardPx" />
           </view>
@@ -228,6 +157,8 @@
       <view v-if="homePaneOn('/pages/daily-recommend/index')" class="qtww-pane"><DailyRecommendPage /></view>
       <view v-if="homePaneOn('/pages/radio/index')" class="qtww-pane"><RadioPage /></view>
       <view v-if="homePaneOn('/pages/podcast/index')" class="qtww-pane"><PodcastPage /></view>
+      <view v-if="homePaneOn('/pages/broadcast/index')" class="qtww-pane"><BroadcastPage /></view>
+      <view v-if="homePaneOn('/pages/song-recognition/index')" class="qtww-pane"><SongRecognitionPage /></view>
       <view v-if="homePaneOn('/pages/daily/index')" class="qtww-pane"><DailyPage /></view>
       <view v-if="homePaneOn('/pages/playlists/index')" class="qtww-pane"><PlaylistsPage /></view>
       <view v-if="homePaneOn('/pages/chart/index')" class="qtww-pane"><ChartPage /></view>
@@ -245,6 +176,8 @@ import SearchPage from "@/pages/search/index.uvue";
 import DailyRecommendPage from "@/pages/daily-recommend/index.uvue";
 import RadioPage from "@/pages/radio/index.uvue";
 import PodcastPage from "@/pages/podcast/index.uvue";
+import BroadcastPage from "@/pages/broadcast/index.uvue";
+import SongRecognitionPage from "@/pages/song-recognition/index.uvue";
 import DailyPage from "@/pages/daily/index.uvue";
 import PlaylistsPage from "@/pages/playlists/index.uvue";
 import ChartPage from "@/pages/chart/index.uvue";
@@ -267,6 +200,7 @@ import QtNoticeSplash from "@/uni_modules/qt-ui/components/qt-notice-splash/qt-n
 import QtBackToTop from "@/uni_modules/qt-ui/components/qt-back-to-top/qt-back-to-top.uvue";
 import QtMetaPackGuide from "@/uni_modules/qt-ui/components/qt-meta-pack-guide/qt-meta-pack-guide.uvue";
 import QtLocalMixes from "@/uni_modules/qt-ui/components/qt-local-mixes/qt-local-mixes.uvue";
+import QtHomeDiscovery from "@/uni_modules/qt-ui/components/qt-home-discovery/qt-home-discovery.uvue";
 import QtSkeletonList from "@/uni_modules/qt-ui/components/qt-skeleton-list/qt-skeleton-list.uvue";
 import { musicApi } from "@/services/music-api";
 import { packsFingerprint, SOURCE_PACKS_CHANGED_EVENT } from "@/services/source-update";
@@ -321,14 +255,8 @@ const statsStore = useListenStatsStore();
 const localMixes = ref<LocalMix[]>([]);
 // “为你整理”有固定的五类合辑，但攒不齐是常态：出场门槛见 shouldShowLocalMixes。
 const showLocalMixes = computed<boolean>(() => shouldShowLocalMixes(statsStore.ready, localMixes.value));
-/**
- * 白色卡片（.section）的内宽：窗口 − 页面左右 24rpx − 卡片左右 26rpx。
- * 与 shelfCardWidth 里的 inner 完全同式（100/750），所以「为你整理」的横滑架
- * 和「推荐歌单」的卡架左右两端必然对齐。
- */
 const portraitSectionInner = computed<number>(() => {
-  const win = layout.paneWidth;
-  return Math.max(1, Math.round(win - win * (100 / 750)));
+  return Math.max(1, Math.round(layout.paneWidth - qtRpx(48)));
 });
 function refreshLocalMixes(): void {
   const validPids: string[] = [];
@@ -368,16 +296,6 @@ const showLatest = computed<boolean>(() => sourceRegistry.supports(sourceStore.c
 /** 排行榜磁贴看聚合：榜单页有各源标签、会自动落到第一个有榜单的源，
  *  只要还有任何一个源有榜单，磁贴就保留 */
 const showChartTile = computed<boolean>(() => sourceRegistry.anySupports("charts"));
-/** 可见磁贴数（quickPillWidth 按它折算列宽，隐藏后剩余磁贴平分一行）。
- *  每日推荐 / 私人 FM / 播客 三枚常驻（后两枚 2026-11-03 / 2026-11-04 移植自 qt-pc，纯本地推荐 + 全源搜索，
- *  不挑音源能力），其余按当前源功能面增减；私人 FM / 播客 始终排在最末（用户 2026-11-04 指定）。 */
-const tileCount = computed<number>(() => {
-  let n = 3;
-  if (showLatest.value) n++;
-  if (showPlaylists.value) n++;
-  if (showChartTile.value) n++;
-  return n;
-});
 
 const scrollTop = ref(0);
 const showBackToTop = ref(false);
@@ -409,6 +327,21 @@ function applyNoticeBar(): void {
 function onSplashClosed(hideToday: boolean): void {
   noticeStore.dismissSplash(hideToday);
 }
+// 电视端不弹可关闭的开屏公告：遥控器每次开机都要先按掉一层弹窗，打扰大于价值。
+// 不可关闭的公告（dialogClosable=0，停服/强制类）仍照常弹出，不能让电视端绕过。
+// 跳过发生在渲染前（watch 默认 pre flush + immediate），首页不会闪一下弹窗。
+function tvSkipsSplash(): boolean {
+  const n = noticeStore.splashNotice;
+  return layout.isTv && n != null && (n.dialogClosable ?? 1) == 1;
+}
+watch(
+  tvSkipsSplash,
+  (skip: boolean): void => {
+    if (!skip) return;
+    while (tvSkipsSplash()) noticeStore.skipSplash();
+  },
+  { immediate: true }
+);
 
 const upgradeVisible = ref(false);
 // 展示中的版本与待展示版本分开：关闭当前弹窗只消费前者。
@@ -617,7 +550,6 @@ async function load(): Promise<void> {
         if (!stale()) {
           playlists.value = recs;
           // 今日精选每次数据到货才重抽一次：同一轮里封面/标题/点击目标始终是同一个歌单
-          pickFeatured(recs);
         }
       })
       .catch((error) => {
@@ -798,9 +730,6 @@ async function play(song: Song): Promise<void> {
 }
 function goSearch(): void { qtRailNavigate("/pages/search/index"); }
 function showDaily(): void { qtRailNavigate("/pages/daily/index"); }
-function goDailyRecommend(): void { qtRailNavigate("/pages/daily-recommend/index"); }
-function goRadio(): void { qtRailNavigate("/pages/radio/index"); }
-function goPodcast(): void { qtRailNavigate("/pages/podcast/index"); }
 function showChart(): void { qtRailNavigate("/pages/chart/index"); }
 function goPlaylists(): void { qtRailNavigate("/pages/playlists/index"); }
 function openPlaylist(list: Playlist): void {
@@ -824,52 +753,6 @@ function openChart(chart: Chart): void {
       encodeURIComponent(chart.picUrl || ""),
   });
 }
-/** 今日精选歌单：从推荐列表里随机挑一个，而不是永远取第一个。
- *  随机只在「这一轮推荐数据到货」时抽一次（见 load 的 recsTask），之后滚动/刷新视图
- *  都沿用同一个，避免卡片封面与标题每次重算都对不上。抽中的索引只在本轮数据内有效，
- *  数组被换掉（换源/重拉）时由 pickFeatured 重新收敛到合法范围。 */
-const featuredIndex = ref(0);
-const featuredName = computed<string>(() => {
-  if (playlists.value.length == 0) return "正在准备你的音乐";
-  const i = featuredIndex.value;
-  return playlists.value[i < playlists.value.length ? i : 0].name;
-});
-const featuredPicUrl = computed<string>(() => {
-  if (playlists.value.length == 0) return "";
-  const i = featuredIndex.value;
-  return playlists.value[i < playlists.value.length ? i : 0].picUrl || "";
-});
-/** 上一次抽中的歌单（音源 + 歌单 id）：推荐走 music-api 的 60s 短缓存，
- *  重拉常拿到同一份列表——只要抽中的那个还在前 10 里就继续用它，
- *  否则首屏画完之后 hero 会当场换一张（用户看到「加载两次不一样」）。 */
-let featuredSource = "";
-let featuredId = "";
-/** 本轮推荐到货后确定今日精选；「一次加载只抽一次」由这里保证：
- *  同一音源下已抽中的歌单仍在列表里就沿用（不重抽），换源或它掉出前 10 才重抽。
- *  抽取范围限定在下方歌单架实际展示的前 10 个（homePlaylists 同一区间），
- *  避免 hero 抽到一张架子上根本看不到的歌单。 */
-function pickFeatured(list: Playlist[]): void {
-  const n = Math.min(10, list.length);
-  if (n <= 0) {
-    featuredIndex.value = 0;
-    return;
-  }
-  if (featuredSource == sourceStore.current && featuredId.length > 0) {
-    for (let i = 0; i < n; i++) {
-      if (list[i].id == featuredId) {
-        featuredIndex.value = i;
-        return;
-      }
-    }
-  }
-  const idx = Math.floor(Math.random() * n);
-  featuredIndex.value = idx;
-  featuredSource = sourceStore.current;
-  featuredId = list[idx].id;
-}
-function playFeatured(): void {
-  if (playlists.value.length > 0) openPlaylist(playlists.value[featuredIndex.value < playlists.value.length ? featuredIndex.value : 0]);
-}
 /**
  * 宽屏内容宽：**由 qt-page-frame 决定**（width-kind="grid" → 900~1600 连续夹紧，
  * 且已扣掉左侧 rail 与两侧 gutter）。
@@ -892,29 +775,8 @@ const hdHome = computed(() => {
   return metrics;
 });
 const wideHomeStyle = computed((): string => "width:" + wideHomeWidth.value + "px;");
-const wideFeatureStyle = computed((): string => {
-  const minHeight = layout.isTv ? 82 + Math.round(qtFontValuePx(12) * 1.4) + Math.round(qtFontValuePx(23) * 1.4) * 2 + Math.round(qtFontValuePx(13) * 1.4) + QT_TV_TOKENS.controlPx * 2 : Math.round(196 * Math.max(1, fontScale.scale));
-  return "width:" + hdHome.value.featurePx + "px;min-height:" + minHeight + "px;background-color:" + themeStore.skin.accent + ";";
-});
-const wideFeatureCoverStyle = computed((): string => {
-  const size = Math.min(136, Math.round(hdHome.value.featurePx * 0.24));
-  return "width:" + size + "px;height:" + size + "px;";
-});
-const wideShortcutGroupStyle = computed((): string => "width:" + (hdHome.value.featureSplit && showPlaylists.value ? hdHome.value.shortcutPx : hdHome.value.innerPx) + "px;");
 const wideShelfStyle = computed((): string => "width:" + hdHome.value.innerPx + "px;height:" + Math.ceil(hdHome.value.cardPx + 18 + (layout.isTv ? Math.round(qtFontValuePx(14) * 1.4) * 2 + Math.round(qtFontValuePx(12) * 1.4) : 57 * fontScale.scale)) + "px;");
 const wideShelfRowStyle = computed((): string => "width:" + Math.max(hdHome.value.innerPx, (hdHome.value.cardPx + 12) * (loading.value && playlists.value.length == 0 ? 8 : Math.min(10, playlists.value.length))) + "px;");
-const wideEntries = [
-  { title: "每日推荐", subtitle: "按你的口味发现音乐", icon: "sparkles", route: "/pages/daily-recommend/index" },
-  { title: "私人 FM", subtitle: "让喜欢的音乐接着播放", icon: "music", route: "/pages/radio/index" },
-  { title: "播客", subtitle: "继续收听你的订阅", icon: "mic", route: "/pages/podcast/index" },
-];
-function openWideEntry(route: string): void { qtRailNavigate(route); }
-function wideShortcutStyle(index: number): string {
-  const stacked = hdHome.value.featureSplit && showPlaylists.value;
-  const width = stacked ? hdHome.value.shortcutPx : Math.floor((hdHome.value.innerPx - 24) / 3);
-  const minHeight = layout.isTv ? Math.max(QT_TV_TOKENS.controlPx, 20 + (stacked ? Math.round(qtFontValuePx(14) * 1.4) + 4 + Math.round(qtFontValuePx(12) * 1.4) : 36 + 8 + Math.round(qtFontValuePx(14) * 1.4))) : Math.round(60 * Math.max(1, fontScale.scale));
-  return "width:" + width + "px;min-height:" + minHeight + "px;margin-right:" + (!stacked && index < 2 ? 12 : 0) + "px;background-color:" + themeStore.skin.surface + ";";
-}
 const wideSongRows = computed<Song[][]>(() => {
   const rows: Song[][] = [];
   const list = songs.value.slice(0, hdHome.value.songColumns * 3);
@@ -938,41 +800,15 @@ function wideMusicCellStyle(column: number): string {
 const shelfGapPx = computed<number>(() => {
   return Math.round(14 * (layout.windowWidth / 750));
 });
-/**
- * 横滑架卡宽：一行 2.5 张（两张整卡 + 半张露头，提示可以横滑），随窗口宽度实时缩放。
- * 容器内宽 = 窗口 - (页面 24rpx + 卡片 26rpx) * 2 边距，间距含末卡一并计入。
- * 以前这里写死 104px：竖屏页面其余部分都按 rpx 随窗口缩放，长屏手机上只有这排卡不动，
- * 整块显得偏小；卡名 13px / 播放数 11px 也比歌单页的 28rpx 小一号。
- * 现在整句只依赖 win × n / 750 与 qtRpx（两者 2026-10-20 起已同源，且 qtRpx 不再
- * 在宽窗口按 375 基准折算），所以卡宽会跟着窗口一起长。
- */
 const shelfCardWidth = computed<number>(() => {
-  const win = layout.paneWidth;
-  const inner = win - win * (100 / 750);
-  const gap = win * (14 / 750);
-  return Math.min(Math.round(qtRpx(340)), Math.max(112, Math.floor((inner - gap * 2) / 2.5)));
+  return Math.min(Math.round(qtRpx(340)), Math.max(112, Math.floor((portraitSectionInner.value - shelfGapPx.value * 2) / 2.5)));
 });
 /** 横滑架整行宽度：原生端横向 scroll-view 不自动撑开，必须显式给出 */
 const shelfWidthPx = computed<number>(() => {
   const n = playlists.value.length > 0 ? Math.min(10, playlists.value.length) : 1;
   return n * (shelfCardWidth.value + shelfGapPx.value) + 4;
 });
-/**
- * 横滑架高度：封面 + 名称两行(2×42rpx) + 播放数一行(30rpx) + 间距与底部余量，
- * 与 .shelf-name / .shelf-count 的字号行高一一对应。
- * 矮了会裁掉封面，高了会在卡下留出一大片空白（原先写死 370rpx，长屏上空白尤其明显）。
- */
-const shelfHeightPx = computed<number>(() => Math.round(shelfCardWidth.value + qtRpx(26 + 114 * fontScale.scale)));
-const heroStyle = computed<string>(() => "background-color:" + themeStore.skin.accent + ";");
-/** 快捷磁贴宽：每行固定 2 枚（2026-10-24 起 4 枚改 2 行 2 列，用户嫌一行 4 枚太挤）。
- *  磁贴带 margin-right 14rpx（含行尾），因此每行减 2 份间距；flex-wrap 按 2 枚换行
- *  （2026-11-04 起磁贴共 6 枚常显时排 3 行：原四枚在前，私人 FM / 播客 随后换行）。 */
-const quickPillWidth = computed<number>(() => {
-  const win = layout.paneWidth;
-  const pad = win * (24 / 750);
-  const gap = win * (14 / 750);
-  return Math.floor((win - pad * 2 - gap * 2) / 2);
-});
+const shelfHeightPx = computed<number>(() => Math.round(shelfCardWidth.value + qtRpx(26 + 106 * fontScale.scale)));
 // 2026-10-19 起全站播放量/大数字统一走 services/format.ts（搜索页曾漏掉万位换算）
 const formatCount = formatBigCount;
 </script>
@@ -996,45 +832,18 @@ const formatCount = formatBigCount;
 .home-fail-text { flex: 1; min-width: 0; margin-left: 12rpx; }
 .home-fail-btn { margin-left: 16rpx; padding: 0 20rpx; height: 56rpx; align-items: center; justify-content: center; border-radius: 28rpx; }
 .home-fail-btn-text { font-weight: 600; }
-.home-header { padding: 26rpx 26rpx 18rpx; flex-direction: row; align-items: center; }
-.home-search { flex: 1; min-width: 0; height: 88rpx; margin-left: 12rpx; padding: 0 20rpx; flex-direction: row; align-items: center;  border-width: 1px; border-style: solid; border-radius: 16rpx; }
+.home-header { padding: 24rpx 24rpx 20rpx; flex-direction: row; align-items: center; }
+.home-search { flex: 1; min-width: 0; height: 88rpx; margin-left: 12rpx; padding: 0 20rpx; flex-direction: row; align-items: center; border-width: 1px; border-style: solid; border-radius: 20rpx; }
 .home-search-text { margin-left: 12rpx; color: #737b8e; font-size: 23rpx; }
-.home-bell { position: relative; width: 88rpx; height: 88rpx; margin-left: 12rpx; align-items: center; justify-content: center;  border-width: 1px; border-style: solid; border-radius: 16rpx; }
+.home-bell { position: relative; width: 88rpx; height: 88rpx; margin-left: 12rpx; align-items: center; justify-content: center; border-width: 1px; border-style: solid; border-radius: 20rpx; }
 .home-bell-dot { position: absolute; top: 8rpx; right: 8rpx; min-width: 26rpx; height: 26rpx; padding: 0 6rpx; align-items: center; justify-content: center; background-color: #1f2430; border-radius: 13rpx; }
 .home-bell-dot-text { color: #ffffff; font-size: 16rpx; }
 .portrait-home { padding: 0 24rpx 140rpx; }
-.portrait-hero { position: relative; padding: 36rpx 32rpx; flex-direction: row; align-items: center; border-radius: 28rpx; overflow: hidden; }
-/* 底图铺满卡片：外层 .hero-bg-wrap 是 view，绝对定位四边 0 —— 与 .hero-scrim 同款写法，
-   实测能铺满整卡（遮罩一直是好的，就是证据）；image 在外层里 width/height:100%，
-   拿到的是外层已确定的尺寸（同 pages/theme 的 .wallpaper-image 与 pages/player 的 .bg）。
-   历史一：最早用「image 四边 0」，app-uvue 实测 image 的 right:0 不生效，只拿到行内剩余宽度
-   （770 宽窗口约 518px），卡片右侧露一条 accent 底色。
-   历史二：改成「image 只写上/左/下三边 + 内联 px 宽度」，横向修好了，但 bottom:0 对 image
-   同样不生效，高度退化成按宽高比推出的方图（约 330px），「立即播放」那一带约 100px 露出
-   被遮罩压暗的 accent 底色 —— 2026-10 用户报的「背景图片没有占满整个屏幕」就是这一条。
-   结论：image 的绝对定位只认「左上 + 显式宽高」，不认 right/bottom 拉伸；要拉伸就套一层 view。
-   同层里写在后面的兄弟节点后绘制，所以文案自然压在底图与遮罩之上。
-   圆角自己再写一遍 28rpx（与 .portrait-hero 同值）：父级虽有 overflow:hidden，
-   但绝对定位子节点在原生端不一定被父级圆角裁掉，宁可两层各自带圆角 */
-.hero-bg-wrap { position: absolute; left: 0; top: 0; right: 0; bottom: 0; border-radius: 28rpx; }
-.hero-bg { width: 100%; height: 100%; border-radius: 28rpx; }
-.hero-scrim { position: absolute; left: 0; top: 0; right: 0; bottom: 0; border-radius: 28rpx; }
-.portrait-hero-copy { position: relative; flex: 1; min-width: 0; }
-.hero-kicker { color: rgba(255,255,255,0.72); font-size: 20rpx; font-weight: 700; }
-.hero-title { margin-top: 10rpx; color: #ffffff; font-size: 40rpx; line-height: 52rpx; font-weight: 800; }
-.hero-desc { margin-top: 10rpx; color: rgba(255,255,255,0.78); font-size: 22rpx; }
-.hero-play { margin-top: 24rpx; align-self: flex-start; min-height: 72rpx; padding: 12rpx 28rpx; flex-direction: row; align-items: center; background-color: #ffffff; border-radius: 32rpx; }
-.hero-play-text { margin-left: 8rpx; font-size: 24rpx; font-weight: 700; }
-.quick-grid { margin-top: 20rpx; flex-direction: row; flex-wrap: wrap; }
-/* 私人 FM / 播客磁贴与其余磁贴同一套 .quick-pill 样式、参与同一个 flex-wrap 换行，
-   只是排在最末（用户 2026-11-04：跟着前面的动态磁贴排到最后） */
-.quick-pill { height: 76rpx; margin-bottom: 14rpx; margin-right: 14rpx; padding: 0 22rpx; flex-direction: row; align-items: center; border-radius: 38rpx; }
-.quick-label { margin-left: 12rpx; font-size: 24rpx; font-weight: 600; }
-.section { margin-top: 18rpx; padding: 26rpx;  border-width: 1px; border-style: solid; border-radius: 26rpx; }
+.section { margin-top: 40rpx; }
 .section-head { flex-direction: row; align-items: flex-end; justify-content: space-between; }
 .section-copy { flex-direction: column; }
 
-.section-title { margin-top: 0; font-size: 34rpx; font-weight: 700; }
+.section-title { margin-top: 0; font-size: 34rpx; font-weight: 600; }
 /* 尺寸由脚本按窗口宽度算出（shelfCardWidth / shelfHeightPx）：卡宽随窗口缩放，
    字号改用 rpx 与页面其余文本一致——原先写死 104px 卡 + 13px/11px 字，
    在长屏手机上页面其余部分随 rpx 放大、只有这一排不变，看起来就偏小 */
@@ -1047,7 +856,7 @@ const formatCount = formatBigCount;
 .sk-fill { width: 100%; }
 .shelf-row { flex-direction: row; }
 .shelf-cover { border-radius: 16rpx; }
-.shelf-name { margin-top: 12rpx; font-size: 32rpx; line-height: 42rpx; font-weight: 600; }
+.shelf-name { margin-top: 12rpx; font-size: 28rpx; line-height: 38rpx; font-weight: 500; }
 .shelf-count { margin-top: 6rpx; font-size: 23rpx; line-height: 30rpx; }
 .section-more { flex-direction: row; align-items: center; }
 .section-more-text { color: #8a919f; font-size: 21rpx; }
@@ -1056,13 +865,13 @@ const formatCount = formatBigCount;
 .chart-row { height: 136rpx; flex-direction: row; align-items: center; border-bottom-width: 1px; border-bottom-style: solid; }
 .chart-cover { width: 92rpx; height: 92rpx; border-radius: 14rpx;  }
 .chart-info { flex: 1; min-width: 0; margin-left: 22rpx; }
-.chart-name { color: #1b202b; font-size: 30rpx; font-weight: 600; text-overflow: ellipsis; }
+.chart-name { color: #1b202b; font-size: 30rpx; font-weight: 500; text-overflow: ellipsis; }
 .chart-meta { margin-top: 8rpx; color: #737b8e; font-size: 23rpx; text-overflow: ellipsis; }
 .song-list { margin-top: 18rpx; }
 .song-row { height: 136rpx; flex-direction: row; align-items: center; border-bottom-width: 1px; border-bottom-style: solid; }
 .song-cover { width: 92rpx; height: 92rpx; border-radius: 14rpx;  }
 .song-info { flex: 1; min-width: 0; margin-left: 22rpx; }
-.song-name { color: #1b202b; font-size: 30rpx; font-weight: 600; text-overflow: ellipsis; }
+.song-name { color: #1b202b; font-size: 30rpx; font-weight: 500; text-overflow: ellipsis; }
 .song-meta { margin-top: 8rpx; color: #737b8e; font-size: 23rpx; text-overflow: ellipsis; }
 /* 播放按钮：整行不可点，唯一入口是这枚圆形按钮。
    白色底 + 细描边 + 极淡投影：新歌速递的行本身就在白色卡片上，
@@ -1095,32 +904,6 @@ const formatCount = formatBigCount;
 .home-search-text-wide { margin-left: 8px; font-size: 13px; }
 .home-bell-wide { width: 40px; height: 40px; border-radius: 10px; margin-left: 10px; }
 .wide-home { align-self: center; padding: 8px 16px 32px; }
-.wide-feature-row { flex-direction: column; }
-.wide-feature-row-split { flex-direction: row; align-items: stretch; }
-.wide-feature { position: relative; padding: 24px; flex-direction: row; align-items: center; border-radius: 16px; overflow: hidden; flex-shrink: 0; }
-.wide-feature-backdrop { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
-.wide-feature-bg { width: 100%; height: 100%; }
-.wide-feature-scrim { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
-.wide-feature-cover { position: relative; border-radius: 10px; margin-right: 24px; flex-shrink: 0; }
-.wide-feature-copy { position: relative; flex: 1; min-width: 0; }
-.wide-feature-kicker { color: rgba(255,255,255,0.80); font-weight: 500; }
-.wide-feature-title { margin-top: 8px; color: #ffffff; font-weight: 700; }
-.wide-feature-desc { margin-top: 8px; color: rgba(255,255,255,0.80); }
-/* 两个入口共用 44px 触达高度；不要用 min-height + 纵向 padding 撑开原生 flex 行。 */
-.wide-feature-actions { margin-top: 18px; min-height: 44px; flex-direction: row; align-items: center; flex-wrap: wrap; flex-shrink: 0; }
-.wide-primary { height: 44px; padding: 0 16px; flex-direction: row; align-items: center; justify-content: center; flex-shrink: 0; background-color: #ffffff; border-radius: 22px; margin-right: 12px; }
-.wide-primary-text { margin-left: 6px; font-weight: 600; }
-.wide-secondary { height: 44px; flex-direction: row; align-items: center; justify-content: center; flex-shrink: 0; }
-.wide-secondary-text { color: #ffffff; margin-right: 4px; }
-.wide-shortcuts { flex-direction: row; margin-top: 12px; }
-.wide-shortcuts-split { flex-direction: column; margin-left: 16px; margin-top: 0; justify-content: space-between; }
-.wide-shortcut { flex-direction: row; align-items: center; padding: 10px; border-radius: 12px; }
-.wide-shortcut-inline { flex-direction: column; justify-content: center; }
-.wide-shortcut-icon { width: 36px; height: 36px; border-radius: 10px; align-items: center; justify-content: center; flex-shrink: 0; }
-.wide-shortcut-copy { flex: 1; min-width: 0; margin-left: 10px; }
-.wide-shortcut-copy-inline { flex: none; margin-left: 0; margin-top: 8px; }
-.wide-shortcut-title { font-weight: 600; }
-.wide-shortcut-desc { margin-top: 4px; }
 .wide-panel { margin-top: 28px; }
 .wide-panel-head { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .wide-panel-title { font-weight: 600; }

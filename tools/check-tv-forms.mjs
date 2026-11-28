@@ -51,6 +51,18 @@ async function formFixture({ width = 1280, height = 720, savedMode = 'tv', initi
       'services/config':{ API_BASE_URL:'https://owned.invalid/api/' },
       'services/app-version':{ getCurrentVersionCode:() => 1, getCurrentVersionName:() => 'fixture' },
       'services/app-native':native, 'uni_modules/qt-app-native':sdk, 'uni_modules/qt-js-engine':sdk,
+      // 识别插件边界桩：ai-providers 页签经 services/local-models → audio-recognition 转引插件；
+      // 表单门禁只测页面结构与表单行为，插件实现按「不支持」口径返回。
+      'uni_modules/qt-audio-recognition':{
+        micCaptureSupported:() => false, micEnsurePermission:(onGranted) => onGranted(false), micTapActive:() => false,
+        micStartPcmTap:() => false, micStopPcmTap:() => false, buildWavBytes:() => new Uint8Array(0),
+        normalizeTapOptions:() => ({ sampleRate:16000, channels:1, bitsPerSample:16, frameMs:500 }),
+        isHttpUrl:() => false, maskSecret:() => '****', base64Encode:() => '',
+        fingerprintPcm16:() => ({ peakCount:() => 0, durationMs:() => 0, toDataUri:() => '' }),
+        preprocessResampleMono16k:() => new Uint8Array(0),
+        asrEngineSupported:() => false, asrStartStream:() => false, asrStartPlaybackStream:() => false,
+        asrStopStream:() => false, asrStreamActive:() => false, asrModelFilesReady:() => false,
+        asrAcceptPcmFrame:() => false, ensureDir:() => false, renameFile:() => false, fileSha256B64:() => '' },
       'services/tv-platform':{ tvReadDevice:() => ({ television:false, nativeAvailable:false }), tvStartRemote:noop, tvSetRemoteState:noop, tvStopRemote:noop,
         tvCollect:collect, tvHighlight:(...args) => highlights.push(args), tvActivate:(id, action) => {
           activations.push([id, action]); const target = candidates.get(id);
@@ -333,11 +345,14 @@ cases['profile-preview'] = async () => {
     const close = b.id('profile:preview-close'); assert.ok(close && px(b, close, 'width') >= 56 && px(b, close, 'height') >= 56);
     for (const action of b.byClass('avatar-preview-btn')) {
       assert.ok(px(b, action, 'height') >= 56); assert.equal(b.css(action)['flex-shrink'], '0');
-      textLine(b, walk(action).find(node => classes(node).includes('avatar-preview-btn-text')), 'preview full-label action');
+      textLine(b, walk(action).find(node => classes(node).includes('qt-button-label')), 'preview full-label action');
     }
     assert.equal(b.css(b.byClass('avatar-preview-actions')[0]).position, 'relative', 'short TV preview actions participate in normal flow, not overlay on image');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
-    assert.ok(px(b, b.byClass('avatar-preview-img')[0], 'height') + px(b, b.byClass('avatar-preview-actions')[0], 'height') + 88 <= 360, 'huge preview image and action rows reserve close and gap budget');
+    const panel = b.byClass('avatar-preview-body')[0], viewport = b.byClass('qps-viewport')[0];
+    assert.equal(px(b, panel, 'max-height'), 216);
+    assert.ok(viewport.tag === 'scroll-view' && px(b, viewport, 'height') > 0 && px(b, viewport, 'height') <= 216);
+    assert.ok(walk(viewport).includes(close) && walk(viewport).includes(b.byClass('avatar-preview-actions')[0]), 'huge preview actions and close remain reachable by scrolling');
     await remote(b, 'back'); await remote(b, 'back', 1);
     assert.equal(b.byClass('avatar-preview-body').length, 0); assert.equal(b.routeEvents().length, 0, 'Back closes only the preview');
     assert.equal(b.tv.qtTvFocus('profile:password'), true, 'background input returns to navigation without editing');
@@ -513,7 +528,7 @@ cases['ai-provider-fields'] = async () => {
     assert.ok(classes(b.byClass('page')[0]).includes('qt-tv-scroll')); assert.ok(classes(b.byClass('edit-scroll')[0]).includes('qt-tv-scroll'));
     b.byClass('field-row').forEach(node => assert.equal(b.css(node)['flex-direction'], 'column', 'short TV draft labels, values and actions stack rather than consume one narrow row'));
     b.byClass('field-label').forEach(node => textLine(b, node, 'AI field label'));
-    const scroll = b.byClass('edit-scroll')[0]; assert.ok(px(b, scroll, 'height') + 97 <= 360 * 0.86, 'edit body reserves real QtSheet title/close and bottom budget');
+    const scroll = b.byClass('edit-scroll')[0]; assert.ok(px(b, scroll, 'height') + 97 <= 360 * 0.6, 'edit body reserves real QtSheet title/close and bottom budget');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); b.inputs().forEach(node => fieldGeometry(b, node, 'huge AI draft field'));
     assert.equal(b.tv.qtTvFocus('ai:name'), true); await remote(b, 'down'); assert.equal(b.activations.length, 0); assert.equal(b.tv.qtTvFocus('ai:add'), false, 'open edit suppresses background add action');
     await remote(b, 'back'); assert.equal(b.byClass('edit-scroll').length, 0); assert.equal(b.routeEvents().length, 0);
@@ -578,7 +593,7 @@ cases['ai-provider-business'] = async () => {
       for (const header of ['X-App-Ut','X-App-Version','X-Device','X-OS']) assert.equal(heldModels.header[header], undefined, 'third-party model listing never inherits astral client headers');
       const keyHeader = protocol === 'gemini' ? 'x-goog-api-key' : protocol === 'anthropic' ? 'x-api-key' : 'authorization'; assert.equal(heldModels.header[keyHeader], protocol.startsWith('openai') ? 'Bearer owned-key-value' : 'owned-key-value');
       heldModels.success({ statusCode:200, data:JSON.stringify(protocol === 'gemini' ? { models:[{ name:'models/owned-first' },{ name:'models/owned-second', supportedGenerationMethods:['generateContent'] },{ name:'models/owned-second' },{ name:'models/embedding', supportedGenerationMethods:['embedContent'] }] } : { data:[{ id:'owned-first' },{ id:'owned-second' },{ id:'owned-second' }] }) }); await b.flush();
-      assert.equal(walk(b.byClass('as-list')[0]).filter(node => classes(node).includes('qo')).length, 2, 'real model parser filters duplicates and unsupported Gemini entries'); assert.equal(b.tv.qtTvFocus('ai:save'), false, 'actual model ActionSheet outranks editor');
+      assert.equal(walk(b.byClass('as-content')[0]).filter(node => classes(node).includes('qo')).length, 2, 'real model parser filters duplicates and unsupported Gemini entries'); assert.equal(b.tv.qtTvFocus('ai:save'), false, 'actual model ActionSheet outranks editor');
       await b.dispatch(b.option('owned-second')); assert.equal(b.id('ai:model').props.value, 'owned-second'); assert.equal(b.tv.qtTvHasModal(), true, 'model choice returns to original editor');
       await b.dispatch(b.id('ai:certificate')); assert.ok(b.byClass('field-value').some(n => textOf(n) === '已跳过（自签证书网关用）'), 'QtSwitch click toggles original certificate state once');
       b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvFocus('ai:test'), true); await remote(b, 'ok'); await remote(b, 'ok', 1); assert.ok(classes(b.id('ai:test')).includes('qt-tv-skip')); assert.equal(b.network.filter(n => n.url === heldTest.url).length, 1); assert.equal(heldTest.sslVerify, false);
@@ -605,11 +620,17 @@ cases['playlist-import-fields'] = async () => {
     assert.equal(b.inputs()[0].props.maxlength, undefined); assert.equal(b.inputs()[1].props.maxlength, undefined, 'no invented maxlength constrains existing playlist names');
     assert.ok(b.byClass('form-scroll').some(node => classes(node).includes('qt-tv-scroll')), 'short import form is one remotely reachable native scroll'); assert.equal(b.css(b.byClass('page')[0])['padding-left'], '0px');
     assert.equal(b.css(b.byClass('input-row')[0])['flex-direction'], 'column'); assert.equal(px(b, b.id('playlist:parse'), 'height'), 56); assert.equal(px(b, b.id('playlist:parse'), 'width'), 254, '288px Form minus original card 32px padding and 2px border');
-    assert.ok(px(b, b.id('playlist:platform'), 'height') >= 56); assert.ok(px(b, b.id('playlist:target'), 'height') >= 56); b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvFocus('playlist:name'), false, 'hidden v-show input remains native-mounted but out of TV focus');
+    for (const controlId of ['playlist:platform', 'playlist:target']) {
+      const control = b.id(controlId);
+      assert.ok(classes(control).includes('qo-field'));
+      assert.ok(px(b, control, 'min-height') >= 56);
+      assert.equal(b.css(control).height, undefined, 'shared fields grow with long labels');
+    }
+    b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvFocus('playlist:name'), false, 'hidden v-show input remains native-mounted but out of TV focus');
     assert.equal(b.tv.qtTvFocus('playlist:link'), true); await remote(b, 'down'); assert.equal(b.activations.length, 0); assert.ok(b.inputs().every(node => node.props.focus !== true));
     await b.dispatch(b.id('playlist:parse')); assert.ok(b.toastCalls.some(t => t.title === '请先粘贴歌单链接')); assert.equal(b.byClass('lock-mask').length, 0); assert.equal(b.tv.qtTvHasModal(), false, 'blank validation releases original busy lock');
-    b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); b.inputs().forEach(node => fieldGeometry(b, node, 'huge playlist field')); for (const name of ['hint-text','step-title','plat-label','plat-hint','parse-btn-text']) b.byClass(name).forEach(node => textLine(b, node, name));
-    b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(b.css(b.byClass('page')[0])['padding-left'], undefined); assert.equal(b.css(b.byClass('input-row')[0])['flex-direction'], undefined); assert.equal(b.css(b.id('playlist:parse')).height, undefined); assert.equal(b.css(b.id('playlist:link')).height, undefined);
+    b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); b.inputs().forEach(node => fieldGeometry(b, node, 'huge playlist field')); for (const name of ['hint-text','step-title','plat-label','plat-hint','qt-button-label','qo-label']) b.byClass(name).forEach(node => textLine(b, node, name));
+    b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(b.css(b.byClass('page')[0])['padding-left'], undefined); assert.equal(b.css(b.byClass('input-row')[0])['flex-direction'], undefined); assert.ok(classes(b.id('playlist:parse')).includes('qt-button-size-sm')); assert.equal(b.css(b.id('playlist:link')).height, undefined);
   } finally { await b.close(); }
 };
 
@@ -635,7 +656,7 @@ cases['playlist-import-actions'] = async () => {
     assert.ok(classes(b.id('playlist:collect')).includes('qt-tv-skip')); assert.ok(b.toastCalls.some(t => t.title === '已收藏到收藏夹'));
     await b.dispatch(b.byClass('seg-item')[1]); assert.equal(b.id('playlist:name'), nameInput); assert.equal(nameInput.parent.style.display, 'none', 'switching original mode hides without remount');
     await b.dispatch(b.id('playlist:parse')); await b.flush(); assert.equal(nameInput.parent.style.display, ''); assert.equal(b.id('playlist:name'), nameInput); assert.equal(nameInput.value, '', 'name is not programmatically prefilled');
-    const importButton = b.byClass('main-btn').find(n => textOf(n) === '导入到我的歌单'); assert.ok(px(b, importButton, 'min-height') >= 56); assert.equal(importButton.props['data-qt-tv-id'], 'playlist:import'); assert.equal(px(b, importButton, 'width'), 254);
+    const importButton = b.byClass('main-btn').find(n => textOf(n) === '导入到我的收藏'); assert.ok(px(b, importButton, 'min-height') >= 56); assert.equal(importButton.props['data-qt-tv-id'], 'playlist:import'); assert.equal(px(b, importButton, 'width'), 254);
     const follow = b.id('playlist:follow'); assert.ok(follow && classes(follow).includes('qsw'), 'follow targets actual shared QtSwitch'); assert.ok(px(b, follow, 'height') >= 56); assert.equal(b.css(follow.parent)['flex-direction'], 'column', 'short TV row reserves full label then actual switch');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); assert.ok(px(b, importButton, 'min-height') >= Math.ceil(px(b, walk(importButton).find(n => n.tag === 'text'), 'font-size') * 1.35) + 16);
     const beforeImport = player.localPlaylists.length; b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvFocus('playlist:import'), true); await remote(b, 'ok'); await remote(b, 'ok', 1);

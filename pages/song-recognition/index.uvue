@@ -1,0 +1,266 @@
+<template>
+  <qt-page-frame current="/pages/song-recognition/index" title="听歌识曲" width-kind="form">
+    <scroll-view class="recognition-scroll qt-tv-scroll" direction="vertical">
+      <view class="recognition-page" :style="pageStyle">
+        <text v-if="layout.isWide" class="page-title" :style="'color:' + theme.skin.text + ';' + qtFontDual(36, 24)">听歌识曲</text>
+        <view class="recognition-scene" :style="sceneStyle">
+          <view class="recognition-ring" :style="ringStyle(1)" />
+          <view class="recognition-ring" :style="ringStyle(0.8)" />
+          <view class="recognition-halo" :style="haloStyle" />
+          <view class="recognition-mic" :style="micStyle" data-qt-tv-id="recognition:microphone" @click="toggleRecognition">
+            <QtIcon :name="recognitionBusy() ? 'close' : 'mic'" :size="layout.isWide ? 54 : 96" :color="theme.skin.onAccent" :stroke-width="1.7" />
+          </view>
+        </view>
+        <text class="recognition-status" :style="'color:' + theme.skin.text + ';' + qtFontDual(34, 22)">{{ statusText }}</text>
+        <text class="recognition-hint" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(26, 15)">{{ hintText }}</text>
+        <text v-if="recognitionBusy() && recognizePhase != 'permission'" class="recognition-time" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 14)">{{ recognizeProgressText() }}</text>
+        <view v-if="recognizeResult != null && recognizeResult.status == 'matched'" class="recognition-result" :style="'background-color:' + theme.skin.surface + ';border-color:' + theme.skin.border + ';'">
+          <view class="recognition-cover" :style="coverStyle">
+            <image v-if="recognizeResult.coverUrl.length > 0 && !coverFailed" :key="recognizeResult.coverUrl" class="recognition-cover-image" :src="recognizeResult.coverUrl" mode="aspectFill" :style="coverStyle" @error="coverFailed = true" />
+            <QtIcon v-else name="music" :size="layout.isWide ? 30 : 54" :color="theme.skin.accent" />
+          </view>
+          <view class="recognition-result-copy">
+            <text class="recognition-song" :style="'color:' + theme.skin.text + ';' + qtFontDual(32, 20)">{{ recognizeResult.title }}</text>
+            <text class="recognition-meta" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 14)">{{ recognitionResultMeta() }}</text>
+          </view>
+        </view>
+        <view class="recognition-actions">
+          <view v-if="recognizeResult != null && recognizeResult.status == 'matched'" class="recognition-action">
+            <QtButton label="搜索这首歌" icon="search" size="lg" @click="gotoRecognitionSearch" />
+          </view>
+          <view class="recognition-action">
+            <QtButton :label="recognitionBusy() ? '取消识别' : (recognizeResult != null || recognizeNote.length > 0 ? '重新识别' : '开始识别')" size="lg" variant="outline" :disabled="!supported" @click="toggleRecognition" />
+          </view>
+        </view>
+        <text class="recognition-footnote" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(22, 12)">采集约 12 秒音乐，未命中时自动换片段再试</text>
+      </view>
+    </scroll-view>
+  </qt-page-frame>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref } from "vue";
+import { onHide, onShow, onUnload } from "@dcloudio/uni-app";
+import { cancelRecognizeSong, ensureMicPermission, recognitionSongSupported, recognizeSong } from "@/services/audio-recognition";
+import type { SongRecognitionPhase, SongRecognitionResult } from "@/services/audio-recognition";
+import { queueSongSearch } from "@/services/search-intent";
+import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
+import { qtRailNavigate } from "@/uni_modules/qt-ui/composables/qt-nav";
+import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtContentWidth } from "@/uni_modules/qt-ui/composables/use-qt-widths";
+import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
+import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
+
+const theme = useThemeStore();
+const layout = useQtLayout();
+const supported = recognitionSongSupported();
+const RECOGNIZE_DURATION_MS = 12000;
+type RecognizePhase = "idle" | "permission" | SongRecognitionPhase | "done";
+const recognizePhase = ref<RecognizePhase>("idle");
+const recognizeResult = ref<SongRecognitionResult | null>(null);
+const coverFailed = ref(false);
+const recognizeNote = ref("");
+const recognizeElapsedSec = ref(0);
+let recognizeSeq = 0;
+let recognizeTimer: number | null = null;
+let permissionTimer: number | null = null;
+let recognitionRunning = false;
+let pageAlive = true;
+let pageVisible = true;
+
+const sceneSize = computed((): number => Math.max(120, Math.min(layout.isWide ? 360 : 300, qtContentWidth("form") - 48, Math.max(180, layout.windowHeight * 0.44))));
+const pageStyle = computed((): string => "min-height:" + Math.max(360, layout.windowHeight - 210) + "px;padding:" + (layout.isWide ? "28px 24px" : "32rpx 40rpx") + ";");
+const coverStyle = computed((): string => "width:" + (layout.isWide ? "64px" : "112rpx") + ";height:" + (layout.isWide ? "64px" : "112rpx") + ";background-color:" + theme.skin.accentSoft + ";");
+const sceneStyle = computed((): string => "width:" + sceneSize.value + "px;height:" + sceneSize.value + "px;");
+const haloStyle = computed((): string => circleStyle(0.6) + "background-color:" + theme.skin.accentSoft + ";");
+const micStyle = computed((): string => "width:" + Math.round(sceneSize.value * 0.44) + "px;height:" + Math.round(sceneSize.value * 0.44) + "px;border-radius:" + sceneSize.value + "px;background-color:" + theme.skin.accent + ";opacity:" + (supported ? 1 : 0.45) + ";");
+const statusText = computed((): string => {
+  if (!supported) return "当前平台暂不支持听歌识曲";
+  if (recognizePhase.value == "permission") return "等待麦克风授权";
+  if (recognizePhase.value == "listening") return "正在聆听音乐…";
+  if (recognizePhase.value == "processing") return "正在处理录音…";
+  if (recognizePhase.value == "matching") return "正在匹配歌曲…";
+  if (recognizePhase.value == "retrying") return "正在换片段匹配…";
+  if (recognizeNote.value.length > 0 || recognizeResult.value?.status == "error") return "识别未完成";
+  if (recognizeResult.value?.status == "matched") return "找到这首歌了";
+  if (recognizeResult.value?.status == "no-match") return "暂未找到匹配歌曲";
+  return "听见好音乐，找到它";
+});
+const hintText = computed((): string => {
+  if (!supported) return "请在支持录音的手机端使用";
+  if (recognizeNote.value.length > 0) return recognizeNote.value;
+  const result = recognizeResult.value;
+  if (result?.status == "error") return recognitionErrorText(result.message);
+  if (result?.status == "no-match") return "试试人声或旋律更清晰的片段";
+  if (result?.status == "matched") return "可以搜索这首歌，或继续识别下一首";
+  if (recognizePhase.value == "permission") return "允许麦克风访问后开始聆听";
+  if (recognizePhase.value == "processing") return "正在分析刚才听到的音乐";
+  if (recognizePhase.value == "matching") return "正在查找歌曲名称，请稍候";
+  if (recognizePhase.value == "retrying") return "正在尝试录音中的其他片段，无需重新录音";
+  return "让麦克风靠近外放的歌曲，耳机内的声音无法直接采集";
+});
+
+function circleStyle(ratio: number): string {
+  const size = Math.round(sceneSize.value * ratio);
+  const offset = Math.round((sceneSize.value - size) / 2);
+  return "width:" + size + "px;height:" + size + "px;left:" + offset + "px;top:" + offset + "px;border-radius:" + size + "px;";
+}
+function ringStyle(ratio: number): string {
+  return circleStyle(ratio) + "border-color:" + (recognitionBusy() ? theme.skin.accent : theme.skin.border) + ";opacity:" + (recognitionBusy() ? 0.18 : 0.65) + ";";
+}
+function recognitionBusy(): boolean {
+  return recognizePhase.value == "permission" || recognizePhase.value == "listening" || recognizePhase.value == "processing" || recognizePhase.value == "matching" || recognizePhase.value == "retrying";
+}
+function recognizeProgressText(): string {
+  return "已用 " + recognizeElapsedSec.value + " 秒";
+}
+function recognitionErrorText(message: string): string {
+  if (message == "capture-timeout") return "没有收到足够的录音，请确认麦克风可用后重试";
+  if (message == "invalid-audio-format") return "录音格式异常，请重新开始识别";
+  if (message == "insufficient-features") return "音乐特征不足，请靠近外放音源，在旋律清晰时重试";
+  if (message == "fingerprint-timeout") return "录音处理超时，请稍后重试";
+  if (message == "fingerprint-failed") return "录音处理失败，请重新开始识别";
+  if (message == "busy") return "麦克风正被占用，请先停止麦克风字幕或其他录音";
+  if (message == "permission") return "麦克风权限被拒绝，请在系统设置中允许后重试";
+  if (message == "start-failed" || message == "read-failed") return "麦克风未能正常录音，请稍后重试";
+  if (message == "provider-unconfigured") return "识别服务配置有误，请检查自定义识别服务";
+  if (message.toLowerCase().includes("timeout")) return "识别服务响应超时，请检查网络后重试";
+  if (message.startsWith("http-") || message == "response-parse-failed") return "识别服务暂时不可用，请稍后重试";
+  if (message.includes("request:fail")) return "连接识别服务失败，请检查网络后重试";
+  return "识别未能完成，请稍后重试";
+}
+function stopRecognizeTimer(): void {
+  if (recognizeTimer != null) clearInterval(recognizeTimer);
+  if (permissionTimer != null) clearTimeout(permissionTimer);
+  recognizeTimer = null;
+  permissionTimer = null;
+}
+function startRecognizeTimer(sequence: number): void {
+  stopRecognizeTimer();
+  recognizeElapsedSec.value = 0;
+  const startedAt = Date.now();
+  recognizeTimer = setInterval(() => {
+    if (sequence != recognizeSeq || !pageAlive || !pageVisible) return;
+    const seconds = Math.floor((Date.now() - startedAt) / 1000);
+    recognizeElapsedSec.value = seconds;
+    if (seconds >= 50) {
+      cancelRecognition();
+      recognizeNote.value = "识别超时，请检查麦克风和网络后重试";
+    }
+  }, 1000);
+}
+function toggleRecognition(): void {
+  if (recognitionBusy()) cancelRecognition();
+  else startRecognition();
+}
+function startRecognition(): void {
+  if (!supported || recognitionBusy() || !pageAlive || !pageVisible) return;
+  const sequence = ++recognizeSeq;
+  recognizeNote.value = "";
+  recognizeResult.value = null;
+  coverFailed.value = false;
+  recognizeElapsedSec.value = 0;
+  recognizePhase.value = "permission";
+  let permissionResolved = false;
+  permissionTimer = setTimeout(() => {
+    if (sequence != recognizeSeq || !pageAlive || !pageVisible) return;
+    cancelRecognition();
+    recognizeNote.value = "等待麦克风授权超时，请重新开始";
+  }, 30000);
+  try {
+    ensureMicPermission((granted: boolean): void => {
+      if (permissionResolved || sequence != recognizeSeq || !pageAlive || !pageVisible) return;
+      permissionResolved = true;
+      stopRecognizeTimer();
+      if (!granted) {
+        recognizePhase.value = "idle";
+        recognizeNote.value = recognitionErrorText("permission");
+        return;
+      }
+      recognitionRunning = true;
+      startRecognizeTimer(sequence);
+      recognizeSong(RECOGNIZE_DURATION_MS, (phase: SongRecognitionPhase): void => {
+        if (sequence != recognizeSeq || !pageAlive || !pageVisible) return;
+        recognizePhase.value = phase;
+      }).then((result: SongRecognitionResult) => {
+        if (sequence != recognizeSeq || !pageAlive || !pageVisible) return;
+        recognitionRunning = false;
+        stopRecognizeTimer();
+        if (result.message == "cancelled") {
+          recognizePhase.value = "idle";
+          return;
+        }
+        recognizePhase.value = "done";
+        if (result.status == "unsupported") {
+          recognizeNote.value = "当前设备暂不支持录音识曲";
+          return;
+        }
+        recognizeResult.value = result;
+      }).catch(() => {
+        if (sequence != recognizeSeq || !pageAlive || !pageVisible) return;
+        cancelRecognition();
+        recognizeNote.value = "识别启动失败，请稍后重试";
+      });
+    });
+  } catch (error) {
+    if (sequence != recognizeSeq || !pageAlive || !pageVisible) return;
+    cancelRecognition();
+    recognizeNote.value = "无法访问麦克风，请检查系统权限后重试";
+  }
+}
+function cancelRecognition(): void {
+  recognizeSeq++;
+  stopRecognizeTimer();
+  if (recognitionRunning) cancelRecognizeSong();
+  recognitionRunning = false;
+  if (recognitionBusy()) recognizePhase.value = "idle";
+  recognizeElapsedSec.value = 0;
+}
+function recognitionResultMeta(): string {
+  const result = recognizeResult.value;
+  if (result == null) return "";
+  return [result.artist, result.album].filter((part: string): boolean => part.length > 0).join(" · ");
+}
+function gotoRecognitionSearch(): void {
+  const result = recognizeResult.value;
+  if (result == null || result.status != "matched") return;
+  queueSongSearch((result.title + " " + result.artist).trim());
+  qtRailNavigate("/pages/search/index");
+}
+function disposeRecognition(): void {
+  pageAlive = false;
+  pageVisible = false;
+  cancelRecognition();
+}
+onShow(() => { pageVisible = true; });
+onHide(() => {
+  pageVisible = false;
+  cancelRecognition();
+});
+onBeforeUnmount(disposeRecognition);
+onUnload(disposeRecognition);
+</script>
+
+<style>
+.recognition-scroll { flex: 1; min-height: 0; }
+.recognition-page { align-items: center; justify-content: center; }
+.page-title { align-self: flex-start; font-weight: 700; margin-bottom: 24px; }
+.recognition-scene { position: relative; align-items: center; justify-content: center; flex-shrink: 0; }
+.recognition-ring { position: absolute; border-width: 1px; border-style: solid; }
+.recognition-halo { position: absolute; }
+.recognition-mic { align-items: center; justify-content: center; }
+.recognition-status { margin-top: 20px; text-align: center; font-weight: 600; }
+.recognition-hint { align-self: stretch; margin-top: 12px; text-align: center; }
+.recognition-time { margin-top: 12px; text-align: center; }
+.recognition-result { align-self: stretch; flex-direction: row; align-items: center; margin-top: 24px; padding: 16px; border-radius: 12px; border-width: 1px; border-style: solid; }
+.recognition-cover { flex-shrink: 0; border-radius: 10px; overflow: hidden; align-items: center; justify-content: center; }
+.recognition-cover-image { border-radius: 10px; }
+.recognition-result-copy { flex: 1; min-width: 0; margin-left: 16px; }
+.recognition-song { font-weight: 600; }
+.recognition-meta { margin-top: 6px; }
+.recognition-actions { margin-top: 20px; flex-direction: row; flex-wrap: wrap; justify-content: center; }
+.recognition-action { margin: 6px; }
+.recognition-footnote { margin-top: 14px; text-align: center; }
+</style>

@@ -85,18 +85,18 @@
       <!-- 头像放大预览遮罩：点击图片放大；下方左「保存图片」右「更换图片」 -->
       <view v-if="previewOpen" class="avatar-preview-mask" :style="qtFixedPaneStyle()" @click="closePreview">
         <view ref="previewPanel" class="avatar-preview-body" :style="previewBodyStyle" @click.stop>
-          <view class="avatar-preview-close" data-qt-tv-id="profile:preview-close" :style="layout.isTv ? 'position:relative;top:0px;right:0px;width:56px;height:56px;flex-shrink:0;align-self:flex-end;' : ''" @click="closePreview">
+          <QtPopupScroll>
+          <view class="avatar-preview-inner">
+          <view class="avatar-preview-close" data-qt-tv-id="profile:preview-close" :style="layout.isTv ? 'width:56px;height:56px;' : ''" @click="closePreview">
             <QtIcon name="close" :size="layout.isWide ? 22 : 44" color="#ffffff" />
           </view>
           <image :src="avatarSource" class="avatar-preview-img" :style="previewImageStyle" mode="aspectFit" @error="onAvatarError" />
           <view class="avatar-preview-actions" :class="layout.isWide ? 'avatar-preview-actions-wide' : ''" :style="previewActionsStyle">
-            <view class="avatar-preview-btn avatar-preview-btn-save" data-qt-tv-id="profile:preview-save" :class="layout.isWide ? 'avatar-preview-btn-wide' : ''" :style="previewButtonStyle" @click="saveImage">
-              <text class="avatar-preview-btn-text avatar-preview-btn-text-save" :class="layout.isWide ? 'avatar-preview-btn-text-wide' : ''" :style="qtFontDual(30, 16) + tvLine(16)">保存图片</text>
-            </view>
-            <view class="avatar-preview-btn avatar-preview-btn-change" data-qt-tv-id="profile:preview-change" :class="[layout.isWide ? 'avatar-preview-btn-wide' : '', avatarBusy ? 'qt-tv-skip' : '']" :style="'background-color:' + themeStore.skin.accent + ';' + previewButtonStyle" @click="onChangeImage">
-              <text class="avatar-preview-btn-text avatar-preview-btn-text-light" :class="layout.isWide ? 'avatar-preview-btn-text-wide' : ''" :style="qtFontDual(30, 16) + tvLine(16)">更换图片</text>
-            </view>
+            <QtButton class="avatar-preview-btn" label="保存图片" variant="secondary" :wrap="true" data-qt-tv-id="profile:preview-save" :style="previewButtonStyle" @click="saveImage" />
+            <QtButton class="avatar-preview-btn" label="更换图片" :disabled="avatarBusy" :wrap="true" data-qt-tv-id="profile:preview-change" :style="previewButtonStyle" @click="onChangeImage" />
           </view>
+          </view>
+          </QtPopupScroll>
         </view>
       </view>
   </qt-page-frame>
@@ -105,6 +105,8 @@
 <script setup lang="ts">
 import { qtShowToast } from "@/services/toast";
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
+import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
+import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 import { onUnload } from "@dcloudio/uni-app";
 import { accountApi } from "@/services/music-api";
@@ -136,17 +138,14 @@ const tvFieldHeight = computed((): number => Math.max(56, Math.ceil(qtFontValueP
 const fieldStyle = computed((): string => "background-color:" + themeStore.skin.surfaceMuted + ";border-color:" + themeStore.skin.border + ";" + (layout.isTv ? "height:" + tvFieldHeight.value + "px;" : ""));
 const inputStyle = computed((): string => "color:" + themeStore.skin.text + ";" + (layout.isTv ? "height:" + tvFieldHeight.value + "px;min-width:0px;font-size:" + qtFontValuePx(16) + "px;line-height:" + Math.ceil(qtFontValuePx(16) * 1.35) + "px;" : ""));
 const eyeStyle = computed((): string => layout.isTv ? "width:56px;height:" + tvFieldHeight.value + "px;flex-shrink:0;" : "");
-function tvLine(base: number): string {
-  return layout.isTv ? "line-height:" + Math.ceil(qtFontValuePx(base) * 1.35) + "px;" : "";
-}
 const previewButtonWidth = computed((): number => Math.min(qtSheetWidth(), Math.ceil(4 * qtFontValuePx(16)) + 68));
 const previewButtonHeight = computed((): number => Math.max(56, Math.ceil(qtFontValuePx(16) * 1.35) + 16));
 const previewRows = computed((): number => previewButtonWidth.value * 2 + 12 <= qtSheetWidth() ? 1 : 2);
 const previewActionsHeight = computed((): number => previewRows.value * previewButtonHeight.value + (previewRows.value - 1) * 12);
-const previewImageSize = computed((): number => Math.max(56, Math.min(280, qtSheetWidth() - 56, layout.paneHeight - 88 - previewActionsHeight.value)));
-const previewBodyStyle = computed((): string => layout.isTv ? "width:" + qtSheetWidth() + "px;height:" + (previewImageSize.value + previewActionsHeight.value + 88) + "px;" : "");
-const previewImageStyle = computed((): string => layout.isTv ? "width:" + previewImageSize.value + "px;height:" + previewImageSize.value + "px;flex-shrink:0;margin-top:16px;" : "");
-const previewActionsStyle = computed((): string => layout.isTv ? "position:relative;bottom:0px;left:0px;right:0px;width:" + qtSheetWidth() + "px;height:" + previewActionsHeight.value + "px;flex-shrink:0;margin-top:16px;gap:12px;flex-direction:" + (previewRows.value == 1 ? "row" : "column") + ";" : "");
+const previewImageSize = computed((): number => Math.max(56, Math.min(280, qtSheetWidth() - 56, qtPopupHeightPx() - 88 - (layout.isTv ? previewActionsHeight.value : 56))));
+const previewBodyStyle = computed((): string => "width:" + qtSheetWidth() + "px;max-height:" + qtPopupHeightPx() + "px;");
+const previewImageStyle = computed((): string => "width:" + previewImageSize.value + "px;height:" + previewImageSize.value + "px;flex-shrink:0;margin-top:16px;");
+const previewActionsStyle = computed((): string => layout.isTv ? "width:" + qtSheetWidth() + "px;height:" + previewActionsHeight.value + "px;gap:12px;flex-direction:" + (previewRows.value == 1 ? "row" : "column") + ";" : "");
 const previewButtonStyle = computed((): string => layout.isTv ? "width:" + previewButtonWidth.value + "px;height:" + previewButtonHeight.value + "px;flex-shrink:0;flex-grow:0;margin-left:0px;margin-right:0px;padding-left:34px;padding-right:34px;" : "");
 const nickname = ref("");
 const email = ref("");
@@ -381,15 +380,14 @@ onUnload(disposeForm);
   align-items: center;
 }
 .avatar-preview-body {
-  width: 100%;
-  height: 100%;
-  justify-content: center;
+  overflow: hidden;
+}
+.avatar-preview-inner {
   align-items: center;
 }
 .avatar-preview-close {
-  position: absolute;
-  top: 100rpx;
-  right: 40rpx;
+  align-self: flex-end;
+  flex-shrink: 0;
   width: 72rpx;
   height: 72rpx;
   justify-content: center;
@@ -401,41 +399,18 @@ onUnload(disposeForm);
   border-radius: 40rpx;
 }
 .avatar-preview-actions {
-  position: absolute;
-  bottom: 140rpx;
-  left: 0;
-  right: 0;
+  position: relative;
+  margin-top: 16px;
+  margin-bottom: 8px;
+  flex-shrink: 0;
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
 }
 .avatar-preview-btn {
-  height: 92rpx;
-  justify-content: center;
-  align-items: center;
-  border-radius: 46rpx;
-}
-.avatar-preview-btn-save {
-  margin-right: 36rpx;
-  padding-left: 58rpx;
-  padding-right: 58rpx;
-  background-color: rgba(255, 255, 255, 0.94);
-}
-.avatar-preview-btn-change {
-  margin-left: 36rpx;
-  padding-left: 58rpx;
-  padding-right: 58rpx;
-}
-.avatar-preview-btn-text {
-  font-size: 30rpx;
-  font-weight: 600;
-}
-/* 白底按钮上的深色文字：预览遮罩恒为黑底、保存按钮恒为白底，两种皮肤都成立，故不随皮肤令牌变化 */
-.avatar-preview-btn-text-save {
-  color: #191d26;
-}
-.avatar-preview-btn-text-light {
-  color: #ffffff;
+  margin-left: 6px;
+  margin-right: 6px;
 }
 .field-row {
   flex-direction: row;
@@ -492,18 +467,6 @@ onUnload(disposeForm);
   width: 72px;
   height: 72px;
   border-radius: 20px;
-}
-.avatar-preview-actions-wide {
-  bottom: 64px;
-}
-.avatar-preview-btn-wide {
-  height: 48px;
-  padding-left: 34px;
-  padding-right: 34px;
-  border-radius: 24px;
-}
-.avatar-preview-btn-text-wide {
-  font-size: 16px;
 }
 .field-row-wide {
   height: 52px;

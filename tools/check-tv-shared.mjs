@@ -31,13 +31,16 @@ cases['batch-targets'] = async () => {
     await b.dispatch(buttons[0]); await b.dispatch(buttons[1]); assert.deepEqual(events, [], 'real empty guards retain the original business meaning');
     await b.dispatch(first(b, 'qt-checkbox')); assert.deepEqual(events, ['toggle'], 'checkbox click.stop toggles exactly once');
     await b.dispatch(first(b, 'qt-batch-bar-col-head')); assert.deepEqual(events, ['toggle', 'toggle']);
+    props.count = 3; await b.flush();
+    assert.equal(b.byClass('qt-checkbox-check').length, 1, 'select-all uses the shared check icon');
+    assert.equal(b.byClass('qt-checkbox-dot').length, 0);
     props.count = 2; await b.flush();
     assert.ok(!String(buttons[0].props.class).includes('qt-tv-skip'));
     await b.dispatch(buttons[0]); await b.dispatch(buttons[1]); await b.dispatch(buttons[2]);
     assert.deepEqual(events.slice(2), ['download', 'collect', 'cancel']);
-    assert.ok(px(b, first(b, 'qt-batch-bar-col-btn-text'), 'line-height') >= 27, 'TV batch text uses its actual readable line box');
+    assert.ok(px(b, first(b, 'qt-button-label'), 'line-height') >= 27, 'TV batch text uses its actual readable line box');
     b.tv.qtSetTvMode('touch'); await b.flush();
-    assert.equal(b.css(buttons[0]).height, undefined, 'same mounted touch column retains its original 40px CSS');
+    assert.equal(b.css(buttons[0]).height, '44px', 'same mounted touch column uses the shared button target');
   } finally { await b.close(); }
 };
 
@@ -61,7 +64,7 @@ cases['batch-bar-targets'] = async () => {
     assert.ok(px(b, first(b, 'qt-batch-bar-count'), 'line-height') >= 28);
     b.tv.qtSetTvMode('touch'); await b.flush();
     assert.equal(b.css(bar).height, undefined, 'touch uses its unchanged 60px md CSS host contract');
-    assert.equal(b.css(buttons[0]).height, undefined);
+    assert.equal(b.css(buttons[0]).height, '44px');
   } finally { await b.close(); }
 };
 
@@ -78,7 +81,7 @@ cases['segmented-targets'] = async () => {
     const mountedIds = targets.map(node => node.props['data-qt-tv-id']);
     assert.match(mountedIds[0], /^segment:[0-9]+:0$/, 'public segmented identity includes its mounted instance and choice');
     assert.match(mountedIds[1], /^segment:[0-9]+:1$/); assert.equal(new Set(mountedIds).size, 2);
-    const labels = b.byClass('seg-text');
+    const labels = b.byClass('qo-label');
     assert.equal(px(b, labels[0], 'line-height'), 27, 'TV segment label follows actual 20px floor × 1.35');
     assert.equal(b.css(labels[0]).color, '#d93c43', 'segmented selection stays red, independent of focus');
     await b.dispatch(targets[0]); assert.deepEqual(changed, []);
@@ -86,7 +89,7 @@ cases['segmented-targets'] = async () => {
     assert.equal(b.css(labels[1]).color, '#d93c43');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); assert.equal(px(b, labels[1], 'line-height'), 35);
     b.tv.qtSetTvMode('touch'); await b.flush();
-    assert.equal(b.css(targets[0]).height, undefined, 'touch still uses its original 36px wide segment CSS');
+    assert.equal(b.css(targets[0]).height, '37px', 'touch segment grows enough for the huge font and vertical padding');
     assert.equal(b.css(labels[1])['line-height'], undefined);
     assert.deepEqual(b.byClass('seg-item').map(node => node.props['data-qt-tv-id']), mountedIds, 'model/font/TV-to-touch updates preserve both mounted choice identities');
   } finally { await b.close(); }
@@ -188,8 +191,12 @@ cases['listen-drawer-budget'] = async () => {
     assert.equal(px(b, panel, 'width'), 424, 'short TV uses the shared drawer width, not 75 percent of the window');
     assert.equal(px(b, panel, 'padding-bottom'), 0, 'TV padding does not add native safe area after the whole drawer height');
     assert.equal(px(b, first(b, 'detail-header'), 'min-height'), 81, 'header reserves a 56px close control, 24px padding and divider');
-    assert.equal(first(b, 'detail-scroll').tag, 'scroll-view', 'original flex:1/min-height:0 native document remains the scroll owner');
-    assert.equal(px(b, panel, 'height'), 360, 'the side drawer owns one pane height');
+    assert.equal(first(b, 'detail-scroll').tag, 'scroll-view', 'the native document retains its own scroll position');
+    assert.equal(px(b, panel, 'max-height'), 216, 'the entire drawer stays within sixty percent of the pane');
+    const viewport = first(b, 'qps-viewport');
+    assert.equal(viewport.tag, 'scroll-view');
+    assert.ok(px(b, viewport, 'height') > 0 && px(b, viewport, 'height') <= 216);
+    assert.ok(px(b, first(b, 'detail-scroll'), 'height') + 81 <= 216);
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
     assert.equal(px(b, first(b, 'detail-header'), 'min-height'), 81);
     b.tv.qtSetTvMode('touch'); await b.flush();
@@ -305,7 +312,7 @@ cases['profile-tile-capacity'] = async () => {
     await b.mount('pages/profile/index.uvue');
     const tiles = b.byClass('tile'); assert.equal(tiles.length, 5);
     for (const tile of tiles) assert.ok(px(b, tile, 'width') >= 99, 'all TV tiles reserve the four-glyph recent title plus horizontal breathing room');
-    const collection = tiles.find(n => walk(n).some(child => String(child.props.class ?? '').split(' ').includes('tile-label') && text(child) === '收藏'));
+    const collection = tiles.find(n => walk(n).some(child => String(child.props.class ?? '').split(' ').includes('tile-label') && text(child) === '我的收藏'));
     b.tv.qtTvRefreshFocus(); assert.ok(b.tv.qtTvFocus(b.boundary.id(collection)));
     const before = b.routes.length; await b.boundary.remote('ok'); await b.boundary.remote('ok', 1);
     assert.equal(b.routes.length - before, 1); assert.equal(b.routes.at(-1).url, '/pages/collection/index');

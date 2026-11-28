@@ -208,7 +208,8 @@
       </view>
     </view>
     <!-- Mode is shared across orientations. Workspace owns its overlay controls. -->
-    <qt-player-bar v-if="showPlayerBar" @queue="queueOpen = true" />
+    <QtBroadcastBar v-if="showBroadcastBar" :above-tab="hasBottomTab" />
+    <qt-player-bar v-if="showPlayerBar && !broadcastActive" @queue="queueOpen = true" />
     <qt-playback-queue v-if="queueOpen" @close="queueOpen = false" />
     <view v-if="showDockTab && reservePlayerBar" class="qt-page-frame-dock" :style="dockSurfaceStyle" />
     <qt-mini-player v-if="!fullWidth && hostedRoute.length == 0 && !workspaceCoversPlayer" :above-tab="hasBottomTab" />
@@ -285,6 +286,8 @@ import { qtSwitchTab } from "@/uni_modules/qt-ui/composables/qt-nav";
 import { qtFont, qtFontDual, qtFontValuePx, fontScale } from "@/uni_modules/qt-ui/stores/font-scale";
 import { useSourceUpdateStore } from "@/stores/source-update";
 import { usePlayerStore } from "@/stores/player";
+import { useBroadcastStore } from "@/stores/broadcast";
+import QtBroadcastBar from "@/uni_modules/qt-ui/components/qt-broadcast-bar/qt-broadcast-bar.uvue";
 import { useMiniPlayerSettings } from "@/uni_modules/qt-ui/stores/mini-player";
 import { qtMiniDockReservePx, qtMiniDockTopPx } from "@/uni_modules/qt-ui/composables/mini-player-layout";
 import { qtTabBarFloatGapPx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
@@ -460,6 +463,9 @@ const showRail = computed((): boolean => layout.isWide && !fullWidth.value && ho
 
 /** Immersive playback pages and empty queues have no mini-player reservation. */
 const player = usePlayerStore();
+const broadcast = useBroadcastStore();
+const broadcastActive = computed((): boolean => broadcast.state != "idle");
+const showBroadcastBar = computed((): boolean => broadcastActive.value && (layout.isTv || (layout.isWide && miniSettings.mode == "docked")) && !fullWidth.value && hostedRoute.length == 0 && !workspaceCoversPlayer.value);
 const miniSettings = useMiniPlayerSettings();
 const workspaceCoversPlayer = computed((): boolean => hostedRoute.length == 0 && qtWideToolActive() && qtIsWideToolHost(currentRoute.value));
 const hasBottomTab = computed((): boolean => !layout.isWide && hostedRoute.length == 0 && (currentRoute.value == "/pages/home/index" || currentRoute.value == "/pages/profile/index"));
@@ -470,7 +476,7 @@ const showDockTab = computed((): boolean => hasBottomTab.value && miniSettings.m
 const showPlayerBar = computed((): boolean => (layout.isTv || miniSettings.mode == "docked") && layout.isWide && !fullWidth.value && player.current != null && hostedRoute.length == 0 && !workspaceCoversPlayer.value);
 
 // Hosted tools reserve space too: their visible dock belongs to the workspace.
-const reservePlayerBar = computed((): boolean => (layout.isTv || miniSettings.mode == "docked") && !fullWidth.value && player.current != null);
+const reservePlayerBar = computed((): boolean => !fullWidth.value && (layout.isTv || miniSettings.mode == "docked") && (broadcastActive.value || player.current != null));
 const dockSurfaceStyle = computed((): string => {
   const bottom = qtTabBarFloatGapPx() + layout.safeBottomPx;
   return "top:" + qtMiniDockTopPx(true) + "px;bottom:auto;height:" + (qtMiniDockReservePx(true) - bottom) + "px;background-color:" + theme.skin.surface + ";border-color:" + theme.skin.border + ";";
@@ -1229,8 +1235,7 @@ const snavStyle = computed((): string => {
   flex-shrink: 0;
   padding-left: 8rpx;
   padding-right: 24rpx;
-  border-bottom-width: 1px;
-  border-bottom-style: solid;
+  border-bottom-width: 0;
 }
 /* 返回键触摸区：88rpx（= 375dp 手机上的 44px，移动端最小舒适点击尺寸 iOS HIG）。
    图标 44rpx 居中放在这里，视觉上比原来 22rpx 明显大一档 */
@@ -1239,7 +1244,7 @@ const snavStyle = computed((): string => {
   height: 88rpx;
   align-items: center;
   justify-content: center;
-  border-radius: 28rpx;
+  border-radius: 20rpx;
 }
 .qt-page-frame-back-hover {
   background-color: rgba(127, 127, 127, 0.14);
@@ -1276,7 +1281,7 @@ const snavStyle = computed((): string => {
   height: 88rpx;
   align-items: center;
   justify-content: center;
-  border-radius: 28rpx;
+  border-radius: 20rpx;
 }
 .qt-page-frame-action-hover {
   background-color: rgba(127, 127, 127, 0.14);

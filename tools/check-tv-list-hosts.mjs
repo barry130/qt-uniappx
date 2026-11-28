@@ -69,7 +69,7 @@ function css(n) {
 async function flushVue() { for (let i = 0; i < 20; i++) await Promise.resolve(); await Vue.nextTick(); }
 export async function tvListHostFixture({ width = 1280, height = 720, platform = 'APP-ANDROID', savedMode = 'tv',
   initialStorage = {}, boundaryOverrides = {}, realFrame = false, routeOptions = {}, nativeAvailable = false,
-  television = false, files = {}, sdkOverrides = {} } = {}) {
+  television = false, files = {}, sdkOverrides = {}, nativeAudio = null } = {}) {
   const root = node('fixture-root'), cache = new Map(), storage = new Map(Object.entries(initialStorage));
   if (savedMode) storage.set('qt-tv-presentation', savedMode);
   const storageWrites = [], nativeCalls = [], routes = [], toastCalls = [], warnings = [], measurements = [], titles = [], ioCalls = [];
@@ -149,7 +149,12 @@ export async function tvListHostFixture({ width = 1280, height = 720, platform =
       tvCollect:() => [], tvHighlight:noop, tvActivate:noop, tvScroll:() => false, tvPresent:noop, tvBack:noop },
     'services/logger': { logWarn:noop, logWarnV:noop, logErrV:noop, logInfo:noop, logMsg:noop, logMsgErr:noop, logMsgWarn:noop, logSupported:() => false, logBytes:async () => 0 },
     'services/diag':{ qtDiag:noop }, 'services/toast':{ qtShowToast:value => toastCalls.push(value) },
-    'uni_modules/qt-stat':{ qtTrackPage:noop }, ...boundaryOverrides,
+    'uni_modules/qt-stat':{ qtTrackPage:noop },
+    'uni_modules/qt-audio-recognition': {
+      asrEngineSupported: () => false, asrModelFilesReady: () => false, asrStreamActive: () => false,
+      micCaptureSupported: () => false, micTapActive: () => false, asrStopStream: noop,
+    },
+    ...boundaryOverrides,
   };
   const fixtureVue = { ...Vue, vModelText:{ created(n, binding, vnode) { n.value = binding.value;
     n.addEventListener('input', event => vnode.props['onUpdate:modelValue']?.(event.detail?.value ?? n.value)); },
@@ -165,7 +170,7 @@ export async function tvListHostFixture({ width = 1280, height = 720, platform =
     if (request === 'pinia') return Pinia;
     if (request === '@dcloudio/uni-app') return Object.fromEntries(Object.entries(lifecycle).map(([key, callbacks]) => [
       'on' + key[0].toUpperCase() + key.slice(1), fn => { callbacks.push(fn); if (key === 'load') fn(routeOptions); } ]));
-    if (request === '@/uni_modules/qt-audio-player') return native;
+    if (request === '@/uni_modules/qt-audio-player') return nativeAudio ?? native;
     let path = request.startsWith('@/') ? resolve(ROOT, request.slice(2)) : request.startsWith('.') ? resolve(dirname(from), request) : resolve(ROOT, request);
     const key = relative(ROOT, path).replaceAll('\\', '/').replace(/\.(ts|uts|uvue)$/, '');
     if (overrides[key]) return overrides[key];
@@ -333,7 +338,7 @@ async function publicSortFocusCase(page, sameReference = false) {
   } finally { await b.close(); }
 }
 async function publicSelection(b) {
-  const enter = b.byClass('head-batch')[0] ?? b.byClass('whero-act').find(n => textOf(n) === '批量') ?? b.button('批量');
+  const enter = b.byClass('song-list-select')[0] ?? b.byClass('head-batch')[0] ?? b.byClass('whero-act').find(n => textOf(n) === '批量') ?? b.button('批量');
   await b.dispatch(enter); assert.equal(b.byClass('lite-actions').length, 0, 'batch state hides row actions');
   const before = b.player.playbackRevision(); await b.dispatch(b.byClass('lite-row').at(-1));
   assert.equal(b.player.playbackRevision(), before, 'batch selection remains separate from playback');
@@ -382,7 +387,7 @@ async function dailyCase() {
     assert.equal(b.byClass('picker-create').length, 1, 'public heart event opens exactly one real host picker');
     assert.equal(pushes(), beforeMore, 'picker does not bubble to row play');
     await b.dispatch(b.button('取消'));
-    const batch = b.byClass('head-batch')[0] ?? b.button('批量');
+    const batch = b.byClass('song-list-select')[0] ?? b.byClass('head-batch')[0] ?? b.button('批量');
     await b.dispatch(batch);
     const selecting = b.byClass('lite-row');
     assert.equal(b.byClass('lite-actions').length, 0, 'selection hides single-song actions');
@@ -590,7 +595,7 @@ async function radioCase() {
     assert.equal(b.player.playbackRevision() - before, 1, 'public upcoming row plays within actual FM queue once');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); geometry(b, 'song-item', 91, rows(b, 'song-item').length);
     b.tv.qtSetTvMode('touch'); await b.flush(); for (const host of rows(b, 'song-item')) assert.equal(b.css(host).height, undefined);
-    await b.dispatch(b.byClass('hero-btn').find(n => textOf(n).includes('停止'))); assert.equal(b.player.radioActive, false);
+    await b.dispatch(b.byClass('hero-btn').find(n => textOf(n).includes('退出 FM'))); assert.equal(b.player.radioActive, false);
     assert.equal(rows(b, 'song-item').length, 0, 'public stop leaves FM view and restores pre-session queue');
   } finally { await b.close(); }
 }

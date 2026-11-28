@@ -1,0 +1,345 @@
+<template>
+  <view class="lp-root" :style="rootStyle">
+    <view class="lp-header" :class="layout.isWide ? 'lp-header-wide' : ''">
+      <view class="lp-nav-side">
+        <QtButton label="返回" icon="chevron-left" size="sm" variant="ghost" @click="back" />
+      </view>
+      <text class="lp-heading" :style="ink + qtFontDual(29, 17)" :max-lines="1">{{ liveMode ? '广播电台' : '私人 FM' }}</text>
+      <view class="lp-nav-side lp-nav-end">
+        <QtButton :label="liveMode ? '换台' : layout.isWide ? '推荐设置' : '设置'" size="sm" variant="ghost" @click="browse" />
+      </view>
+    </view>
+    <scroll-view class="lp-scroll" direction="vertical">
+      <view class="lp-stage" :class="splitLayout ? 'lp-stage-split' : ''" :style="stageStyle">
+        <view class="lp-hero" :class="inlineIdentity ? 'lp-hero-inline' : ''" :style="heroStyle">
+          <view v-if="ready" class="lp-cover-wrap" :style="coverWrapStyle">
+            <image v-if="cover.length > 0" class="lp-cover" :style="coverStyle" :src="cover" :mode="liveMode ? 'aspectFit' : 'aspectFill'" />
+            <view v-else class="lp-cover lp-fallback" :style="coverStyle">
+              <QtIcon :name="liveMode ? 'headset' : 'music'" :size="layout.isWide ? 48 : inlineIdentity ? 64 : 96" :color="theme.skin.textSubtle" />
+            </view>
+          </view>
+          <view v-else class="lp-empty-symbol" :class="layout.isWide ? 'lp-empty-symbol-wide' : ''" :style="'background-color:' + theme.skin.accentSoft + ';'">
+            <QtIcon :name="liveMode ? 'headset' : 'music'" :size="layout.isWide ? 36 : 64" :color="theme.skin.accent" />
+          </view>
+          <view class="lp-identity" :style="identityStyle">
+            <view class="lp-state" :class="!inlineIdentity ? 'lp-state-centered' : ''">
+              <view v-if="ready" class="lp-indicator" :style="indicatorStyle" />
+              <text :style="muted + qtFontDual(22, 13)">{{ stateText }}</text>
+            </view>
+            <text class="lp-title" :class="[!inlineIdentity ? 'lp-text-centered' : '', layout.isWide ? 'lp-title-wide' : '']" :style="titleStyle">{{ title }}</text>
+            <text v-if="meta.length > 0" class="lp-meta" :class="[!inlineIdentity ? 'lp-text-centered' : '', layout.isWide ? 'lp-meta-wide' : '']" :style="muted + qtFontDual(24, 14)">{{ meta }}</text>
+          </view>
+        </view>
+        <view class="lp-body" :style="bodyStyle">
+          <view v-if="ready && liveMode" class="lp-program" :class="layout.isWide ? 'lp-program-wide' : ''" :style="sectionBorderStyle">
+            <text :style="muted + qtFontDual(22, 13)">{{ isPlaying ? '正在播出' : '当前节目' }}</text>
+            <text class="lp-program-title" :class="layout.isWide ? 'lp-program-title-wide' : ''" :style="(program.length > 0 ? ink : muted) + textSize(32, 21, 1.45)">{{ program.length > 0 ? program : '电台暂未提供节目单' }}</text>
+          </view>
+          <view v-else-if="ready" class="lp-progress">
+            <slider v-if="!layout.isTv" class="lp-slider" :min="0" :max="1000" :block-size="16" :value="progressValue" :disabled="!canSeek || player.duration <= 0" :activeColor="theme.skin.accent" :backgroundColor="theme.skin.border" :blockColor="theme.skin.accent" @touchstart="beginSeek" @touchcancel="cancelSeek" @change="seek" />
+            <view class="lp-progress-times">
+              <text :style="muted + qtFontDual(22, 13)">{{ time(player.progress) }}</text>
+              <text :style="muted + qtFontDual(22, 13)">{{ time(player.duration) }}</text>
+            </view>
+            <view v-if="layout.isTv" class="lp-actions">
+              <QtButton class="lp-action" label="后退 10 秒" variant="ghost" @click="seekBy(-10)" :disabled="!canSeek || player.duration <= 0" />
+              <QtButton class="lp-action" label="前进 10 秒" variant="ghost" @click="seekBy(10)" :disabled="!canSeek || player.duration <= 0" />
+            </view>
+          </view>
+          <view v-if="ready" class="lp-transport" :class="layout.isWide ? 'lp-transport-wide' : ''">
+            <QtButton class="lp-primary" :class="layout.isWide ? 'lp-transport-action-wide' : ''" :style="primaryStyle" :label="primaryLabel" :icon="liveMode && broadcast.state == 'error' ? 'refresh' : isPlaying ? 'pause' : 'play'" :disabled="busy" @click="toggle" />
+            <QtButton v-if="liveMode" class="lp-secondary" :class="layout.isWide ? 'lp-transport-action-wide' : ''" :label="liked ? '取消收藏' : '收藏电台'" :icon="liked ? 'heart-fill' : 'heart'" variant="outline" @click="collect" />
+            <QtButton v-else class="lp-secondary" :class="layout.isWide ? 'lp-transport-action-wide' : ''" label="下一首" icon="skip-forward" variant="outline" :disabled="radio.advancing" @click="next" />
+          </view>
+          <view v-if="message.length > 0" class="lp-feedback" :style="feedbackStyle">
+            <view class="lp-feedback-head">
+              <view class="lp-feedback-summary">
+                <QtIcon class="lp-feedback-icon" name="alert" :size="layout.isWide ? 17 : 30" :color="theme.skin.danger" />
+                <text class="lp-feedback-label" :style="ink + textSize(24, 14, 1.5)">{{ messageSummary }}</text>
+              </view>
+              <QtButton v-if="hasMessageDetails" class="lp-details-button" :label="detailsOpen ? '收起详情' : '查看详情'" size="sm" variant="ghost" @click="detailsOpen = !detailsOpen" />
+            </view>
+            <text v-if="hasMessageDetails && detailsOpen" class="lp-message" :class="layout.isWide ? 'lp-message-wide' : ''" :style="muted + textSize(23, 14, 1.55)">{{ message }}</text>
+          </view>
+          <template v-if="ready && liveMode">
+            <view class="lp-volume" :class="layout.isWide ? 'lp-volume-wide' : ''">
+              <view class="lp-volume-row" :class="layout.isWide ? 'lp-volume-row-wide' : ''">
+                <QtIcon :name="broadcast.volume > 0 ? 'volume' : 'volume-mute'" :size="layout.isWide ? 18 : 32" :color="theme.skin.textMuted" />
+                <text v-if="layout.isTv" class="lp-volume-label" :style="muted + qtFontDual(24, 14)">音量</text>
+                <slider v-else class="lp-volume-slider" :class="layout.isWide ? 'lp-volume-slider-wide' : ''" :min="0" :max="100" :block-size="16" :activeColor="theme.skin.accent" :backgroundColor="theme.skin.border" :blockColor="theme.skin.accent" :value="Math.round(broadcast.volume * 100)" @change="volume" />
+                <text class="lp-volume-value" :style="muted + qtFontDual(23, 14)">{{ Math.round(broadcast.volume * 100) + '%' }}</text>
+              </view>
+              <view v-if="layout.isTv" class="lp-actions">
+                <QtButton class="lp-action" label="音量 −" variant="ghost" @click="adjustVolume(-0.05)" />
+                <QtButton class="lp-action" label="音量 +" variant="ghost" @click="adjustVolume(0.05)" />
+              </view>
+            </view>
+            <view class="lp-live-foot">
+              <text class="lp-live-note" :style="muted + textSize(22, 13, 1.5)">恢复收听时将回到实时直播</text>
+              <QtButton label="停止广播" size="sm" variant="ghost" @click="stopBroadcast" />
+            </view>
+            <view class="lp-caption-card" :style="captionCardStyle">
+              <view class="lp-caption-head">
+                <view class="lp-caption-title" :class="layout.isWide ? 'lp-caption-title-wide' : ''">
+                  <QtIcon class="lp-caption-icon" name="type" :size="layout.isWide ? 18 : 32" :color="captions.enabled ? theme.skin.accent : theme.skin.textMuted" />
+                  <text class="lp-caption-label" :style="ink + qtFontDual(27, 16)">实时字幕</text>
+                </view>
+                <QtButton class="lp-caption-button" :class="layout.isWide ? 'lp-transport-action-wide' : ''" :label="captions.busy ? '取消准备' : captions.enabled ? '关闭字幕' : '开启字幕'" :disabled="broadcast.state == 'error' && !captions.enabled && !captions.busy" variant="outline" size="sm" @click="captions.toggle()" />
+              </view>
+              <text class="lp-caption-text" :class="layout.isWide ? 'lp-caption-text-wide' : ''" :style="captions.text.length > 0 ? ink + textSize(30, 18, 1.65) : muted + textSize(24, 14, 1.6)">{{ captions.text.length > 0 ? captions.text : captions.hint }}</text>
+              <view class="lp-caption-footer" :class="layout.isWide ? 'lp-caption-footer-wide' : ''" :style="sectionBorderStyle">
+                <text class="lp-caption-note" :style="muted + textSize(22, 13, 1.5)">字幕可同步到桌面歌词</text>
+                <QtButton class="lp-caption-desktop" label="桌面歌词设置" size="sm" variant="ghost" @click="qtRailNavigate('/pages/desktop-lyric/index')" />
+              </view>
+            </view>
+          </template>
+          <template v-else-if="ready">
+            <view class="lp-tools">
+              <QtButton class="lp-action" :label="liked ? '已收藏' : '收藏'" :icon="liked ? 'heart-fill' : 'heart'" size="sm" variant="ghost" @click="collect" />
+              <QtButton class="lp-action" label="歌词与播放风格" size="sm" variant="ghost" @click="lyrics" />
+              <QtButton v-if="dlnaSupported()" class="lp-action" label="投屏" size="sm" variant="ghost" @click="openDlna" />
+              <QtButton v-if="!radio.accountMode" class="lp-action" label="不喜欢" size="sm" variant="ghost" @click="dislike" />
+            </view>
+            <view v-if="upcoming.length > 0" class="lp-upcoming" :class="layout.isWide ? 'lp-upcoming-wide' : ''" :style="sectionBorderStyle">
+              <text class="lp-section" :style="ink + qtFontDual(26, 15)">接下来</text>
+              <view v-for="(song, index) in upcoming" :key="index" class="lp-next" :class="layout.isWide ? 'lp-next-wide' : ''">
+                <text class="lp-next-number" :class="layout.isWide ? 'lp-next-number-wide' : ''" :style="muted + qtFontDual(23, 13)">{{ index + 1 }}</text>
+                <view class="lp-next-info">
+                  <text :style="ink + qtFontDual(26, 15)" :max-lines="1">{{ song.name }}</text>
+                  <text class="lp-next-singer" :style="muted + qtFontDual(22, 13)" :max-lines="1">{{ song.singer }}</text>
+                </view>
+              </view>
+            </view>
+            <text v-if="radio.exhausted && upcoming.length == 0" class="lp-note" :style="muted + textSize(24, 14, 1.5)">这轮推荐已播到最后一首，可返回推荐设置重新开始。</text>
+            <QtButton class="lp-exit" label="退出 FM" variant="ghost" size="sm" @click="exitFm" />
+          </template>
+          <view v-else class="lp-empty">
+            <text class="lp-empty-hint" :style="muted + textSize(26, 15, 1.6)">{{ liveMode ? '选一个喜欢的电台，开始收听。' : broadcast.state != 'idle' ? '当前广播正在独立播放，可前往广播播放页。' : '选择推荐来源，开启属于你的音乐时光。' }}</text>
+            <QtButton class="lp-exit" :label="liveMode ? '选择电台' : broadcast.state != 'idle' ? '打开广播播放页' : '选择推荐'" @click="emptyAction" />
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import { usePlayerStore } from "@/stores/player";
+import { useRadioStore } from "@/stores/radio";
+import { useBroadcastStore } from "@/stores/broadcast";
+import type { Song } from "@/types/music";
+import { useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtCanTwoColumn, qtContentWidth } from "@/uni_modules/qt-ui/composables/use-qt-widths";
+import { qtFontDual, qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale";
+import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
+import { qtListeningBack, qtOpenListeningRoute } from "@/uni_modules/qt-ui/composables/listening-navigation";
+import { qtRailNavigate } from "@/uni_modules/qt-ui/composables/qt-nav";
+import { dlnaSupported, openDlna, dlnaUiState } from "@/services/dlna";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
+import { broadcastCaptions as captions } from "@/services/broadcast-captions";
+
+const props = defineProps<{ kind: string }>();
+const player = usePlayerStore();
+const radio = useRadioStore();
+const broadcast = useBroadcastStore();
+const theme = useThemeStore();
+const layout = useQtLayout();
+const cast = dlnaUiState();
+const canSeek = computed((): boolean => cast.state.value == null || cast.state.value!.target != "dlna" || cast.state.value!.canSeek);
+const liveMode = computed((): boolean => props.kind == "broadcast");
+const ready = computed((): boolean => liveMode.value ? broadcast.stationId.length > 0 : radio.active && radio.queueClaimed && player.radioActive && player.current != null && broadcast.state == "idle");
+const ink = computed((): string => "color:" + theme.skin.text + ";");
+const muted = computed((): string => "color:" + theme.skin.textMuted + ";");
+const rootStyle = computed((): string => {
+  const info = uni.getWindowInfo();
+  const top = layout.paneTop > 0 ? 0 : Math.max(0, info.statusBarHeight);
+  return "padding-top:" + top + "px;padding-bottom:" + layout.safeBottomPx + "px;background-color:" + theme.skin.background + ";";
+});
+const contentWidth = computed((): number => Math.max(0, qtContentWidth(layout.isWide ? "detail" : "full") - (layout.isWide ? 0 : qtRpx(56))));
+const splitLayout = computed((): boolean => ready.value && layout.isWide && qtCanTwoColumn("aside", contentWidth.value, 32));
+const inlineIdentity = computed((): boolean => ready.value && liveMode.value && !splitLayout.value);
+const heroWidth = computed((): number => splitLayout.value ? Math.floor(contentWidth.value * 0.36) : contentWidth.value);
+const bodyWidth = computed((): number => splitLayout.value ? contentWidth.value - heroWidth.value - 32 : contentWidth.value);
+const stageStyle = computed((): string => "width:" + contentWidth.value + "px;" + (layout.isWide ? "padding-top:28px;padding-bottom:32px;" : ""));
+const heroStyle = computed((): string => "width:" + heroWidth.value + "px;" + (splitLayout.value ? "margin-right:32px;margin-bottom:0px;" : layout.isWide ? "margin-bottom:24px;" : ""));
+const bodyStyle = computed((): string => "width:" + bodyWidth.value + "px;");
+const coverWidth = computed((): number => {
+  if (inlineIdentity.value) return Math.min(layout.isWide ? 88 : qtRpx(176), heroWidth.value * 0.28);
+  return Math.min(heroWidth.value, layout.isWide ? 240 : qtRpx(layout.isShort ? 240 : 320), layout.paneHeight * 0.28);
+});
+const coverGap = computed((): number => layout.isWide ? 20 : qtRpx(28));
+const coverWrapStyle = computed((): string => inlineIdentity.value ? "margin-right:" + coverGap.value + "px;" : "margin-bottom:" + coverGap.value + "px;");
+const identityStyle = computed((): string => "width:" + Math.max(0, heroWidth.value - (inlineIdentity.value ? coverWidth.value + coverGap.value : 0)) + "px;");
+const coverStyle = computed((): string => {
+  const width = coverWidth.value;
+  return "width:" + width + "px;height:" + width + "px;background-color:" + theme.skin.surface + ";" + (layout.isWide ? "border-radius:12px;" : "");
+});
+const titleStyle = computed((): string => ink.value + textSize(36, 25, 1.35));
+const indicatorStyle = computed((): string => "background-color:" + (liveMode.value && broadcast.state == "error" ? theme.skin.danger : isPlaying.value ? theme.skin.accent : theme.skin.textSubtle) + ";" + (layout.isWide ? "width:6px;height:6px;margin-right:8px;border-radius:3px;" : ""));
+const primaryStyle = computed((): string => {
+  const gap = layout.isWide ? 12 : qtRpx(16);
+  const minimum = qtFontValuePx(layout.isWide ? 16 : qtRpx(26)) * 6 + (layout.isWide ? 64 : qtRpx(92));
+  return "min-width:" + Math.min(Math.max(0, bodyWidth.value - gap), minimum) + "px;margin-right:" + gap + "px;";
+});
+const sectionBorderStyle = computed((): string => "border-top-color:" + theme.skin.divider + ";");
+const feedbackStyle = computed((): string => "background-color:" + theme.skin.dangerSoft + ";" + (layout.isWide ? "padding:12px 16px;border-radius:12px;margin-top:12px;" : ""));
+const captionCardStyle = computed((): string => "background-color:" + theme.skin.surface + ";border-color:" + theme.skin.border + ";" + (layout.isWide ? "padding:20px;border-radius:12px;margin-top:20px;" : ""));
+const title = computed((): string => {
+  if (liveMode.value) return broadcast.stationName.length > 0 ? broadcast.stationName : "广播已停止";
+  if (broadcast.state != "idle") return "正在收听广播";
+  return ready.value && player.current != null ? player.current!.name : radio.loading ? "正在准备私人 FM…" : "私人 FM 尚未开始";
+});
+const cover = computed((): string => liveMode.value ? broadcast.currentStation?.cover ?? "" : player.current != null ? player.coverOf(player.current!) : "");
+const program = computed((): string => broadcast.currentStation?.currentProgram ?? "");
+const meta = computed((): string => {
+  if (!liveMode.value) return ready.value && player.current != null ? player.current!.singer + (player.current!.album.length > 0 ? " · " + player.current!.album : "") : "";
+  const station = broadcast.currentStation;
+  return station == null ? "" : [station.region, broadcast.lineName].filter((item: string): boolean => item.length > 0).join(" · ");
+});
+const stateText = computed((): string => liveMode.value ? broadcast.state == "playing" ? "直播中" : broadcast.statusText : ready.value ? player.playing ? "正在收听" : "已暂停" : "私人 FM");
+const message = computed((): string => liveMode.value ? broadcast.state == "error" ? broadcast.error : "" : radio.error);
+const detailsOpen = ref(false);
+const messageSummary = computed((): string => {
+  const value = message.value;
+  if (value.length <= 72 && /[\u4e00-\u9fff]/.test(value) && !/Exception|Error|java\.|androidx\.|https?:\/\//i.test(value)) return value;
+  return liveMode.value ? "暂时无法播放，可重新连接或换台。" : "推荐暂时遇到问题，可稍后到推荐设置重试。";
+});
+const hasMessageDetails = computed((): boolean => message.value.length > 0 && messageSummary.value != message.value);
+watch((): string => props.kind + ":" + (liveMode.value ? broadcast.stationId : player.current != null ? player.current!.platform + ":" + player.current!.id : "") + ":" + message.value, (): void => { detailsOpen.value = false; });
+const isPlaying = computed((): boolean => liveMode.value ? broadcast.state == "playing" : player.playing);
+const busy = computed((): boolean => liveMode.value && broadcast.state == "loading");
+const primaryLabel = computed((): string => liveMode.value && broadcast.state == "error" ? "重新连接" : busy.value ? "正在连接…" : isPlaying.value ? "暂停" : "继续收听");
+const liked = computed((): boolean => liveMode.value ? broadcast.isFavorite(broadcast.stationId) : player.current != null && player.isLiked(player.current!));
+const progressValue = computed((): number => player.duration > 0 ? Math.round(Math.max(0, Math.min(1, player.progress / player.duration)) * 1000) : 0);
+const upcoming = computed((): Song[] => ready.value && !liveMode.value ? player.queue.slice(player.currentIndex() + 1, player.currentIndex() + 4) : []);
+function textSize(compactRpx: number, widePx: number, leading: number): string {
+  const pixels = qtFontValuePx(layout.isWide ? widePx : qtRpx(compactRpx));
+  return qtFontDual(compactRpx, widePx) + "line-height:" + Math.ceil(pixels * leading) + "px;";
+}
+function back(): void { qtListeningBack(liveMode.value ? "/pages/broadcast/index" : "/pages/radio/index"); }
+function browse(): void { qtRailNavigate(liveMode.value ? "/pages/broadcast/index" : "/pages/radio/index"); }
+function emptyAction(): void {
+  if (!liveMode.value && broadcast.state != "idle") qtOpenListeningRoute("/pages/broadcast/player");
+  else browse();
+}
+function toggle(): void {
+  if (!ready.value || busy.value) return;
+  if (!liveMode.value) { player.toggle(); return; }
+  if (broadcast.state == "error") broadcast.retry();
+  else if (broadcast.state == "playing") broadcast.pause();
+  else broadcast.resume();
+}
+function collect(): void {
+  if (!ready.value) return;
+  if (liveMode.value) { const station = broadcast.currentStation; if (station != null) broadcast.toggleFavorite(station); }
+  else if (ready.value && player.current != null) player.showPlaylistPickerFor(player.current!);
+}
+function next(): void { if (ready.value) void radio.next(); }
+function dislike(): void { if (ready.value && !radio.accountMode && !radio.advancing && player.current != null) void radio.dislike(player.current!); }
+function exitFm(): void { if (ready.value) { radio.stop(true); back(); } }
+function stopBroadcast(): void { broadcast.stop(); }
+function lyrics(): void { if (ready.value) qtOpenListeningRoute("/pages/player/index?lyrics=1"); }
+function volume(event: UniSliderChangeEvent): void { broadcast.setVolume(event.detail.value / 100); }
+function adjustVolume(delta: number): void { broadcast.setVolume(broadcast.volume + delta); }
+let seekKey = "";
+function trackKey(): string { return player.current == null ? "" : player.current!.platform + ":" + player.current!.id + ":" + player.playbackRevision(); }
+function beginSeek(): void { seekKey = trackKey(); }
+function cancelSeek(): void { seekKey = "cancelled"; }
+function seek(event: UniSliderChangeEvent): void {
+  const valid = seekKey.length == 0 || seekKey == trackKey();
+  seekKey = "";
+  if (valid && ready.value && canSeek.value && player.duration > 0) player.seek(Math.max(0, Math.min(1000, event.detail.value)) / 1000 * player.duration);
+}
+function seekBy(delta: number): void { if (ready.value && canSeek.value && player.duration > 0) player.seek(Math.max(0, Math.min(player.duration, player.progress + delta))); }
+function time(value: number): string { const seconds = Math.max(0, Math.floor(value)); return Math.floor(seconds / 60) + ":" + (seconds % 60 < 10 ? "0" : "") + seconds % 60; }
+</script>
+
+<style>
+.lp-root { flex: 1; height: 100%; }
+.lp-header { flex-direction: row; align-items: center; padding: 8rpx 16rpx; flex-shrink: 0; }
+.lp-header-wide { padding: 8px 20px; }
+.lp-nav-side { flex: 1; flex-direction: row; min-width: 0; }
+.lp-nav-end { justify-content: flex-end; }
+.lp-heading { flex: 1.4; min-width: 0; text-align: center; font-weight: 600; }
+.lp-scroll { flex: 1; min-height: 0; }
+.lp-stage { align-self: center; align-items: center; padding-top: 24rpx; padding-bottom: 48rpx; }
+.lp-stage-split { flex-direction: row; align-items: flex-start; }
+.lp-hero { align-items: center; flex-shrink: 0; margin-bottom: 40rpx; }
+.lp-hero-inline { flex-direction: row; }
+.lp-cover-wrap { flex-shrink: 0; }
+.lp-cover { border-radius: 24rpx; }
+.lp-fallback { align-items: center; justify-content: center; }
+.lp-empty-symbol { width: 112rpx; height: 112rpx; border-radius: 32rpx; align-items: center; justify-content: center; margin-bottom: 32rpx; }
+.lp-empty-symbol-wide { width: 64px; height: 64px; border-radius: 20px; margin-bottom: 20px; }
+.lp-identity { min-width: 0; }
+.lp-body { flex-shrink: 0; min-width: 0; }
+.lp-state { flex-direction: row; align-items: center; }
+.lp-state-centered { justify-content: center; }
+.lp-indicator { width: 12rpx; height: 12rpx; border-radius: 6rpx; margin-right: 12rpx; flex-shrink: 0; }
+.lp-title { margin-top: 12rpx; font-weight: 600; }
+.lp-title-wide { margin-top: 8px; }
+.lp-meta { margin-top: 12rpx; }
+.lp-meta-wide { margin-top: 8px; }
+.lp-text-centered { text-align: center; }
+.lp-program { border-top-width: 1px; border-top-style: solid; padding-top: 28rpx; }
+.lp-program-wide { padding-top: 16px; }
+.lp-program-title { margin-top: 10rpx; font-weight: 600; }
+.lp-program-title-wide { margin-top: 8px; }
+.lp-transport { flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 32rpx; }
+.lp-transport-wide { margin-top: 20px; }
+.lp-primary { flex-grow: 2; margin-right: 16rpx; margin-bottom: 12rpx; }
+.lp-secondary { flex-grow: 1; margin-bottom: 12rpx; }
+.lp-transport-action-wide { margin-bottom: 8px; }
+.lp-feedback { margin-top: 16rpx; padding: 20rpx 24rpx; border-radius: 20rpx; }
+.lp-feedback-head { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.lp-feedback-summary { flex-direction: row; align-items: flex-start; flex: 1; min-width: 0; }
+.lp-feedback-icon { flex-shrink: 0; margin-top: 4rpx; margin-right: 12rpx; }
+.lp-feedback-label { flex: 1; min-width: 0; }
+.lp-details-button { align-self: flex-end; }
+.lp-message { margin-top: 16rpx; }
+.lp-message-wide { margin-top: 12px; }
+.lp-actions { flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 16rpx; }
+.lp-action { margin-right: 12rpx; margin-bottom: 12rpx; }
+.lp-tools { flex-direction: row; flex-wrap: wrap; margin-top: 12rpx; }
+.lp-progress { padding-top: 4rpx; }
+.lp-slider { align-self: stretch; margin: 0; }
+.lp-progress-times { flex-direction: row; justify-content: space-between; margin-top: 4rpx; }
+.lp-volume { margin-top: 24rpx; }
+.lp-volume-wide { margin-top: 16px; }
+.lp-volume-row { flex-direction: row; align-items: center; min-height: 88rpx; }
+.lp-volume-row-wide { min-height: 44px; }
+.lp-volume-label { flex: 1; margin-left: 12rpx; }
+.lp-volume-slider { flex: 1; margin: 0 24rpx; }
+.lp-volume-slider-wide { margin: 0 16px; }
+.lp-volume-value { flex-shrink: 0; text-align: right; }
+.lp-live-foot { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.lp-live-note { flex: 1; min-width: 0; margin-right: 12rpx; }
+.lp-caption-card { margin-top: 40rpx; padding: 28rpx; border-width: 1px; border-style: solid; border-radius: 24rpx; }
+.lp-caption-head { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.lp-caption-title { flex-direction: row; align-items: center; margin-right: 12rpx; margin-bottom: 12rpx; }
+.lp-caption-title-wide { margin-right: 12px; margin-bottom: 8px; }
+.lp-caption-icon { margin-right: 12rpx; }
+.lp-caption-label { font-weight: 600; }
+.lp-caption-button { margin-bottom: 12rpx; }
+.lp-caption-text { margin-top: 12rpx; }
+.lp-caption-text-wide { margin-top: 8px; }
+.lp-caption-footer { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; border-top-width: 1px; border-top-style: solid; margin-top: 28rpx; padding-top: 16rpx; }
+.lp-caption-footer-wide { margin-top: 20px; padding-top: 12px; }
+.lp-caption-note { margin-right: 12rpx; }
+.lp-caption-desktop { align-self: flex-start; }
+.lp-note { margin-top: 24rpx; }
+.lp-upcoming { margin-top: 24rpx; padding-top: 28rpx; border-top-width: 1px; border-top-style: solid; }
+.lp-upcoming-wide { margin-top: 20px; padding-top: 20px; }
+.lp-section { font-weight: 600; }
+.lp-next { flex-direction: row; align-items: center; margin-top: 24rpx; }
+.lp-next-wide { margin-top: 16px; }
+.lp-next-number { width: 44rpx; flex-shrink: 0; }
+.lp-next-number-wide { width: 28px; }
+.lp-next-info { flex: 1; min-width: 0; }
+.lp-next-singer { margin-top: 6rpx; }
+.lp-exit { align-self: center; margin-top: 24rpx; margin-bottom: 12rpx; }
+.lp-empty { align-items: center; }
+.lp-empty-hint { text-align: center; }
+</style>

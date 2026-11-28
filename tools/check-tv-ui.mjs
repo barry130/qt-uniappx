@@ -8,6 +8,7 @@ import { listFixture } from './check-tv-list-hosts.mjs';
 // Only window/storage/native data are fixture boundaries; no private handlers are invoked.
 const UI = 'uni_modules/qt-ui/components/';
 const cases = {};
+const walk = node => node == null ? [] : [node, ...node.children.flatMap(walk)];
 function first(b, name) { return b.byClass(name)[0]; }
 function px(b, node, property) { return Number.parseFloat(b.css(node)[property] ?? '0'); }
 
@@ -248,18 +249,21 @@ cases['confirm-density'] = async () => {
     await b.flush();
     assert.equal(px(b, first(b, 'qc-card'), 'width'), 560, 'TV confirmation has a readable dialog width, not the phone-sized 320px card');
     for (const button of b.byClass('qc-btn')) assert.equal(px(b, button, 'height'), 56);
-    assert.ok(b.byClass('qt-tv-scroll').includes(first(b, 'qc-content-scroll')), 'long confirmation prose is a readonly remote scroll target');
+    assert.ok(b.byClass('qt-tv-scroll').includes(first(b, 'qps-viewport')), 'long confirmation prose is inside a readonly remote scroll target');
     assert.ok(px(b, first(b, 'qc-content'), 'line-height') >= 29);
     b.fonts.useFontScaleStore().setTier('huge'); b.setWindow({ windowWidth: 480, windowHeight: 360 }); await b.clock.runTimers(1000); await b.flush();
     assert.equal(px(b, first(b, 'qc-card'), 'width'), 424, 'short TV window retains 28px horizontal dialog gutters');
-    const viewport = px(b, first(b, 'qc-content-scroll'), 'max-height');
-    assert.ok(viewport >= 80 && viewport <= 180, 'large short-window body stays readable and leaves the fixed buttons on screen');
-    const title = first(b, 'qc-title'), body = first(b, 'qc-content-scroll'), buttons = first(b, 'qc-btns');
+    const viewport = first(b, 'qps-viewport');
+    assert.equal(viewport.tag, 'scroll-view');
+    assert.equal(viewport.props['data-qt-tv-id'], 'confirm-document');
+    assert.ok(px(b, viewport, 'height') > 0 && px(b, viewport, 'height') <= 214);
+    assert.equal(px(b, first(b, 'qc-card'), 'max-height'), 216);
+    const title = first(b, 'qc-title');
     const titleLine = px(b, title, 'line-height');
     assert.ok(titleLine >= 39, 'huge TV confirmation title has a real enlarged line box');
-    const fixed = 2 * titleLine + (px(b, title, 'margin-top') || 22) + (px(b, body, 'margin-top') || 11)
-      + (px(b, body, 'margin-bottom') || 20) + (px(b, buttons, 'margin-top') || 20) + 56 + 2;
-    assert.ok(viewport + fixed <= 328, 'two-line title, full content viewport, fixed buttons and vertical gutters all fit the 360px TV window');
+    for (const name of ['qc-title', 'qc-content-scroll', 'qc-btns']) {
+      assert.ok(walk(viewport).includes(first(b, name)), 'whole confirmation scrolls without clipping ' + name);
+    }
     await b.dispatch(b.byClass('qc-btn')[0]); assert.equal(await pending, false);
     b.tv.qtSetTvMode('touch'); await b.flush();
     const second = b.load('services/confirm.ts').qtConfirm({ title: '触控确认', content: '原有布局' }); await b.flush();
@@ -307,16 +311,18 @@ cases['action-sheet-budget'] = async () => {
   try {
     await b.mount(UI + 'qt-action-sheet/qt-action-sheet.uvue', { visible: true, title: '选择操作',
       actions: [{ name: '播放' }, { name: '收藏到歌单' }] }, false);
-    assert.equal(px(b, first(b, 'as-list'), 'height'), 154, 'unmeasured TV menu budgets both actual 76px rows and divider pixels');
+    assert.equal(px(b, first(b, 'qps-viewport'), 'height'), 249, 'first-frame TV menu includes its 85px header and two 76px rows with 12px list padding');
+    assert.equal(first(b, 'qps-viewport').props.direction, 'none');
     b.fonts.useFontScaleStore().setTier('huge');
     b.setWindow({ windowWidth: 480, windowHeight: 360 }); await b.clock.runTimers(1000); await b.flush();
-    const height = px(b, first(b, 'as-list'), 'height');
-    assert.ok(height >= 80 && height <= 152, 'short huge TV menus retain scroll room after the actual header and full cancel');
-    assert.equal(first(b, 'as-list').props['data-qt-tv-id'], 'action-sheet-list');
+    const height = px(b, first(b, 'qps-viewport'), 'height');
+    assert.equal(height, 148, 'short TV menus scroll the title and rows while reserving the fixed cancel action');
+    assert.equal(first(b, 'qps-viewport').props.direction, 'vertical');
+    assert.equal(first(b, 'qps-viewport').props['data-qt-tv-id'], 'action-sheet-list');
     const optionIds = b.byClass('qo').map(node => node.props['data-qt-tv-id']);
     assert.deepEqual(optionIds, ['action-sheet-item:0', 'action-sheet-item:1']);
     b.tv.qtSetTvMode('touch'); await b.flush();
-    assert.equal(px(b, first(b, 'as-list'), 'height') < 154, true, 'ordinary menu restores its original wrapped estimates');
+    assert.ok(px(b, first(b, 'qps-viewport'), 'height') <= 216 - px(b, first(b, 'as-cancel'), 'height'), 'touch mode also reserves its own cancel height within the same cap');
   } finally { await b.close(); }
 };
 

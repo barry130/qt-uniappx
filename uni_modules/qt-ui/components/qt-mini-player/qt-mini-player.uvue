@@ -1,6 +1,6 @@
 <template>
   <view
-    v-if="player.current != null && !layout.isTv && (settings.mode != 'docked' || !layout.isWide) && sheetHidden"
+    v-if="hasPlayback && !layout.isTv && (settings.mode != 'docked' || !layout.isWide) && sheetHidden"
     class="mini-player-host"
     :style="hostStyle"
   >
@@ -20,16 +20,20 @@
       :class="layout.isWide ? 'fab-inner-wide' : ''"
       :style="fabSizeStyle + 'background-color:' + theme.skin.mediaSurface + ';border-color:' + theme.skin.mediaBorder + ';'"
     >
-      <view class="fab-cover-spin" :class="layout.isWide ? 'fab-cover-spin-wide' : ''" :style="fabSizeStyle + discStyle">
-        <image class="fab-cover" :class="layout.isWide ? 'fab-cover-wide' : ''" :style="fabSizeStyle + 'background-color:' + theme.skin.coverPlaceholder + ';'" :src="currentCover()" mode="aspectFill" @error="onCoverError" />
+      <view class="fab-cover-spin" :class="layout.isWide ? 'fab-cover-spin-wide' : ''" :style="fabSizeStyle + coverRotationStyle">
+        <image v-if="currentCover().length > 0" class="fab-cover" :class="layout.isWide ? 'fab-cover-wide' : ''" :style="fabSizeStyle + 'background-color:' + theme.skin.coverPlaceholder + ';'" :src="currentCover()" :mode="liveMode ? 'aspectFit' : 'aspectFill'" @error="onCoverError" />
+        <view v-else class="mini-cover-fallback" :style="'background-color:' + theme.skin.accentSoft + ';'">
+          <QtIcon :name="liveMode ? 'headset' : 'music'" :size="layout.isWide ? 34 : 56" :color="theme.skin.accent" />
+        </view>
       </view>
       <view
         class="fab-state"
         :class="layout.isWide ? 'fab-state-wide' : ''"
-        :style="fabStateStyle + 'background-color:' + (player.playing ? theme.skin.mediaControl : theme.skin.mediaScrim) + ';'"
+        :style="fabStateStyle + 'background-color:' + (playing ? theme.skin.mediaControl : theme.skin.mediaScrim) + ';'"
         @click.stop="onBallStateClick"
       >
-        <QtIcon :name="player.playing ? 'pause' : 'play'" :size="layout.isWide ? 20 : 26" :color="theme.skin.mediaText" />
+        <QtLoading v-if="liveMode && broadcast.state == 'loading'" :visible="true" :size="layout.isWide ? 16 * 750 / layout.windowWidth : 26" :color="theme.skin.mediaText" />
+        <QtIcon v-else :name="toggleIcon" :size="layout.isWide ? 20 : 26" :color="theme.skin.mediaText" />
       </view>
     </view>
 
@@ -39,9 +43,9 @@
       :class="isDocked ? 'mini-player-inner-docked' : (layout.isWide ? 'mini-player-inner-wide' : '')"
       :style="stripStyle"
     >
-      <view class="mini-cover-wrap" :class="isDocked ? 'mini-cover-wrap-docked' : (layout.isWide ? 'mini-cover-wrap-wide' : '')" :style="coverSizeStyle + discStyle">
-        <image v-if="currentCover().length > 0" class="mini-cover" :class="isDocked ? 'mini-cover-docked' : (layout.isWide ? 'mini-cover-wide' : '')" :style="coverSizeStyle + 'background-color:' + theme.skin.coverPlaceholder + ';'" :src="currentCover()" mode="aspectFill" @error="onCoverError" />
-        <view v-else class="mini-cover-fallback" :style="'background-color:' + theme.skin.accentSoft + ';'"><QtIcon name="music" :size="layout.isWide ? 22 : 36" :color="theme.skin.accent" /></view>
+      <view class="mini-cover-wrap" :class="isDocked ? 'mini-cover-wrap-docked' : (layout.isWide ? 'mini-cover-wrap-wide' : '')" :style="coverSizeStyle + coverRotationStyle">
+        <image v-if="currentCover().length > 0" class="mini-cover" :class="isDocked ? 'mini-cover-docked' : (layout.isWide ? 'mini-cover-wide' : '')" :style="coverSizeStyle + 'background-color:' + theme.skin.coverPlaceholder + ';'" :src="currentCover()" :mode="liveMode ? 'aspectFit' : 'aspectFill'" @error="onCoverError" />
+        <view v-else class="mini-cover-fallback" :style="'background-color:' + theme.skin.accentSoft + ';'"><QtIcon :name="liveMode ? 'headset' : 'music'" :size="layout.isWide ? 22 : 36" :color="theme.skin.accent" /></view>
       </view>
       <view class="mini-copy" :class="layout.isWide ? 'mini-copy-wide' : ''" :style="copyHeightStyle">
         <!-- 用户 2026-11-14：迷你条歌名改单行跑马灯（长名滚动看全）；字号/行高沿用原 miniTitleStyle 口径，页面隐藏时由 active 关停。 -->
@@ -58,7 +62,7 @@
         />
         <text class="mini-artist" :class="layout.isWide ? 'mini-artist-wide' : ''" :style="miniArtistStyle" :max-lines="1">{{ currentArtist() }}</text>
       </view>
-      <view v-if="isDocked" class="mini-action mini-action-docked" :style="actionSizeStyle" @click.stop="previousTrack">
+      <view v-if="isDocked && !liveMode" class="mini-action mini-action-docked" :style="actionSizeStyle" @click.stop="previousTrack">
         <QtIcon name="skip-back" :size="32" :color="theme.skin.text" />
       </view>
       <view
@@ -67,17 +71,19 @@
         :style="toggleSizeStyle + 'background-color:' + (isDocked ? theme.skin.accent : theme.skin.surfaceMuted) + ';'"
         @click.stop="togglePlayback"
       >
-        <QtIcon :name="player.playing ? 'pause' : 'play'" :size="layout.isWide ? 18 : 24" :color="isDocked ? theme.skin.onAccent : theme.skin.text" />
+        <QtLoading v-if="liveMode && broadcast.state == 'loading'" :visible="true" :size="layout.isWide ? 18 * 750 / layout.windowWidth : 24" :color="isDocked ? theme.skin.onAccent : theme.skin.text" />
+        <QtIcon v-else :name="toggleIcon" :size="layout.isWide ? 18 : 24" :color="isDocked ? theme.skin.onAccent : theme.skin.text" />
       </view>
       <view
         class="mini-action"
         :class="isDocked ? 'mini-action-docked' : (layout.isWide ? 'mini-action-wide' : '')"
         :style="actionSizeStyle + 'background-color:' + (isDocked ? 'transparent' : theme.skin.surfaceMuted) + ';'"
-        @click.stop="nextTrack"
+        @click.stop="liveMode ? stopBroadcast() : nextTrack()"
       >
-        <QtIcon name="skip-forward" :size="layout.isWide ? 18 : (isDocked ? 32 : 24)" :color="theme.skin.text" />
+        <QtIcon :name="liveMode ? 'close' : 'skip-forward'" :size="layout.isWide ? 18 : (isDocked ? 32 : 24)" :color="theme.skin.text" />
       </view>
       <view
+        v-if="!liveMode"
         class="mini-progress-track"
         :class="isDocked ? 'mini-progress-track-docked' : (layout.isWide ? 'mini-progress-track-wide' : '')"
         :style="progressTrackStyle"
@@ -94,13 +100,16 @@
 </template>
 
 <script setup lang="ts">
+import { qtListeningRoute, qtOpenListeningPlayer } from "@/uni_modules/qt-ui/composables/listening-navigation";
 import { computed, ref, watch, onMounted, onUnmounted } from "vue";
 import { onShow, onHide } from "@dcloudio/uni-app";
 import { usePlayerStore } from "@/stores/player";
+import { useBroadcastStore } from "@/stores/broadcast";
 import { useQtLayout, qtRailWidth } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtMarquee from "@/uni_modules/qt-ui/components/qt-marquee/qt-marquee.uvue";
+import QtLoading from "@/uni_modules/qt-ui/components/qt-loading/qt-loading.uvue";
 import {
   miniFabX,
   miniFabY,
@@ -196,7 +205,7 @@ const miniTitleWidthPx = computed((): number => {
   const copyR = layout.isWide ? 6 : qtRpx(12);
   const toggle = isDocked.value ? 38 : layout.isWide ? 34 + 5 : qtRpx(64) + qtRpx(8);
   const next = isDocked.value ? 46 : layout.isWide ? 34 + 5 : qtRpx(64) + qtRpx(8);
-  const prev = isDocked.value ? 46 : 0;
+  const prev = isDocked.value && !liveMode.value ? 46 : 0;
   return Math.max(0, renderWidth.value - padL - padR - cover - copyL - copyR - toggle - next - prev);
 });
 const miniArtistStyle = computed((): string => {
@@ -224,6 +233,11 @@ const miniArtistStyle = computed((): string => {
  */
 
 const player = usePlayerStore();
+const broadcast = useBroadcastStore();
+const liveMode = computed((): boolean => broadcast.state != "idle");
+const hasPlayback = computed((): boolean => liveMode.value || player.current != null);
+const playing = computed((): boolean => liveMode.value ? broadcast.state == "playing" : player.playing);
+const toggleIcon = computed((): string => liveMode.value && broadcast.state == "error" ? "refresh" : playing.value ? "pause" : "play");
 const layout = useQtLayout();
 const theme = useThemeStore();
 const pageVisible = ref(true);
@@ -273,6 +287,7 @@ const discStyle = computed((): string => {
   if (pageVisible.value) lastRotation = miniRotateDeg.value;
   return "transform: rotate(" + lastRotation + "deg);";
 });
+const coverRotationStyle = computed((): string => liveMode.value ? "transform: rotate(0deg);" : discStyle.value);
 
 let startX = 0;
 let startY = 0;
@@ -346,25 +361,45 @@ function onBallStateClick(): void {
 
 function togglePlayback(): void {
   if (moved) { moved = false; return; }
+  if (liveMode.value) {
+    if (broadcast.state == "error") broadcast.retry();
+    else if (broadcast.state == "playing") broadcast.pause();
+    else if (broadcast.state == "paused") broadcast.resume();
+    return;
+  }
   player.toggle();
 }
 
 function nextTrack(): void {
   if (moved) { moved = false; return; }
+  if (liveMode.value) return;
   player.next(false);
 }
 
 function previousTrack(): void {
   if (moved) { moved = false; return; }
+  if (liveMode.value) return;
   player.previous();
 }
 
+function stopBroadcast(): void {
+  if (moved) { moved = false; return; }
+  if (liveMode.value) broadcast.stop();
+}
+
 function currentName(): string {
+  if (liveMode.value) return broadcast.stationName;
   const current = player.current;
   return current != null ? current.name : "正在播放";
 }
 
 function currentArtist(): string {
+  if (liveMode.value) {
+    if (broadcast.state == "playing") return "直播中";
+    if (broadcast.state == "paused") return "已暂停";
+    if (broadcast.state == "error") return "连接失败 · 点右侧重试";
+    return "正在连接";
+  }
   const current = player.current;
   return current != null ? current.singer : "";
 }
@@ -385,18 +420,18 @@ function openPlayer(): void {
     if (pages.length > 0) {
       const top = pages[pages.length - 1];
       const route = top.route;
-      if (route != null && route == "pages/player/index") return;
+      if (route != null && "/" + route == qtListeningRoute()) return;
     }
   } catch (_) {
     // 静默：页面栈读不出直接导航，最多多开一层播放页
   }
-  uni.navigateTo({ url: "/pages/player/index" });
+  qtOpenListeningPlayer();
 }
 
 function currentCover(): string {
   const current = player.current;
   // 在播本地文件有内嵌封面就用它（coverOf 内部回落到 song.picUrl）
-  const cover = current != null ? player.coverOf(current) : "";
+  const cover = liveMode.value ? broadcast.currentStation?.cover ?? "" : current != null ? player.coverOf(current) : "";
   return cover == failedCover.value ? "" : cover;
 }
 
@@ -404,10 +439,12 @@ function onCoverError(): void {
   const current = player.current;
   const src = currentCover();
   failedCover.value = src;
-  if (current != null && src.length > 0) player.recoverCover(current, src);
+  if (!liveMode.value && current != null && src.length > 0) player.recoverCover(current, src);
 }
 watch(() => player.current, () => { failedCover.value = ""; });
 watch(() => player.current != null ? player.coverOf(player.current) : "", () => { failedCover.value = ""; });
+watch(() => broadcast.currentStation?.cover ?? "", () => { failedCover.value = ""; });
+watch(liveMode, () => { failedCover.value = ""; });
 
 function onOutsideClick(): void {
   miniCollapse();
@@ -416,7 +453,7 @@ function onOutsideClick(): void {
 let mountId = 0;
 onShow(() => {
   pageVisible.value = true;
-  miniPlayerSetVisible(mountId, player.current != null);
+  miniPlayerSetVisible(mountId, hasPlayback.value);
 });
 onHide(() => {
   pageVisible.value = false;
@@ -425,19 +462,19 @@ onHide(() => {
 onMounted(() => {
   // 登记渲染实例（旋转 rAF 的引用计数）+ 确保共享状态已初始化（幂等，
   // 只有全站第一次挂载才会真正初始化，后续页面零延迟直接渲染）
-  mountId = miniPlayerMount(pageVisible.value && player.current != null);
-  miniPlayerSetPlaying(player.playing);
+  mountId = miniPlayerMount(pageVisible.value && hasPlayback.value);
+  miniPlayerSetPlaying(playing.value && !liveMode.value);
   if (miniRenderWidth.value <= 0) miniSyncRenderSize();
   ensureMiniPositioned();
   uni.$on("qt-mini-player-outside-click", onOutsideClick);
 });
 
-watch(() => player.playing, (playing) => {
-  miniPlayerSetPlaying(playing);
+watch(() => playing.value && !liveMode.value, (spinning) => {
+  miniPlayerSetPlaying(spinning);
 });
 
-watch(() => player.current != null, (hasSong) => {
-  miniPlayerSetVisible(mountId, pageVisible.value && hasSong);
+watch(hasPlayback, (available) => {
+  miniPlayerSetVisible(mountId, pageVisible.value && available);
 });
 
 onUnmounted(() => {

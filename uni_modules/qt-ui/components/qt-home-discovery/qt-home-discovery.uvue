@@ -1,0 +1,287 @@
+<template>
+  <view class="discovery" :style="sectionStyle">
+    <scroll-view class="discovery-scroll" direction="horizontal" :show-scrollbar="false" :scroll-left="scrollLeft" :scroll-with-animation="!qtPerformance.reduceMotion" :style="viewportStyle" @scroll="onScroll">
+      <view class="discovery-row" :style="rowStyle">
+        <view v-for="(card, index) in cards" :key="card.id" class="discovery-card" :data-qt-tv-id="'home-discovery:' + card.id" :style="cardStyle(card, index)" hover-class="discovery-hover" @click="openCard(card)">
+          <view class="discovery-art" :style="artStyle(card)">
+            <image v-if="coverVisible(card)" class="discovery-cover" :style="coverStyle(card)" :src="card.cover" :mode="card.id == 'broadcast' ? 'aspectFit' : 'aspectFill'" @error="coverFailed(card)" />
+            <view v-else class="discovery-placeholder" :style="squareStyle">
+              <view class="discovery-ring" :style="ringStyle(0.74)">
+                <view class="discovery-ring discovery-ring-inner" :style="ringStyle(0.54)">
+                  <QtIcon :name="card.icon" :size="placeholderIconSize" color="rgba(255,255,255,0.76)" />
+                </view>
+              </view>
+            </view>
+            <view class="discovery-shade" :style="squareStyle" />
+            <view class="discovery-heading" :style="headingStyle">
+              <QtIcon :name="card.icon" :size="headingIconSize" color="#ffffff" />
+              <text class="discovery-title" :style="titleStyle" :max-lines="1">{{ card.title }}</text>
+            </view>
+            <view class="discovery-controls" :style="controlsStyle">
+              <view v-if="card.actionIcon.length > 0" class="discovery-action" :class="card.busy ? 'discovery-disabled qt-tv-skip' : ''" :data-qt-tv-id="'home-discovery-action:' + card.id" :style="actionStyle" @click.stop="primaryAction(card.id)">
+                <view class="discovery-action-face" :style="actionFaceStyle">
+                  <QtLoading v-if="card.busy" :visible="true" :size="loadingSize" color="#20242b" />
+                  <QtIcon v-else :name="card.actionIcon" :size="actionIconSize" color="#20242b" />
+                </view>
+              </view>
+              <view v-else class="discovery-open" :style="actionStyle">
+                <QtIcon name="arrow-up-right" :size="actionIconSize" color="rgba(255,255,255,0.85)" />
+              </view>
+              <view v-if="card.secondaryIcon.length > 0" class="discovery-action discovery-action-secondary" :class="card.secondaryBusy ? 'discovery-disabled qt-tv-skip' : ''" :data-qt-tv-id="'home-discovery-secondary:' + card.id" :style="actionStyle" @click.stop="secondaryAction(card.id)">
+                <view class="discovery-action-face discovery-action-face-secondary" :style="actionFaceStyle">
+                  <QtLoading v-if="card.secondaryBusy" :visible="true" :size="loadingSize" color="#ffffff" />
+                  <QtIcon v-else :name="card.secondaryIcon" :size="actionIconSize" color="#ffffff" />
+                </view>
+              </view>
+            </view>
+          </view>
+          <view class="discovery-footer" :style="footerStyle">
+            <text class="discovery-description" :style="descriptionStyle" :max-lines="1">{{ card.description }}</text>
+            <text class="discovery-subtitle" :style="subtitleStyle" :max-lines="1">{{ card.status.length > 0 ? card.status + " · " + card.subtitle : card.subtitle }}</text>
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+    <view v-if="layout.isWide && maxScroll > 0" class="discovery-arrow discovery-arrow-left" :class="actualScrollLeft <= 1 ? 'discovery-disabled qt-tv-skip' : ''" :style="arrowStyle" data-qt-tv-id="home-discovery-previous" @click="move(-1)">
+      <QtIcon name="chevron-left" :size="actionIconSize" :color="theme.skin.text" />
+    </view>
+    <view v-if="layout.isWide && maxScroll > 0" class="discovery-arrow discovery-arrow-right" :class="actualScrollLeft >= maxScroll - 1 ? 'discovery-disabled qt-tv-skip' : ''" :style="arrowStyle" data-qt-tv-id="home-discovery-next" @click="move(1)">
+      <QtIcon name="chevron-right" :size="actionIconSize" :color="theme.skin.text" />
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from "vue";
+import type { Playlist, Song } from "@/types/music";
+import type { Chart } from "@/services/music-api";
+import { usePlayerStore } from "@/stores/player";
+import { useRadioStore } from "@/stores/radio";
+import { useBroadcastStore } from "@/stores/broadcast";
+import { qtShowToast } from "@/services/toast";
+import { DEFAULT_PLAYLIST_COVER_ASSET } from "@/services/media";
+import { useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtContentWidth } from "@/uni_modules/qt-ui/composables/use-qt-widths";
+import { QT_TV_TOKENS } from "@/uni_modules/qt-ui/composables/qt-tv-tokens";
+import { qtPerformance } from "@/uni_modules/qt-ui/composables/use-qt-performance";
+import { qtRailNavigate } from "@/uni_modules/qt-ui/composables/qt-nav";
+import { qtOpenListeningRoute } from "@/uni_modules/qt-ui/composables/listening-navigation";
+import { qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale";
+import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
+import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
+import QtLoading from "@/uni_modules/qt-ui/components/qt-loading/qt-loading.uvue";
+
+type DiscoveryCard = {
+  id: string; title: string; icon: string; route: string; cover: string;
+  description: string; subtitle: string; artColor: string; footerColor: string;
+  status: string; actionIcon: string; secondaryIcon: string; busy: boolean; secondaryBusy: boolean;
+};
+const props = defineProps<{
+  sourceKey: string;
+  playlists: Playlist[];
+  songs: Song[];
+  charts: Chart[];
+  showLatest: boolean;
+  showPlaylists: boolean;
+  showCharts: boolean;
+}>();
+const layout = useQtLayout();
+const theme = useThemeStore();
+const player = usePlayerStore();
+const radio = useRadioStore();
+const broadcast = useBroadcastStore();
+const fmPending = ref(false);
+const nextPending = ref(false);
+let fmSequence = 0;
+const fmOwned = computed((): boolean => radio.active && radio.queueClaimed && player.radioActive && player.current != null);
+const fmPreparing = computed((): boolean => radio.loading && !radio.queueClaimed);
+const broadcastActive = computed((): boolean => broadcast.state != "idle");
+const failedCovers = ref<string[]>([]);
+const favoriteCover = ref("");
+const favoriteCovers = computed((): string[] => {
+  const covers: string[] = [];
+  const playlists = [...player.localPlaylists, ...player.savedPlaylists];
+  for (const playlist of playlists) {
+    const cover = player.playlistDisplayPic(playlist).trim();
+    if (cover.length > 0 && cover != DEFAULT_PLAYLIST_COVER_ASSET && cover != "/static/logo.png" && cover != "/static/qt-media/default-playlist-cover.png") covers.push(cover);
+  }
+  return covers;
+});
+watch(favoriteCovers, (covers: string[]): void => {
+  if (covers.indexOf(favoriteCover.value) >= 0) return;
+  favoriteCover.value = covers.length > 0 ? covers[Math.floor(Math.random() * covers.length)] : "";
+}, { immediate: true });
+
+function entry(id: string, title: string, icon: string, route: string, cover: string, description: string, subtitle: string, artColor: string, footerColor: string): DiscoveryCard {
+  return { id, title, icon, route, cover, description, subtitle, artColor, footerColor, status: "", actionIcon: "", secondaryIcon: "", busy: false, secondaryBusy: false };
+}
+const cards = computed((): DiscoveryCard[] => {
+  const playlistCover = props.playlists.length > 0 ? props.playlists[0].picUrl || "" : "";
+  const fmSong = fmOwned.value ? player.current : null;
+  const station = broadcastActive.value ? broadcast.currentStation : null;
+  const result: DiscoveryCard[] = [
+    entry("favorites", "我的收藏", "heart", "/pages/collection/index", favoriteCover.value, "喜欢的音乐，都在这里", "重温收藏的歌曲与歌单", "#856676", "#563d4d"),
+    entry("daily", "每日推荐", "calendar", "/pages/daily-recommend/index", playlistCover, "今天，也有新的心动", "为你挑选的每日推荐", "#628780", "#324f49"),
+  ];
+  const fm = entry("fm", "私人 FM", "radio", "/pages/radio/index", fmSong != null ? player.coverOf(fmSong) : "", fmSong?.name ?? "让喜欢的音乐接着播放", radio.error.length > 0 ? "推荐暂不可用，点此查看" : fmSong?.singer || "跟随你的口味，遇见下一首", "#856676", "#563d4d");
+  fm.status = fmPreparing.value ? "正在准备…" : fmOwned.value ? player.playing ? "正在收听" : "已暂停" : "";
+  fm.actionIcon = fmPreparing.value ? "close" : fmOwned.value && player.playing ? "pause" : "play";
+  fm.busy = fmPending.value && !fmPreparing.value;
+  fm.secondaryIcon = fmOwned.value && !fmPreparing.value ? "skip-forward" : "";
+  fm.secondaryBusy = radio.advancing || nextPending.value;
+  result.push(fm);
+  const live = entry("broadcast", "网络广播", "antenna", "/pages/broadcast/index", station?.cover ?? "", broadcastActive.value ? broadcast.stationName || station?.name || "网络广播" : "听见此刻的声音", broadcastActive.value && broadcast.state == "error" ? "连接失败，点此查看" : station?.currentProgram || station?.region || "新闻、音乐与城市电台", "#587c91", "#2e4b60");
+  live.status = !broadcastActive.value ? "" : broadcast.state == "playing" ? "直播中" : broadcast.state == "loading" ? "正在连接…" : broadcast.state == "error" ? "连接失败" : "已暂停";
+  live.actionIcon = !broadcastActive.value ? "" : broadcast.state == "playing" ? "pause" : broadcast.state == "error" ? "refresh" : "play";
+  live.busy = broadcast.state == "loading";
+  live.secondaryIcon = broadcastActive.value ? "square" : "";
+  result.push(live);
+  if (props.showLatest) result.push(entry("latest", "每日新歌", "sparkles", "/pages/daily/index", props.songs[0]?.picUrl || "", props.songs[0]?.name || "新鲜旋律，先听为快", "发现刚刚上线的好歌", "#ad7d61", "#704d3b"));
+  if (props.showPlaylists) result.push(entry("playlists", "歌单广场", "disc", "/pages/playlists/index", props.playlists[1]?.picUrl || playlistCover, "总有一份歌单适合你", "把喜欢的旋律收进日常", "#8b9169", "#4e573c"));
+  if (props.showCharts) result.push(entry("charts", "排行榜", "trending", "/pages/chart/index", props.charts[0]?.picUrl || "", "大家正在听什么", "发现榜单里的好音乐", "#747e96", "#424c66"));
+  result.push(entry("podcast", "播客", "mic", "/pages/podcast/index", "", "把时间交给好故事", "继续收听你的订阅", "#917a64", "#61503e"));
+  result.push(entry("recognition", "听歌识曲", "search", "/pages/song-recognition/index", "", "留住偶然听见的歌", "识别身边正在播放的音乐", "#68858b", "#3d5960"));
+  result.push(entry("local", "本地音乐", "folder", "/pages/local/index", "", "好音乐，一直在身边", "收听设备里的音乐", "#787b7a", "#424645"));
+  return result;
+});
+
+function textPx(compact: number, wide: number): number {
+  return qtFontValuePx(layout.isWide ? wide : qtRpx(compact));
+}
+const innerWidth = computed((): number => Math.max(1, qtContentWidth("grid") - (layout.isWide ? 32 : qtRpx(48))));
+const gap = computed((): number => layout.isWide ? 16 : qtRpx(20));
+const cardWidth = computed((): number => {
+  const minimum = layout.isTv ? Math.max(QT_TV_TOKENS.cardMinPx, textPx(26, 14) * 8 + 36) : Math.max(116, textPx(26, 14) * 6 + 24);
+  const preferred = layout.isWide ? Math.min(180, (innerWidth.value - gap.value * 5) / 6) : innerWidth.value / 2.65;
+  return Math.floor(Math.min(innerWidth.value, Math.max(minimum, preferred)));
+});
+const padding = computed((): number => layout.isWide ? 10 : qtRpx(18));
+const descriptionLine = computed((): number => Math.ceil(textPx(25, 13) * 1.4));
+const subtitleLine = computed((): number => Math.ceil(textPx(22, 11) * 1.4));
+const footerHeight = computed((): number => padding.value * 2 + descriptionLine.value + subtitleLine.value + 3);
+const cardHeight = computed((): number => cardWidth.value + footerHeight.value);
+const rowWidth = computed((): number => cards.value.length * (cardWidth.value + gap.value) - gap.value);
+const maxScroll = computed((): number => Math.max(0, rowWidth.value - innerWidth.value));
+const scrollLeft = ref(0);
+const actualScrollLeft = ref(0);
+let scrollSequence = 0;
+const sectionStyle = computed((): string => "width:" + innerWidth.value + "px;margin-top:" + (layout.isWide ? 12 : qtRpx(12)) + "px;margin-bottom:" + (layout.isWide ? 0 : qtRpx(10)) + "px;");
+const viewportStyle = computed((): string => "width:" + innerWidth.value + "px;height:" + cardHeight.value + "px;");
+const rowStyle = computed((): string => "width:" + rowWidth.value + "px;height:" + cardHeight.value + "px;");
+const squareStyle = computed((): string => "width:" + cardWidth.value + "px;height:" + cardWidth.value + "px;");
+const headingStyle = computed((): string => "padding:" + padding.value + "px;");
+const headingIconSize = computed((): number => layout.isWide ? layout.isTv ? 24 : 14 : 26);
+const placeholderIconSize = computed((): number => layout.isWide ? 36 : 60);
+const actionIconSize = computed((): number => layout.isWide ? layout.isTv ? 24 : 16 : 28);
+const actionSize = computed((): number => layout.isTv ? QT_TV_TOKENS.controlPx : Math.max(44, qtRpx(layout.isWide ? 0 : 84)));
+const loadingSize = computed((): number => (layout.isTv ? 24 : 18) * 750 / layout.windowWidth);
+const controlsStyle = computed((): string => "left:" + padding.value + "px;right:" + padding.value + "px;bottom:" + padding.value + "px;");
+const actionStyle = computed((): string => "width:" + actionSize.value + "px;height:" + actionSize.value + "px;border-radius:" + actionSize.value / 2 + "px;");
+const actionFaceStyle = computed((): string => {
+  const size = layout.isTv ? 48 : layout.isWide ? 32 : Math.max(30, qtRpx(64));
+  return "width:" + size + "px;height:" + size + "px;border-radius:" + size / 2 + "px;";
+});
+const arrowStyle = computed((): string => actionStyle.value + "top:" + Math.round((cardHeight.value - actionSize.value) / 2) + "px;background-color:" + theme.skin.surface + ";");
+const titleStyle = computed((): string => "font-size:" + textPx(26, 14) + "px;line-height:" + Math.ceil(textPx(26, 14) * 1.4) + "px;");
+const footerStyle = computed((): string => "height:" + footerHeight.value + "px;padding:" + padding.value + "px;");
+const descriptionStyle = computed((): string => "font-size:" + textPx(25, 13) + "px;line-height:" + descriptionLine.value + "px;");
+const subtitleStyle = computed((): string => "font-size:" + textPx(22, 11) + "px;line-height:" + subtitleLine.value + "px;");
+
+function cardStyle(card: DiscoveryCard, index: number): string {
+  return "width:" + cardWidth.value + "px;height:" + cardHeight.value + "px;margin-right:" + (index < cards.value.length - 1 ? gap.value : 0) + "px;background-color:" + card.footerColor + ";border-radius:" + (layout.isWide ? 12 : qtRpx(24)) + "px;";
+}
+function artStyle(card: DiscoveryCard): string { return squareStyle.value + "background-color:" + card.artColor + ";"; }
+function coverStyle(card: DiscoveryCard): string { return squareStyle.value + (card.id == "broadcast" ? "background-color:#ffffff;padding:" + padding.value * 2 + "px;" : ""); }
+function ringStyle(ratio: number): string {
+  const size = Math.round(cardWidth.value * ratio);
+  return "width:" + size + "px;height:" + size + "px;border-radius:" + size / 2 + "px;";
+}
+function coverVisible(card: DiscoveryCard): boolean { return card.cover.length > 0 && failedCovers.value.indexOf(card.id + ":" + card.cover) < 0; }
+function coverFailed(card: DiscoveryCard): void { failedCovers.value = [...failedCovers.value.slice(-16), card.id + ":" + card.cover]; }
+function onScroll(event: UniScrollEvent): void { actualScrollLeft.value = Math.max(0, Math.min(maxScroll.value, event.detail.scrollLeft)); }
+async function move(direction: number): Promise<void> {
+  const step = Math.max(1, Math.floor(innerWidth.value / (cardWidth.value + gap.value))) * (cardWidth.value + gap.value);
+  const target = Math.max(0, Math.min(maxScroll.value, actualScrollLeft.value + step * direction));
+  if (target == actualScrollLeft.value) return;
+  const sequence = ++scrollSequence;
+  scrollLeft.value = actualScrollLeft.value;
+  actualScrollLeft.value = target;
+  await nextTick();
+  if (sequence == scrollSequence) scrollLeft.value = target;
+}
+watch((): string => props.sourceKey + ":" + innerWidth.value + ":" + cardWidth.value + ":" + cards.value.map((card: DiscoveryCard): string => card.id).join(","), (): void => {
+  scrollSequence++;
+  scrollLeft.value = scrollLeft.value == 0 ? 1 : 0;
+  actualScrollLeft.value = 0;
+});
+function openCard(card: DiscoveryCard): void {
+  if (card.id == "fm" && fmOwned.value) qtOpenListeningRoute("/pages/player/index");
+  else if (card.id == "broadcast" && broadcastActive.value) qtOpenListeningRoute("/pages/broadcast/player");
+  else qtRailNavigate(card.route);
+}
+async function primaryAction(id: string): Promise<void> {
+  if (id == "broadcast") {
+    if (broadcast.state == "loading") return;
+    if (!broadcastActive.value || broadcast.currentStation == null || broadcast.currentStation!.lines.length == 0) qtRailNavigate("/pages/broadcast/index");
+    else if (broadcast.state == "error") broadcast.retry();
+    else if (broadcast.state == "playing") broadcast.pause();
+    else broadcast.resume();
+    return;
+  }
+  if (id != "fm") return;
+  if (fmPreparing.value) {
+    fmSequence++;
+    fmPending.value = false;
+    radio.stop();
+    return;
+  }
+  if (fmPending.value) return;
+  const sequence = ++fmSequence;
+  fmPending.value = true;
+  try {
+    if (fmOwned.value) player.toggle();
+    else await radio.start();
+  } catch {
+    if (sequence == fmSequence) qtShowToast({ title: "暂时无法播放，请稍后重试", icon: "none" });
+  } finally {
+    if (sequence == fmSequence) fmPending.value = false;
+  }
+}
+async function secondaryAction(id: string): Promise<void> {
+  if (id == "broadcast") { broadcast.stop(); return; }
+  if (id != "fm" || !fmOwned.value || radio.advancing || nextPending.value) return;
+  nextPending.value = true;
+  try { await radio.next(); }
+  catch { qtShowToast({ title: "暂时无法切歌，请稍后重试", icon: "none" }); }
+  finally { nextPending.value = false; }
+}
+</script>
+
+<style>
+.discovery { align-self: center; position: relative; flex-shrink: 0; }
+.discovery-scroll { flex-shrink: 0; }
+.discovery-row { flex-direction: row; align-items: flex-start; }
+.discovery-card { flex-shrink: 0; overflow: hidden; }
+.discovery-art { position: relative; flex-shrink: 0; overflow: hidden; }
+.discovery-cover { position: absolute; top: 0; left: 0; }
+.discovery-placeholder { position: absolute; top: 0; left: 0; align-items: center; justify-content: center; }
+.discovery-ring { align-items: center; justify-content: center; border-width: 1px; border-style: solid; border-color: rgba(255,255,255,0.16); }
+.discovery-ring-inner { border-color: rgba(255,255,255,0.23); }
+.discovery-shade { position: absolute; top: 0; left: 0; background-color: rgba(0,0,0,0.18); }
+.discovery-heading { flex-direction: row; align-items: center; background-color: rgba(0,0,0,0.22); }
+.discovery-title { flex: 1; min-width: 0; margin-left: 6px; color: #ffffff; font-weight: 700; text-overflow: ellipsis; }
+.discovery-controls { position: absolute; flex-direction: row; align-items: center; justify-content: flex-end; }
+.discovery-open { flex-shrink: 0; align-items: center; justify-content: center; }
+.discovery-action { flex-shrink: 0; align-items: center; justify-content: center; }
+.discovery-action-secondary { margin-left: 2px; }
+.discovery-action-face { align-items: center; justify-content: center; background-color: #ffffff; }
+.discovery-action-face-secondary { background-color: rgba(0,0,0,0.45); }
+.discovery-footer { flex-shrink: 0; justify-content: center; }
+.discovery-description { color: #ffffff; font-weight: 500; text-overflow: ellipsis; }
+.discovery-subtitle { color: rgba(255,255,255,0.82); margin-top: 3px; text-overflow: ellipsis; }
+.discovery-arrow { position: absolute; align-items: center; justify-content: center; }
+.discovery-arrow-left { left: 0; }
+.discovery-arrow-right { right: 0; }
+.discovery-disabled { opacity: 0.45; }
+.discovery-hover { opacity: 0.90; }
+</style>

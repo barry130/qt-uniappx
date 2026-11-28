@@ -1,6 +1,7 @@
 <template>
   <view class="detail-mask" :class="[layout.isWide ? 'detail-mask-wide' : '', layout.isTv ? 'qt-tv-skip' : '']" :style="'background-color:' + theme.skin.scrim + ';'" @click="close">
     <view ref="panelRef" class="detail-panel" :class="layout.isTv ? 'qt-tv-skip' : ''" :style="panelStyle" @click.stop>
+      <QtPopupScroll :content-key="kind + ':' + target">
       <view class="detail-header" :style="'border-color:' + theme.skin.divider + ';' + (layout.isTv ? 'min-height:81px;flex-shrink:0;' : '')">
         <view v-if="target != ''" class="detail-icon-button" :style="controlStyle" :data-qt-tv-id="layout.isTv ? 'listen-back' : ''" @click="back">
           <QtIcon name="chevron-left" :size="layout.isWide ? 20 : 32" :color="theme.skin.text" />
@@ -8,7 +9,7 @@
         <text class="detail-title" :style="textStyle(30, 18)" :max-lines="1">{{ heading }}</text>
         <view class="detail-icon-button" :style="controlStyle" :data-qt-tv-id="layout.isTv ? 'listen-close' : ''" @click="close"><QtIcon name="close" :size="layout.isWide ? 20 : 32" :color="theme.skin.textMuted" /></view>
       </view>
-      <scroll-view :key="kind + ':' + target" class="detail-scroll" :class="layout.isTv ? 'qt-tv-scroll' : ''" :data-qt-tv-id="layout.isTv ? 'listen-document' : ''" direction="vertical" :show-scrollbar="false" :scroll-into-view="layout.isTv ? returnAnchor : ''" :scroll-with-animation="false">
+      <scroll-view :key="kind + ':' + target" class="detail-scroll" :style="listStyle" :class="layout.isTv ? 'qt-tv-scroll' : ''" :data-qt-tv-id="layout.isTv ? 'listen-document' : ''" direction="vertical" :show-scrollbar="true" :scroll-into-view="layout.isTv ? returnAnchor : ''" :scroll-with-animation="false">
         <view class="detail-content" :style="contentStyle">
           <template v-if="kind == 'info'">
             <text class="detail-section" :style="textStyle(27, 16)">怎样统计</text>
@@ -86,6 +87,8 @@
           </template>
         </view>
       </scroll-view>
+      <view :style="'height:' + (layout.isWide ? 0 : layout.safeBottomPx) + 'px;flex-shrink:0;'" />
+      </QtPopupScroll>
     </view>
   </view>
 </template>
@@ -94,6 +97,8 @@
 import { computed, ref, watch, nextTick, onUnmounted } from "vue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtSegmented from "@/uni_modules/qt-ui/components/qt-segmented/qt-segmented.uvue";
+import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
+import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { qtSheetWidth } from "@/uni_modules/qt-ui/composables/use-qt-widths";
 import { useQtTvModal } from "@/uni_modules/qt-ui/composables/use-qt-tv-modal";
@@ -138,10 +143,14 @@ const playShare = computed((): string => {
   return total > 0 && selected.value != null ? (selected.value!.count * 100 / total).toFixed(1) : "0";
 });
 const panelStyle = computed((): string => {
-  if (layout.isTv) return "width:" + qtSheetWidth("drawer") + "px;height:" + layout.paneHeight + "px;padding-bottom:0px;border-radius:0;background-color:" + theme.skin.sheetSurface + ";";
-  const height = Math.round(layout.paneHeight * (layout.isWide ? 1 : 0.88));
-  return "height:" + height + "px;background-color:" + theme.skin.sheetSurface + ";" +
+  if (layout.isTv) return "width:" + qtSheetWidth("drawer") + "px;max-height:" + qtPopupHeightPx() + "px;border-radius:0;background-color:" + theme.skin.sheetSurface + ";";
+  return "max-height:" + qtPopupHeightPx() + "px;background-color:" + theme.skin.sheetSurface + ";" +
     (layout.isWide ? "width:" + Math.min(560, Math.round(layout.paneWidth * 0.75)) + "px;border-radius:0;" : "width:" + layout.paneWidth + "px;border-radius:24px 24px 0 0;");
+});
+const listStyle = computed((): string => {
+  const titlePx = layout.isWide ? qtFontValuePx(18) : qtFontValuePx(30 * layout.windowWidth / 750);
+  const header = 25 + Math.max(layout.isTv ? 56 : 40, Math.ceil(titlePx * 1.4));
+  return "height:" + Math.max(56, qtPopupHeightPx() - header - (layout.isWide ? 0 : layout.safeBottomPx)) + "px;";
 });
 const contentStyle = computed((): string => "padding:" + (layout.isWide ? "12px 24px 28px" : "16px 12px 28px") + ";");
 const controlStyle = computed((): string => layout.isTv ? "width:56px;height:56px;" : "");
@@ -228,14 +237,14 @@ function categoryIcon(category: string): string { return category == "artists" ?
 
 <style>
 .detail-mask { position:fixed; left:0; right:0; top:0; bottom:0; z-index:1000; justify-content:flex-end; }
-.detail-mask-wide { flex-direction:row; }
-.detail-panel { overflow:hidden; padding-bottom:env(safe-area-inset-bottom); }
-.detail-header { flex-direction:row; align-items:center; padding:12px 16px; border-bottom-width:1px; border-bottom-style:solid; }
+.detail-mask-wide { flex-direction:row; align-items:flex-end; }
+.detail-panel { overflow:hidden; }
+.detail-header { flex-direction:row; align-items:center; padding:12px 16px; border-bottom-width:1px; border-bottom-style:solid; flex-shrink:0; }
 .detail-title { flex:1; font-weight:650; }
 .detail-icon-button { width:40px; height:40px; justify-content:center; align-items:center; flex-shrink:0; }
 /* 只缩小列表行右侧的播放/箭头容器，页头与详情页的按钮保持 40px 触区 */
 .detail-row-icon { width:30px; height:30px; }
-.detail-scroll { flex:1; min-height:0; }
+.detail-scroll { flex-shrink:0; min-height:0; }
 .detail-content { flex-shrink:0; }
 .detail-section { font-weight:600; margin-top:20px; margin-bottom:8px; }
 .detail-copy { margin-top:8px; line-height:1.6; }

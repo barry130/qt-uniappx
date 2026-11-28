@@ -352,7 +352,7 @@ async function localMixesCase() {
     await b.remote('ok'); assert.equal(b.byClass('local-mix-sheet').length,1); assert.equal(player.playbackRevision(),before, 'opening a recommendation never starts playback');
     assert.equal(b.tv.qtTvHasModal(),true,'special drawer registers its actual panel as the highest native modal owner');
     const panel=b.byClass('local-mix-sheet')[0], mask=b.byClass('local-mix-mask')[0];
-    assert.equal(hasClass(mask,'local-mix-mask-wide'),true,'wide drawer remains right-docked by its original native class rather than a newly centered ordinary sheet'); assert.ok(parseFloat(b.css(panel).height)<=360);
+    assert.equal(hasClass(mask,'local-mix-mask-wide'),true,'wide drawer remains right-docked by its original native class rather than a newly centered ordinary sheet'); assert.equal(parseFloat(b.css(panel)['max-height']),216);
     assert.ok(hasClass(panel,'qt-tv-skip') && hasClass(mask,'qt-tv-skip'), 'non-action drawer and mask nodes do not consume native OK');
     const close = walk(panel).find(node => node.props['data-qt-tv-id'] === 'local-mix:close');
     assert.ok(close && parseFloat(b.css(close).width)>=56 && parseFloat(b.css(close).height)>=56,'close owns a genuine 56px native target');
@@ -361,10 +361,11 @@ async function localMixesCase() {
     const row=b.byClass('local-mix-song-row')[2]; assert.equal(row.props['data-qt-tv-id'],'local-mix-song:recent:local:mix-2');
     assert.ok(b.byClass('local-mix-song-row').every(node=>parseFloat(b.css(node).height)>=91),'huge songs keep shared actual-font row budget');
     tvFonts(b,['local-mix-sheet-title','local-mix-sheet-subtitle','local-mix-play-all-text','local-mix-song-index','local-mix-song-name','local-mix-song-singer']);
-    // Independent huge typography: title46 + subtitle33 + gap4; header padding28/border1 =112.
-    // The56px close is shorter than that83px text stack; play-all56 + margins12/8 =76.
-    assert.ok(112+76+parseFloat(b.css(list).height)<=parseFloat(b.css(panel).height),'360px drawer budgets actual header/close plus play-all margins and list together');
-    assert.ok(parseFloat(b.css(list).height)>=76, 'short drawer retains at least one useful remote song viewport');
+    const viewport=b.byClass('qps-viewport')[0];
+    assert.equal(viewport.tag,'scroll-view');
+    assert.ok(parseFloat(b.css(viewport).height)>0 && parseFloat(b.css(viewport).height)<=216);
+    assert.ok(walk(viewport).includes(close) && walk(viewport).includes(playAll) && walk(viewport).includes(list),'short huge-font drawer keeps controls and native song viewport reachable within outer scroll');
+    assert.ok(parseFloat(b.css(list).height)>=56, 'short drawer retains a usable remote song viewport');
     b.fonts.fontScale.setTier('normal'); await b.flush(); assert.equal(b.css(row).height,'76px','same-mounted standard TV font returns to the shared76px row');
     b.fonts.fontScale.setTier('huge'); await b.flush();
     await b.focus(row); await b.remote('menu'); await b.remote('ok',1); assert.equal(player.playbackRevision(),before);

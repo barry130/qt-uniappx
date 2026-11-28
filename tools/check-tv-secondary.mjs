@@ -274,15 +274,15 @@ async function userCase() {
     const ai = b.cell('AI 音乐助手'); assert.ok(ai, 'AI remains visible for the original ordinary logged-in account');
     assert.equal(b.css(ai)['min-height'], '76px', 'account entry TV rows retain readable remote height and can grow');
     assert.equal(ai.props['data-qt-tv-id'], 'user:ai', 'account route identity follows the original semantic action');
-    assert.equal(b.css(b.byClass('logout-btn')[0]).height,'56px','TV original logout is an actual56px target'); assert.equal(b.byClass('logout-btn')[0].props['data-qt-tv-id'],'user:logout');
-    for (const [cls,line] of [['name','40px'],['sub','27px'],['cell-title','31px'],['logout-text','29px']]) for (const node of b.byClass(cls)) assert.equal(b.css(node)['line-height'],line,'TV original account ' + cls + ' receives actual native lines');
+    assert.equal(b.css(b.byClass('logout-btn')[0])['min-height'],'56px','TV logout keeps its full target and may wrap'); assert.equal(b.byClass('logout-btn')[0].props['data-qt-tv-id'],'user:logout');
+    for (const [cls,line] of [['name','40px'],['sub','27px'],['cell-title','31px'],['qt-button-label','30px']]) for (const node of b.byClass(cls)) assert.equal(b.css(node)['line-height'],line,'TV original account ' + cls + ' receives actual native lines');
     assert.ok(b.byClass('page-body').some(node => hasClass(node, 'qt-tv-scroll')), 'account content remains a public remote scroll surface');
-    for (const [label, url] of [['修改个人资料','/pages/profile/edit/index'], ['我的收藏','/pages/collection/index'], ['听歌统计','/pages/stats/index'], ['AI 音乐助手','/pages/ai-assistant/index'], ['我的歌单','/pages/playlists/index'], ['最近播放','/pages/history/index']]) {
+    for (const [label, url] of [['修改个人资料','/pages/profile/edit/index'], ['我的收藏','/pages/collection/index'], ['听歌统计','/pages/stats/index'], ['AI 音乐助手','/pages/ai-assistant/index'], ['歌单广场','/pages/playlists/index'], ['最近播放','/pages/history/index']]) {
       const cell = b.cell(label); await b.focus(cell); const before = b.routes.length; await b.remote('ok', 1); assert.equal(b.routes.length, before);
       await b.remote('ok'); assert.equal(b.routes.at(-1).url, url, 'one public remote route uses its original destination: ' + label);
     }
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
-    for (const [cls,line] of [['name','52px'],['sub','36px'],['cell-title','40px'],['logout-text','38px']]) for (const node of b.byClass(cls)) assert.equal(b.css(node)['line-height'],line,'huge original account ' + cls + ' reserves enlarged lines');
+    for (const [cls,line] of [['name','52px'],['sub','36px'],['cell-title','40px'],['qt-button-label','39px']]) for (const node of b.byClass(cls)) assert.equal(b.css(node)['line-height'],line,'huge original account ' + cls + ' reserves enlarged lines');
     b.setWindow({windowWidth:720,windowHeight:480}); await b.flush();
     for (const [label,id] of [['修改个人资料','edit'],['我的收藏','collection'],['听歌统计','stats'],['AI 音乐助手','ai']]) assert.equal(b.cell(label).props['data-qt-tv-id'],'user:' + id,'same-mounted one-column TV route still has its semantic identity');
     const kept = Object.entries(initialStorage).filter(([key]) => key.includes('liked-songs') || key.includes('pending-ops') || key.includes('cursor') || key.includes('download'));
@@ -291,8 +291,9 @@ async function userCase() {
     b.tv.qtSetTvMode('touch'); b.setWindow({ windowWidth:375, windowHeight:812 }); await b.flush();
     assert.equal(b.css(b.cell('AI 音乐助手'))['min-height'], undefined, 'single-column touch AI entry restores original sizing');
     assert.equal(b.byClass('cell').length, 4, 'original touch account entry visibility stays unchanged');
-    assert.equal(b.css(b.byClass('logout-btn')[0]).height,undefined);
-    for (const cls of ['name','sub','cell-title','logout-text']) for (const node of b.byClass(cls)) assert.equal(b.css(node)['line-height'],undefined,'same-mounted touch account ' + cls + ' restores original CSS');
+    assert.equal(b.css(b.byClass('logout-btn')[0]).height,'auto');
+    assert.equal(b.css(b.byClass('logout-btn')[0])['min-height'],'48px');
+    for (const cls of ['name','sub','cell-title','qt-button-label']) for (const node of b.byClass(cls)) assert.equal(b.css(node)['line-height'],undefined,'same-mounted touch account ' + cls + ' restores original CSS');
     await b.dispatch(b.byClass('logout-btn')[0]); await b.dispatch(b.byClass('qc-btn').find(node => text(node) === '退出')); await b.flush();
     assert.equal(b.load('services/auth.ts').getAccessToken(), '', 'original real logout clears tokens');
     assert.equal(requests.filter(request => request.url.endsWith('app/user/logout')).length, 1, 'one original confirmation sends the real account logout request once');
@@ -311,11 +312,12 @@ async function cacheCase() {
     'qt-like-pending-ops:cache-user':'[]', 'qt-like-cursor:cache-user':'51',
   };
   const b = await secondaryFixture({ width:1920, height:1080, initialStorage, files:{ '/fixture/kept.mp3':'download-bytes' } });
-  const isChecked = cell => walk(cell).some(node => hasClass(node, 'qt-checkbox-dot'));
+  const isChecked = cell => walk(cell).some(node => hasClass(node, 'qt-checkbox-check'));
   try {
     b.player.restore(); b.downloads.restore(); await b.flush(); await b.mount('pages/cache/index.uvue');
     assert.equal(b.byClass('cell').length, 9, 'all original nine cache categories remain');
     assert.equal(b.byClass('cell').filter(isChecked).length, 5, 'exactly the five reacquirable caches are selected by default');
+    assert.equal(b.byClass('qt-checkbox-dot').length, 0, 'cache selection uses check icons instead of dots');
     const audio = b.cell('音乐播放缓存');
     assert.equal(b.css(audio)['min-height'], '76px', 'cache TV rows grow instead of clipping remote text and controls');
     assert.equal(audio.props['data-qt-tv-id'], 'cache:audio', 'cache semantic focus follows the real clear branch');
@@ -498,7 +500,7 @@ async function shareCardCase() {
     assert.ok(b.text().includes('分享原歌曲')); assert.equal(b.css(b.byClass('card')[0]).width, '340px', 'original wide card cap stays intact');
     const scroll = b.byClass('scroll')[0];
     assert.equal(hasClass(scroll, 'qt-tv-scroll'), true, 'share card is readable through native remote scrolling');
-    assert.equal(b.css(b.byClass('act-btn')[0]).height, '56px', 'original share action has a TV-sized target without a new capability');
+    assert.equal(b.css(b.byClass('act-btn')[0])['min-height'], '56px', 'share action uses the shared TV target and allows wrapping');
     assert.equal(b.byClass('act-btn')[0].props['data-qt-tv-id'], 'share-card:share');
     assert.equal(b.byClass('footer-qr')[0].props.src, '/static/share/share-qr.png', 'original static client-download QR remains the only QR');
     await b.focus(b.byClass('act-btn')[1]); await b.remote('down'); assert.equal(b.scrollCalls.at(-1).id, nativeId(b.byClass('act-btn')[1]), 'at the final content action, remote reveals the enclosing card scroll before escaping');
@@ -510,14 +512,14 @@ async function shareCardCase() {
     assert.equal(b.css(b.byClass('lyric-line')[0])['line-height'] ?? '26px', '33px', 'huge exported lyric25.2px glyphs outgrow the original literal26px CSS line');
     b.fonts.useFontScaleStore().setTier('normal'); await b.flush();
     assert.equal(b.css(b.byClass('lyric-line')[0])['line-height'], '26px', 'TV exported lyrics use the actual20px-floor line box');
-    for (const [cls, line] of [['song-name','33px'],['song-singer','26px'],['footer-brand','26px'],['footer-tip','26px'],['footer-sub','26px'],['act-text','26px'],['tip-text','26px']]) assert.equal(b.css(b.byClass(cls)[0])['line-height'], line, 'actual exported TV ' + cls + ' retains its readable line box');
+    for (const [cls, line] of [['song-name','33px'],['song-singer','26px'],['footer-brand','26px'],['footer-tip','26px'],['footer-sub','26px'],['qt-button-label','30px'],['tip-text','26px']]) assert.equal(b.css(b.byClass(cls)[0])['line-height'], line, 'actual exported TV ' + cls + ' retains its readable line box');
     assert.equal(b.css(b.byClass('footer-left')[0]).width, '228px', '340px card reserves its original36px padding,64px QR and12px text gap');
     assert.equal(b.css(b.byClass('footer-qr')[0])['flex-shrink'], '0', 'original fixed QR is retained instead of squeezed by enlarged copy');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
     assert.equal(b.css(b.byClass('lyric-line')[0])['line-height'], '33px', 'huge exported lyric25.2px glyphs fit the33px line rather than old26px CSS');
     assert.equal(b.css(b.byClass('song-name')[0])['line-height'], '43px');
     assert.equal(b.css(b.byClass('footer-brand')[0])['line-height'], '31px');
-    assert.equal(b.css(b.byClass('act-text')[0])['line-height'], '33px');
+    assert.equal(b.css(b.byClass('qt-button-label')[0])['line-height'], '39px');
     await b.focus(b.byClass('act-btn')[0]); await b.remote('ok', 1); assert.equal(b.clock.timeoutCount(320), 0);
     await b.remote('ok'); assert.equal(b.clock.timeoutCount(320), 1); assert.equal(b.clock.timeoutCount(12000), 1);
     await b.remote('ok'); assert.equal(b.clock.timeoutCount(320), 1, 'original working guard prevents overlapping export');
@@ -531,8 +533,9 @@ async function shareCardCase() {
     assert.match(exported[0].name, /^qt-share-[0-9]+\.png$/); assert.equal(b.toastCalls.at(-1).title, '已保存到相册');
     await b.dispatch(b.byClass('act-btn')[0]); await b.clock.runTimers(12000); assert.ok(b.toastCalls.at(-1).title.includes('生成图片超时')); assert.equal(b.clock.timeoutCount(320), 0);
     b.tv.qtSetTvMode('touch'); b.setWindow({ windowWidth:375, windowHeight:812 }); await b.flush();
-    assert.equal(b.css(b.byClass('act-btn')[0]).height, undefined, 'touch retains original 44px stylesheet action'); assert.equal(b.css(b.byClass('card')[0]).width, '279px', 'original compact fit remains pane width minus 96');
-    for (const cls of ['song-name','song-singer','footer-brand','footer-tip','footer-sub','act-text','tip-text','lyric-line']) assert.equal(b.css(b.byClass(cls)[0])['line-height'], undefined, 'same-mounted touch ' + cls + ' restores original inline/CSS typography');
+    assert.equal(b.css(b.byClass('act-btn')[0]).height, 'auto');
+    assert.equal(b.css(b.byClass('act-btn')[0])['min-height'], '48px', 'touch share uses the shared action target'); assert.equal(b.css(b.byClass('card')[0]).width, '279px', 'original compact fit remains pane width minus 96');
+    for (const cls of ['song-name','song-singer','footer-brand','footer-tip','footer-sub','qt-button-label','tip-text','lyric-line']) assert.equal(b.css(b.byClass(cls)[0])['line-height'], undefined, 'same-mounted touch ' + cls + ' restores original inline/CSS typography');
     assert.equal(b.css(b.byClass('footer-left')[0]).width, undefined); assert.equal(b.css(b.byClass('footer-qr')[0])['flex-shrink'], undefined);
     await b.dispatch(b.byClass('act-btn')[0]); for (const dispose of b.lifecycle.unload) await dispose(); await b.clock.runTimers(320); await b.clock.runTimers(12000);
     assert.equal(b.load('stores/share-card.ts').useShareCardStore().song, null); assert.equal(b.snapshots.length, 3, 'original unload adds no capture after the two completed exports and the timed-out third capture');

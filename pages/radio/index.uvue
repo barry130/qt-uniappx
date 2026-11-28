@@ -16,8 +16,10 @@
             <view class="hero-source" :class="layout.isWide ? 'hero-source-wide' : ''">
               <QtRecommendationSourceControl kind="fm" />
             </view>
+            <QtOption v-if="radio.accountMode && accountModes.length > 1" class="fm-choice" kind="field" :label="modeLabel" :description="modeDescription" @select="pickAccountFmOption(false)" />
+            <QtOption v-if="radio.accountMode && accountScenes.length > 1" class="fm-choice" kind="field" :label="sceneLabel" @select="pickAccountFmOption(true)" />
             <text class="hero-desc" :class="layout.isWide ? 'hero-desc-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(25, 14)">
-              {{ radio.accountMode ? '由所选音源的官方账号供给。退出 FM 恢复原播放列表，不提交跳过或播放反馈。' : '按「' + tasteLabel + '」持续推荐。退出 FM 或重启后恢复原播放列表，重启保持暂停。' }}
+              {{ radio.accountMode ? '跟随你的平台口味，让喜欢的音乐接着播放。' : '从收藏和听歌记录中挑选，熟悉的旋律也能换个听法。' }}
             </text>
             <!-- 口味与每日推荐正交：切换只影响**下一批**，已经在队列里的歌不打断 -->
             <view v-if="!radio.accountMode" class="hero-tastes" :class="layout.isWide ? 'hero-tastes-wide' : ''">
@@ -25,6 +27,7 @@
             </view>
             <text v-if="!radio.accountMode" class="hero-hint" :class="layout.isWide ? 'hero-hint-wide' : ''" :style="('color:' + themeStore.skin.textSubtle + ';') + qtFontDual(22, 12)">{{ tasteHint }}</text>
             <view class="hero-actions" :class="layout.isWide ? 'hero-actions-wide' : ''">
+              <QtButton v-if="radio.active" label="打开播放详情" variant="primary" size="sm" @click="openFmPlayer" />
               <view
                 v-if="!radio.active && !radio.loading"
                 class="hero-btn" :class="layout.isWide ? 'hero-btn-wide' : ''"
@@ -41,7 +44,7 @@
                 @click="onStop"
               >
                 <QtIcon name="pause" :size="layout.isWide ? 16 : 30" :color="themeStore.skin.iconMuted" />
-                <text class="hero-btn-text" :class="layout.isWide ? 'hero-btn-text-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(26, 14)">{{ radio.loading && !radio.active ? '取消准备' : '停止 FM' }}</text>
+                <text class="hero-btn-text" :class="layout.isWide ? 'hero-btn-text-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(26, 14)">{{ radio.loading && !radio.active ? '取消准备' : '退出 FM，回到原列表' }}</text>
               </view>
             </view>
           </view>
@@ -57,34 +60,30 @@
         <list-item v-if="radio.active && radio.exhausted" class="notice-item" :class="layout.isWide ? 'notice-item-wide' : ''">
           <view class="notice" :class="layout.isWide ? 'notice-wide' : ''" :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'">
             <QtIcon name="info" :size="layout.isWide ? 14 : 26" :color="themeStore.skin.textMuted" />
-            <text class="notice-text" :class="layout.isWide ? 'notice-text-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(23, 13)">{{ radio.accountMode ? '官方这轮暂时没有新歌，可停止后重新开始；不会补入公共推荐' : '曲库里的歌都排完了，这一轮听到底就换个口味吧' }}</text>
+            <text class="notice-text" :class="layout.isWide ? 'notice-text-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(23, 13)">{{ radio.accountMode ? '平台暂时没有新推荐，队列里的歌曲仍可继续听。' : '这一轮的歌曲已全部排好。多收藏一些歌曲，推荐会更丰富。' }}</text>
           </view>
+          <QtButton label="重新开始收听" variant="ghost" size="sm" :disabled="radio.loading" @click="onStart" />
         </list-item>
 
         <!-- 当前曲卡：FM 队列里 current 就是这首（让位后 radio.active=false，卡也不画） -->
         <list-item v-if="radio.active && currentSong != null" class="now-item" :class="layout.isWide ? 'now-item-wide' : ''">
           <view class="now" :class="layout.isWide ? 'now-wide' : ''" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + themeStore.skin.border + ';'">
-            <view class="now-main">
+            <view class="now-main" @click="openFmPlayer">
               <image class="now-cover" :class="layout.isWide ? 'now-cover-wide' : ''" :style="'background-color:' + themeStore.skin.coverPlaceholder + ';'" :src="currentPic" mode="aspectFill" />
               <view class="now-info" :class="layout.isWide ? 'now-info-wide' : ''">
-                <text class="now-flag" :style="('color:' + themeStore.skin.accent + ';') + qtFontDual(21, 11)">正在播放</text>
+                <text class="now-flag" :style="('color:' + themeStore.skin.accent + ';') + qtFontDual(21, 11)">{{ player.playing ? '正在播放' : '已暂停' }}</text>
                 <text class="now-name" :class="layout.isWide ? 'now-name-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(32, 18)" :max-lines="1">{{ currentName }}</text>
                 <text class="now-meta" :class="layout.isWide ? 'now-meta-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(23, 13)" :max-lines="1">{{ currentMeta }}</text>
               </view>
             </view>
             <view class="now-acts" :class="layout.isWide ? 'now-acts-wide' : ''">
-              <view v-if="!radio.accountMode" class="now-act" :class="layout.isWide ? 'now-act-wide' : ''" :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'" @click="onDislike">
-                <QtIcon name="ban" :size="layout.isWide ? 14 : 26" :color="themeStore.skin.iconMuted" />
-                <text class="now-act-text" :class="layout.isWide ? 'now-act-text-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(23, 13)">不感兴趣</text>
-              </view>
-              <view class="now-act" :class="layout.isWide ? 'now-act-wide' : ''" :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'" @click="onNext">
-                <QtIcon name="chevron-right" :size="layout.isWide ? 14 : 26" :color="themeStore.skin.iconMuted" />
-                <text class="now-act-text" :class="layout.isWide ? 'now-act-text-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(23, 13)">下一首</text>
-              </view>
-              <view class="now-act" :class="layout.isWide ? 'now-act-wide' : ''" :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'" @click="onRefill">
-                <QtIcon name="refresh" :size="layout.isWide ? 14 : 26" :color="themeStore.skin.iconMuted" />
-                <text class="now-act-text" :class="layout.isWide ? 'now-act-text-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(23, 13)">换一批</text>
-              </view>
+              <QtButton class="fm-control" :class="layout.isWide ? 'fm-control-wide' : ''" :label="currentLiked ? '已收藏' : '收藏'" icon="heart" variant="ghost" size="sm" @click="onCollect" />
+              <QtButton class="fm-control" :class="layout.isWide ? 'fm-control-wide' : ''" :label="player.playing ? '暂停' : '继续收听'" :icon="player.playing ? 'pause' : 'play'" size="sm" @click="player.toggle()" />
+              <QtButton class="fm-control" :class="layout.isWide ? 'fm-control-wide' : ''" label="下一首" icon="chevron-right" variant="outline" size="sm" :disabled="radio.advancing" @click="onNext" />
+            </view>
+            <view class="now-acts" :class="layout.isWide ? 'now-acts-wide' : ''">
+              <QtButton v-if="!radio.accountMode" class="fm-control" :class="layout.isWide ? 'fm-control-wide' : ''" label="不喜欢" icon="ban" variant="ghost" size="sm" @click="onDislike" />
+              <QtButton class="fm-control" :class="layout.isWide ? 'fm-control-wide' : ''" :label="radio.loading ? '正在补充…' : '补充推荐'" icon="refresh" variant="ghost" size="sm" :disabled="radio.loading || radio.exhausted" @click="onRefill" />
             </view>
           </view>
         </list-item>
@@ -114,17 +113,24 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { qtOpenListeningRoute } from "@/uni_modules/qt-ui/composables/listening-navigation";
+import { ref, computed, watch, onBeforeUnmount } from "vue";
+import { onHide } from "@dcloudio/uni-app";
 import type { Song } from "@/types/music";
 import type { DailyTaste } from "@/services/recommend-types";
 import { DAILY_TASTE_HINT, DAILY_TASTE_LABEL, DAILY_TASTE_ORDER } from "@/services/daily-recommend";
 import { radioTrackKey } from "@/services/radio-queue";
 import { useRadioStore } from "@/stores/radio";
+import { useSourceRegistryStore } from "@/stores/source-registry";
+import { readRecommendationChoice, recommendationChoiceRevision, recommendationChoiceCurrent } from "@/stores/recommendation-source";
+import { accountFmOptionIndex, accountFmSelectionsEqual } from "@/services/fm-options";
+import type { AccountFmOption, AccountFmModeOption } from "@/services/fm-options";
 import { usePlayerStore } from "@/stores/player";
 import { useSongSheet } from "@/composables/use-song-sheet";
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
 import QtRecommendationSourceControl from "@/uni_modules/qt-ui/components/qt-recommendation-source-control/qt-recommendation-source-control.uvue";
 import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtBackToTop from "@/uni_modules/qt-ui/components/qt-back-to-top/qt-back-to-top.uvue";
 import QtActionSheet from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
@@ -134,23 +140,88 @@ import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
 import { qtTvSongRowStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-metrics";
 import { qtShowToast } from "@/services/toast";
+import { qtShowActionSheet, qtActionSheetState, qtActionSheetCancel } from "@/services/action-sheet";
 
 /** 「接下来」最多展示几首（qt-pc 同款 5 项） */
 const UPCOMING_LIMIT = 5;
 
 const radio = useRadioStore();
 const player = usePlayerStore();
+const registry = useSourceRegistryStore();
 const themeStore = useThemeStore();
 const layout = useQtLayout();
 const { sheetVisible, sheetActions, openSheet, onSheetSelect, sheetTitle } = useSongSheet();
 
 const scrollTop = ref(0);
 const showBackToTop = ref(false);
+let startNavigation = 0;
 
-const tasteLabel = computed((): string => DAILY_TASTE_LABEL[radio.taste]);
+function invalidateStartNavigation(): void { startNavigation++; }
+onHide(invalidateStartNavigation);
+onBeforeUnmount(invalidateStartNavigation);
+
 const tasteHint = computed((): string => DAILY_TASTE_HINT[radio.taste]);
 
+const accountModes = computed((): AccountFmModeOption[] => radio.accountFmOptions?.modes ?? []);
+const accountModeOption = computed((): AccountFmModeOption | null => {
+  const selection = radio.accountFmSelection;
+  if (selection == null) return null;
+  const index = accountFmOptionIndex(accountModes.value, selection.mode);
+  return index < 0 ? null : accountModes.value[index];
+});
+const accountScenes = computed((): AccountFmOption[] => accountModeOption.value?.scenes ?? []);
+const sceneHeading = computed((): string => accountModeOption.value?.sceneLabel ?? "推荐范围");
+const modeLabel = computed((): string => "FM 模式：" + (accountModeOption.value?.name ?? ""));
+const modeDescription = computed((): string => accountModeOption.value?.description ?? "");
+const sceneLabel = computed((): string => {
+  const index = accountFmOptionIndex(accountScenes.value, radio.accountFmSelection?.scene ?? "");
+  return index < 0 ? sceneHeading.value : sceneHeading.value + "：" + accountScenes.value[index].name;
+});
+let ownedFmSheet = 0;
+function closeFmSheet(): void {
+  if (ownedFmSheet != 0 && qtActionSheetState().requestId.value == ownedFmSheet) qtActionSheetCancel();
+  ownedFmSheet = 0;
+}
+watch(() => [registry.generation, radio.accountFmSelection], closeFmSheet);
+onBeforeUnmount(closeFmSheet);
+
+async function pickAccountFmOption(scene: boolean): Promise<void> {
+  const choice = readRecommendationChoice("fm");
+  const selection = radio.accountFmSelection;
+  const options: AccountFmOption[] = scene ? accountScenes.value : accountModes.value;
+  if (choice.origin != "account" || selection == null || options.length < 2) return;
+  const revision = recommendationChoiceRevision("fm");
+  const generation = registry.generation;
+  const ids = options.map((option: AccountFmOption): string => option.id);
+  const pending = qtShowActionSheet({
+    title: scene ? sceneHeading.value : "FM 模式",
+    itemList: options.map((option: AccountFmOption): string => option.name),
+    selectedIndex: ids.indexOf(scene ? selection.scene ?? "" : selection.mode),
+  });
+  const request = qtActionSheetState().requestId.value;
+  ownedFmSheet = request;
+  const index = await pending;
+  if (ownedFmSheet != request || qtActionSheetState().requestId.value != request) return;
+  ownedFmSheet = 0;
+  if (index < 0 || index >= ids.length || generation != registry.generation
+    || !recommendationChoiceCurrent("fm", choice, revision)
+    || !accountFmSelectionsEqual(selection, radio.accountFmSelection)) return;
+  try {
+    await radio.setAccountFmSelection(choice.sourceId, scene ? { mode: selection.mode, scene: ids[index] } : { mode: ids[index] });
+  } catch (_) {
+    qtShowToast({ title: "FM 选择未能保存，请重试", icon: "none" });
+  }
+}
+
 const currentSong = computed((): Song | null => player.current);
+const currentLiked = computed((): boolean => {
+  const song = currentSong.value;
+  return song != null && player.isLiked(song);
+});
+function onCollect(): void {
+  const song = currentSong.value;
+  if (song != null) player.showPlaylistPickerFor(song);
+}
 // 模板只读字符串：uni-app x 的模板编译器不做可空收窄，直接渲染 currentSong.name 会报
 // 「Object is possibly null」；所有展示字段都在这里折成安全值（onXxx 里再取 currentSong）。
 const currentName = computed((): string => {
@@ -202,12 +273,17 @@ function pickTaste(taste: DailyTaste): void {
   if (radio.active) qtShowToast({ title: "已切到「" + DAILY_TASTE_LABEL[taste] + "」，下一批按新口味排", icon: "none" });
 }
 
-function onStart(): void {
+async function onStart(): Promise<void> {
   if (radio.loading) return;
-  void radio.start(null);
+  const request = ++startNavigation;
+  await radio.start(null);
+  if (request == startNavigation && radio.active && radio.queueClaimed && player.current != null) openFmPlayer();
 }
 
+function openFmPlayer(): void { qtOpenListeningRoute("/pages/player/index"); }
+
 function onStop(): void {
+  invalidateStartNavigation();
   // 停止 = 退出 FM：radio.stop() 会把进入前那份播放列表放回去（见 stores/radio.ts 头注释）
   radio.stop(true);
 }
@@ -229,10 +305,13 @@ function onRefill(): void {
 /** 只在当前会话仍拥有队列时原地跳；失效行的迟到点击不能接管外部播放。 */
 function playInRadio(song: Song): void {
   radio.playQueued(song);
+  const current = player.current;
+  if (radio.active && radio.queueClaimed && current != null && radioTrackKey(current) == radioTrackKey(song)) openFmPlayer();
 }
 </script>
 
 <style>
+.fm-choice { margin-top: 10px; }
 .page {
   flex: 1;
   min-height: 0;
@@ -328,8 +407,9 @@ function playInRadio(song: Song): void {
   align-items: center;
 }
 .now-cover {
-  width: 108rpx;
-  height: 108rpx;
+  width: 156rpx;
+  height: 156rpx;
+  flex-shrink: 0;
   border-radius: 18rpx;
 }
 .now-info {
@@ -350,21 +430,11 @@ function playInRadio(song: Song): void {
 }
 .now-acts {
   flex-direction: row;
+  flex-wrap: wrap;
   margin-top: 22rpx;
 }
-.now-act {
-  flex-direction: row;
-  align-items: center;
-  border-width: 1rpx;
-  border-style: solid;
-  border-radius: 30rpx;
-  height: 64rpx;
-  padding: 0 22rpx;
-  margin-right: 14rpx;
-}
-.now-act-text {
-  margin-left: 8rpx;
-}
+.fm-control { margin-right: 12rpx; margin-bottom: 12rpx; }
+.fm-control-wide { margin-right: 8px; margin-bottom: 8px; }
 .empty-item {
   padding: 30rpx 26rpx 0 26rpx;
 }
@@ -406,13 +476,11 @@ function playInRadio(song: Song): void {
 .notice-text-wide { margin-left: 6px; }
 .now-item-wide { padding: 12px 0 0; }
 .now-wide { border-width: 1px; border-radius: 16px; padding: 16px; }
-.now-cover-wide { width: 64px; height: 64px; border-radius: 10px; flex-shrink: 0; }
+.now-cover-wide { width: 112px; height: 112px; border-radius: 14px; flex-shrink: 0; }
 .now-info-wide { margin-left: 12px; }
 .now-name-wide { margin-top: 3px; }
 .now-meta-wide { margin-top: 3px; }
-.now-acts-wide { margin-top: 10px; flex-wrap: wrap; }
-.now-act-wide { border-width: 1px; border-radius: 18px; height: 36px; padding: 0 12px; margin-right: 8px; margin-top: 4px; flex-shrink: 0; }
-.now-act-text-wide { margin-left: 5px; }
+.now-acts-wide { margin-top: 10px; }
 .empty-item-wide { padding: 18px 0 0; }
 .empty-wide { padding: 16px 4px; }
 .empty-text-wide { margin-left: 8px; }

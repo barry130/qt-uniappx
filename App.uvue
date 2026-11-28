@@ -1,6 +1,8 @@
 <script setup lang="uts">
+import { podcastProgress, startPodcastProgress } from "@/services/podcast-progress"
 import { qtShowToast } from "@/services/toast";
 import { usePlayerStore } from '@/stores/player'
+import { resumeStartupPlayback } from '@/services/startup-playback'
 import { useDownloadsStore } from '@/stores/downloads'
 import { useDislikesStore } from '@/stores/dislikes'
 import { useLyricOffsetStore } from '@/stores/lyric-offset'
@@ -153,6 +155,7 @@ onLaunch(() => {
   // 桌面歌词开关为运行期状态（不持久化），启动后默认关闭，无需恢复
   desktopLyric.restore()
   usePlayerStore().restore()
+  startPodcastProgress(usePlayerStore())
   try { recoverPlaylistFollow() } catch (e) { logMsgErr('歌单跟随恢复', e) }
   useDownloadsStore().restore()
   // 不喜欢列表：放在 player 之后（player restore 只加载数据不推时间线），
@@ -189,6 +192,7 @@ onLaunch(() => {
   prewarmSourceEngine()
   // 音源账号登录态对账重灌（引擎未就绪则静默；装载成功钩子会兜底重放）
   ensureSourceAuthInjected().catch(() => {})
+  void resumeStartupPlayback()
   // 音源账号后台保活首检：延后 20s（等引擎装载 + 首屏渲染稳定再逐源校验/轮换，
   // QQ 短期 musickey 等凭据靠包侧 refreshCredential 续期，错过窗口就会过期）
   setTimeout(() => {
@@ -349,6 +353,7 @@ onHide(() => {
   // 注意：**后台继续下载**，这里不暂停。只有「退出/被杀后重新启动」才是暂停态，
   // 那条路径由 restoreTasks 恢复成 paused 保证（见 stores/downloads.ts）。
   usePlayerStore().persist()
+  podcastProgress.flush(true)
   // 暂停宽窄屏窗口监听，避免后台空转
   pauseQtLayoutWatcher()
   miniPlayerSetForeground(false)

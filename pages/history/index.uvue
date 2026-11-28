@@ -36,6 +36,7 @@
       </view>
     </view>
 
+    <QtListFilter v-model="query" placeholder="搜索歌名、歌手或专辑" />
     <list-view class="scroll" :class="layout.isWide ? 'scroll-wide' : ''" direction="vertical" :scroll-top="scrollTop" @scroll="onListScroll">
       <list-item
         v-for="pair in pairs"
@@ -59,8 +60,8 @@
       <list-item v-if="historySongs.length == 0" class="empty" :class="layout.isWide ? 'empty-wide' : ''">
         <QtEmpty
           icon="clock"
-          title="还没有播放过歌曲"
-          description="听过的歌会自动存进这里，方便随时找回"
+          :title="query.trim().length > 0 ? '没有匹配的播放记录' : '还没有播放过歌曲'"
+          :description="query.trim().length > 0 ? '换个关键词，或清除搜索查看全部' : '听过的歌会自动存进这里，方便随时找回'"
           action-text="去发现音乐"
           action-icon="compass"
           @action="discover"
@@ -79,7 +80,9 @@ import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-fr
 import SongRow from "@/uni_modules/qt-ui/components/qt-song-row/qt-song-row.uvue";
 import QtBackToTop from "@/uni_modules/qt-ui/components/qt-back-to-top/qt-back-to-top.uvue";
 import QtEmpty from "@/uni_modules/qt-ui/components/qt-empty/qt-empty.uvue";
-import { ref, computed } from "vue";
+import { ref, computed, watch } from "vue";
+import QtListFilter from "@/uni_modules/qt-ui/components/qt-list-filter/qt-list-filter.uvue";
+import { matchesListeningQuery } from "@/services/listening-tools";
 import { usePlayerStore } from "@/stores/player";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
@@ -105,7 +108,9 @@ const cardStyle = computed<string>(() =>
   ";border-color:" + theme.skin.border + ";"
 );
 
-const historySongs = computed<Song[]>(() => player.history);
+const query = ref("");
+const historySongs = computed<Song[]>(() => player.history.filter((song: Song): boolean =>
+  matchesListeningQuery(query.value, [song.name, song.singer, song.album])));
 
 /**
  * 两列列切分：宽屏下「一个 list-item = 两首歌」。
@@ -120,6 +125,7 @@ const pairs = computed(() => qtSongPairs(historySongs.value, twoColumn.value));
 const selecting = ref<boolean>(false);
 /** 选中的行键（platform:id）：历史记录里同一首歌只会有一条，键足够唯一 */
 const selectedKeys = ref<string[]>([]);
+watch(query, (): void => { selectedKeys.value = []; scrollTop.value = scrollTop.value == 0 ? 1 : 0; });
 
 function rowKey(song: Song): string {
   return song.platform + ":" + song.id;

@@ -101,6 +101,7 @@ const visuals = runInNewContext(code(visualCode) + '\n({coverSizeStyle,actionSiz
   layout, theme: { skin: { surface: '#ffffff', border: '#eeeeee', text: '#000000', textMuted: '#888888' } },
   fontScale, qtRpx: n => n * layout.windowWidth / 750, qtFontDualPx: () => '',
   qtMiniDockBarHeightPx: () => 56, miniRenderWidth: ref(300), miniRenderHeight: ref(56),
+  liveMode: ref(false),
   qtSheetOverlayCount: sheetVisibility.qtSheetOverlayCount,
 });
 const dimension = (style, name) => {
@@ -109,7 +110,7 @@ const dimension = (style, name) => {
   return Number(match[1]);
 };
 const samePixels = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.001, `${actual}px must match ${expected}px`);
-assert.match(source, /class="mini-cover-wrap"[^>]*:style="coverSizeStyle \+ discStyle"/);
+assert.match(source, /class="mini-cover-wrap"[^>]*:style="coverSizeStyle \+ coverRotationStyle"/);
 assert.match(source, /class="mini-cover"[^>]*:style="coverSizeStyle \+/);
 for (const [width, height] of [[640, 360], [1280, 800], [360, 800], [430, 932], [360, 800]]) {
   layout.windowWidth = width; layout.windowHeight = height;
@@ -138,7 +139,7 @@ sheetVisibility.qtSheetOverlayClose();
 assert.equal(visuals.sheetHidden.value, true, 'the bar returns only after the last sheet closes');
 sheetVisibility.qtSheetOverlayClose(); sheetVisibility.qtSheetOverlayClose();
 assert.equal(sheetVisibility.qtSheetOverlayCount().value, 0, 'stray close calls never underflow the counter');
-assert.match(source, /v-if="player\.current != null && !layout\.isTv && \(settings\.mode != 'docked' \|\| !layout\.isWide\) && sheetHidden"/, 'the template gates the host on the overlay count');
+assert.match(source, /v-if="hasPlayback && !layout\.isTv && \(settings\.mode != 'docked' \|\| !layout\.isWide\) && sheetHidden"/, 'the template gates music and broadcast on the same mode and overlay count');
 assert.match(source, /:style="toggleSizeStyle \+ 'background-color:'/, 'the play/pause key binds its smaller docked size');
 // QtSheet reports visibility centrally; the action sheet and the download page reuse it.
 const sheetSource = read('uni_modules/qt-ui/components/qt-sheet/qt-sheet.uvue');
@@ -187,8 +188,10 @@ const tvUi=tvScriptFixture({uni});
 for(const hostedRoute of ['', '/pages/search/index']) {
   const currentRoute=ref(hostedRoute||'/pages/home/index'),fullWidth=ref(false),toolActive=ref(false);
   const framePlayer=reactive({current:{}});
-  const frame=runInNewContext(code(frameCode)+'\n({showPlayerBar,showDockTab,reservePlayerBar,workspaceCoversPlayer,hasBottomTab})',{
+  const frameBroadcast=reactive({state:'idle'});
+  const frame=runInNewContext(code(frameCode)+'\n({showPlayerBar,showDockTab,reservePlayerBar,workspaceCoversPlayer,hasBottomTab,showBroadcastBar})',{
     ...tvUi,computed,currentRoute,fullWidth,hostedRoute,layout:state,usePlayerStore:()=>framePlayer,useMiniPlayerSettings:()=>settings,
+    useBroadcastStore:()=>frameBroadcast,
     qtWideToolActive:()=>toolActive.value,qtIsWideToolHost:route=>route==='/pages/home/index',
   });
   for(const wide of [false,true])for(const mode of ['expandable','ball','bar','docked']) {
@@ -198,8 +201,15 @@ for(const hostedRoute of ['', '/pages/search/index']) {
     assert.equal(frame.showDockTab.value,mode==='docked'&&!wide&&hostedRoute==='','only compact tab roots host replacement navigation');
     framePlayer.current=null;assert.equal(frame.reservePlayerBar.value,false,'empty queue never leaves blank dock space');framePlayer.current={};
     fullWidth.value=true;assert.equal(frame.reservePlayerBar.value,false);assert.equal(frame.showPlayerBar.value,false);fullWidth.value=false;
+    frameBroadcast.state='playing';framePlayer.current=null;
+    assert.equal(frame.reservePlayerBar.value,mode==='docked','live playback must respect floating modes even without a music queue');
+    assert.equal(frame.showBroadcastBar.value,mode==='docked'&&wide&&hostedRoute==='','only the wide fixed mode uses the separate live bar');
+    fullWidth.value=true;
+    assert.equal(frame.showBroadcastBar.value,false,'immersive players provide their own controls');
+    assert.equal(frame.reservePlayerBar.value,false);
+    fullWidth.value=false;frameBroadcast.state='idle';framePlayer.current={};
   }
-  if(!hostedRoute){toolActive.value=true;assert.equal(frame.showPlayerBar.value,false,'workspace owns visible dock');}
+  if(!hostedRoute){toolActive.value=true;assert.equal(frame.showPlayerBar.value,false,'workspace owns visible dock');frameBroadcast.state='playing';assert.equal(frame.showBroadcastBar.value,false,'workspace owns visible live bar');}
 }
 // Render the real settings hint with the same unwrapped capabilities available
 // to its template. A stale script binding previously crashed the whole subpage.

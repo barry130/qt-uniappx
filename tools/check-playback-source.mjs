@@ -283,7 +283,7 @@ await check("compact/wide/fold-pane templates reserve touch targets, text and bo
       withClass("pt-like").props.onClick({ stopPropagation: noop });
       assert.deepEqual(events.map(item => item[0]), ["source", "collect"]);
       const height = sheet.sheet.viewportPx.value;
-      assert.ok(height >= 0 && height < sheet.layout.paneHeight * 0.86 - sheet.layout.safeBottomPx);
+      assert.ok(height >= 0 && height < sheet.layout.paneHeight * 0.6 - sheet.layout.safeBottomPx);
       assert.ok(optionNodes(sheet.sheet).every(node => node.props["row-min-height-px"] === 44), "touch height belongs to the native option root");
     }
   }
@@ -357,7 +357,7 @@ await check("overlapping targeted searches cannot reuse a settled request guard 
 const pageSource = read("pages/player/index.uvue");
 await check("wide control templates use native margins that agree with the transport and tool width budgets", () => {
   const { widePlayerMetrics } = evaluate(read("uni_modules/qt-ui/composables/player-presentation.ts"), ["widePlayerMetrics"], metrics);
-  const centerTemplate = between(pageSource, '<view class="control-center-wide"', '\n            <view class="control-wing control-wing-right"');
+  const centerTemplate = "<view>" + between(pageSource, '<QtPodcastTransport v-if="playingPodcast" />', '\n            <view class="control-wing control-wing-right"') + "</view>";
   const toolsTemplate = between(pageSource, '<view class="control-tools-wide">', '\n            </view>');
   const render = template => new Function("Vue", compile(template,
     { mode: "function", prefixIdentifiers: true, isCustomElement: () => true }).code)(Vue);
@@ -365,12 +365,12 @@ await check("wide control templates use native margins that agree with the trans
     const wideMetrics = widePlayerMetrics(short ? 600 : 1440, short ? 360 : 900, 24, 24, short, count + 1, 1.15);
     const barTools = Array.from({ length: count }, (_item, index) => ({ id: "tool-" + index, icon: "music" }));
     const actions = [];
-    const context = { wideMetrics, wideShort: short, wideTransportStyle: "height:" + wideMetrics.controlsRowPx + "px;",
+    const context = { playingPodcast: false, wideMetrics, wideShort: short, wideTransportStyle: "height:" + wideMetrics.controlsRowPx + "px;",
       playerMuted: "#777777", playerControl: "#222222", playerControlInk: "#ffffff", barTools,
-      cycleMode: () => actions.push("mode"), modeIconName: () => "repeat", openQueue: () => actions.push("queue"),
+      onModeSlot: () => actions.push("mode"), modeSlotIcon: () => "repeat", modeSlotColor: () => "#777777", openQueue: () => actions.push("queue"),
       player: { playing: false, previous: () => actions.push("previous"), toggle: () => actions.push("toggle"), next: () => actions.push("next") },
       onBarTool: id => actions.push(id), barIconColor: () => "#777777", openBarSheet: () => actions.push("more") };
-    const center = render(centerTemplate)(context, []);
+    const center = descendants(render(centerTemplate)(context, [])).find(node => (node.props?.class ?? "").split(" ").includes("control-center-wide"));
     const controls = center.children;
     assert.equal(controls.length, 5);
     const margins = controls.map(node => Number.parseFloat(styleValue(node, "margin-left") ?? "0"));

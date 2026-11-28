@@ -21,6 +21,31 @@ const classes = node => String(node.props.class ?? '').split(/\s+/);
 const first = (b, cls) => b.byClass(cls)[0];
 const text = node => node.text + node.children.map(text).join('');
 const px = (b, node, prop) => Number.parseFloat(b.css(node)[prop] ?? '0');
+function popupViewport(b, cardClass, height, contentClasses = []) {
+  const card = first(b, cardClass);
+  const viewport = walk(card).find(node => classes(node).includes('qps-viewport'));
+  assert.ok(viewport && viewport.tag === 'scroll-view', 'popup owns a native vertical scroll viewport');
+  assert.ok(px(b, card, 'max-height') > 0 && px(b, card, 'max-height') <= Math.floor(height * 0.6));
+  assert.ok(px(b, viewport, 'height') > 0 && px(b, viewport, 'height') <= px(b, card, 'max-height'));
+  for (const cls of contentClasses) assert.ok(walk(viewport).includes(first(b, cls)), cls + ' remains inside the scrollable popup');
+  return viewport;
+}
+function actionSheetViewport(boundary, height) {
+  const viewport = popupViewport(boundary, 'qs-panel', height, ['as-content']);
+  const panel = first(boundary, 'qs-panel');
+  const footer = first(boundary, 'qs-footer');
+  const cancel = first(boundary, 'as-cancel');
+  assert.equal(viewport.parent, panel);
+  assert.equal(footer.parent, panel, 'footer belongs to the panel rather than its scrollable content');
+  assert.ok(walk(footer).includes(cancel));
+  assert.ok(walk(footer).includes(first(boundary, 'as-cancel-inset')));
+  assert.ok(!walk(viewport).includes(footer), 'scrolling content cannot move the cancel action');
+  assert.equal(first(boundary, 'qs-inset').parent, panel);
+  assert.equal(walk(panel).filter(node => node.tag === 'scroll-view').length, 1, 'action sheets have one native scroll owner');
+  const footerHeight = px(boundary, cancel, 'height') + px(boundary, first(boundary, 'as-cancel-inset'), 'height');
+  assert.ok(px(boundary, viewport, 'height') + footerHeight <= Math.floor(height * 0.6), 'first-frame viewport reserves the fixed footer within the cap');
+  return viewport;
+}
 const remote = async (b, key, repeat = 0) => {
   const codes = { up: 19, down: 20, left: 21, right: 22, ok: 23, back: 4, menu: 82 };
   const result = b.tv.qtTvDispatchRemote({ key, code: codes[key], action: 'down', repeat });
@@ -80,6 +105,116 @@ async function fixture({ mode = 'tv', width = 1280, height = 720, boundaries = {
   return { ...b, browserCalls, exitCalls, nativeBacks, collections, scrollCalls, candidates };
 }
 
+cases['recommendation-source-overlay'] = async () => {
+  for (const [mode, width, height] of [['touch', 390, 844], ['touch', 1100, 720], ['tv', 1280, 720]]) {
+    const registry = { generation: 1, ensure: async () => {}, sourceIds: () => [], supportsAccountRecommendation: () => false };
+    const boundary = await fixture({ mode, width, height, boundaries: {
+      'stores/source-registry': { useSourceRegistryStore: () => registry },
+      'stores/recommendation-source': {
+        readRecommendationChoice: () => ({ origin: 'app', sourceId: '' }),
+        recommendationChoiceRevision: () => 0, recommendationChoiceCurrent: () => true,
+        writeRecommendationChoice: () => { throw new Error('choosing the current source must not write'); },
+        RECOMMENDATION_SOURCE_CHANGED_EVENT: 'qt-check-choice-change',
+      },
+      'services/source-auth': { readSourceAuthEntries: () => [], readSourceAuthTogglesFor: () => ({ useMeta: true }), SOURCE_AUTH_CHANGED_EVENT: 'qt-check-auth-change' },
+      'services/source-update': { SOURCE_PACKS_CHANGED_EVENT: 'qt-check-packs-change' },
+      'services/source-policy': { SOURCE_POLICY_CHANGED_EVENT: 'qt-check-policy-change' },
+    } });
+    const sheetCount = boundary.load('uni_modules/qt-ui/stores/sheet-visibility.ts').qtSheetOverlayCount();
+    try {
+      await boundary.mount(UI + 'qt-recommendation-source-control/qt-recommendation-source-control.uvue', { kind: 'daily' }, true);
+      const trigger = () => first(boundary, 'qo-field');
+      const management = () => boundary.button('音源平台管理');
+      const row = first(boundary, 'recommendation-source-row');
+      assert.equal(boundary.css(row)['flex-direction'], 'row');
+      assert.ok(walk(row).includes(trigger()));
+      assert.ok(walk(row).includes(management()));
+      assert.equal(sheetCount.value, 0);
+      await boundary.dispatch(trigger());
+      const overlay = first(boundary, 'qash-overlay');
+      assert.equal(px(boundary, overlay, 'width'), width);
+      assert.ok(px(boundary, overlay, 'height') > 0);
+      assert.ok(walk(overlay).includes(first(boundary, 'qs-mask')));
+      assert.equal(boundary.css(first(boundary, 'qs-mask')).position, 'absolute');
+      assert.equal(sheetCount.value, 1);
+      assert.deepEqual(Array.from(boundary.action.qtActionSheetState().items.value), ['应用算法']);
+      const viewport = actionSheetViewport(boundary, height);
+      assert.equal(viewport.props.direction, 'none', 'short recommendation menus do not accept scrolling');
+      assert.equal(viewport.props['show-scrollbar'], false);
+      const initialHeight = px(boundary, viewport, 'height');
+      await boundary.clock.runTimers(1000);
+      assert.equal(px(boundary, viewport, 'height'), initialHeight, 'waiting for native measurement never inflates a short menu to the cap');
+      assert.equal(viewport.props['scroll-into-view'], '', 'fully visible choices do not request a redundant scroll');
+      await boundary.dispatch(boundary.option('应用算法'));
+      assert.equal(sheetCount.value, 0);
+      assert.equal(boundary.byClass('qash-overlay').length, 0);
+      await boundary.dispatch(trigger());
+      await boundary.dispatch(first(boundary, 'as-cancel'));
+      assert.equal(sheetCount.value, 0);
+      await boundary.dispatch(management());
+      assert.equal(boundary.routes.at(-1).url, '/pages/source-auth/index');
+      assert.equal(sheetCount.value, 0);
+      assert.equal(boundary.byClass('qash-overlay').length, 0);
+      await boundary.dispatch(trigger());
+      for (const callback of boundary.lifecycle.hide) callback();
+      await boundary.flush();
+      assert.equal(boundary.action.qtActionSheetState().visible.value, false);
+      assert.equal(sheetCount.value, 0);
+      for (const callback of boundary.lifecycle.show) callback();
+      await boundary.flush();
+      await boundary.dispatch(trigger());
+      assert.equal(sheetCount.value, 1);
+    } finally {
+      await boundary.close();
+    }
+    assert.equal(sheetCount.value, 0);
+    assert.equal(boundary.action.qtActionSheetState().visible.value, false);
+  }
+};
+
+cases['action-sheet-fixed-footer'] = async () => {
+  for (const [mode, width, height] of [
+    ['touch', 390, 844], ['touch', 800, 360], ['touch', 1100, 720], ['tv', 1280, 720],
+  ]) {
+    const boundary = await fixture({ mode, width, height });
+    const events = [];
+    const actions = Array.from({ length: 40 }, (_, index) => ({
+      name: '推荐来源 ' + index,
+      description: '包含说明的推荐来源选项，文字放大后也需要完整展示',
+    }));
+    const props = Vue.reactive({
+      visible: true, title: '推荐来源', actions, selectedIndex: 39,
+      'onUpdate:visible': visible => { props.visible = visible; },
+      onSelect: (_action, index) => events.push(['select', index]),
+      onClose: () => events.push(['close']),
+    });
+    try {
+      await boundary.mount(UI + 'qt-action-sheet/qt-action-sheet.uvue', props, false);
+      for (const tier of ['tiny', 'huge']) {
+        boundary.fonts.useFontScaleStore().setTier(tier);
+        await boundary.flush();
+        const viewport = actionSheetViewport(boundary, height);
+        assert.equal(viewport.props.direction, 'vertical');
+        assert.ok(viewport.props['show-scrollbar']);
+        await boundary.clock.runTimers(40);
+        const target = walk(first(boundary, 'as-content')).find(node => node.props.id === viewport.props['scroll-into-view']);
+        assert.ok(target && text(target).includes('推荐来源 39'), 'selected rows reveal inside the single scroll viewport');
+      }
+      await boundary.dispatch(first(boundary, 'as-cancel'));
+      assert.deepEqual(events, [['close']]);
+      assert.equal(boundary.byClass('qs-panel').length, 0);
+      props.visible = true;
+      await boundary.flush();
+      actionSheetViewport(boundary, height);
+      await boundary.dispatch(boundary.option('推荐来源 39'));
+      assert.deepEqual(events, [['close'], ['select', 39]]);
+      assert.equal(boundary.byClass('qs-panel').length, 0);
+    } finally {
+      await boundary.close();
+    }
+  }
+};
+
 cases['disclaimer-lock'] = async () => {
   const b = await fixture(), accepted = [], props = Vue.reactive({ visible: true, notice: terms(),
     onAccepted: () => accepted.push('accepted') });
@@ -96,7 +231,7 @@ cases['disclaimer-lock'] = async () => {
     assert.equal(b.collections.at(-1), first(b, 'frd-card'), 'TV scope collects the actual mounted card ref, not a mask');
     assert.ok(classes(first(b, 'frd-mask')).includes('qt-tv-skip'));
     assert.ok(classes(first(b, 'frd-card')).includes('qt-tv-skip'));
-    assert.ok(classes(first(b, 'frd-content')).includes('qt-tv-scroll'), 'long terms expose one readonly scrolling surface');
+    assert.ok(classes(popupViewport(b, 'frd-card', 720, ['frd-content', 'frd-btn'])).includes('qt-tv-scroll'));
     assert.equal([...b.candidates.values()].includes(first(b, 'frd-btn')), false, 'locked countdown confirm is absent from focus candidates');
     await b.dispatch(first(b, 'frd-btn')); assert.deepEqual(accepted, [], 'stale direct click also respects the original countdown guard');
     await b.clock.runTimers(2999); await remote(b, 'back');
@@ -130,21 +265,20 @@ cases['disclaimer-density'] = async () => {
         assert.ok(px(b, node, 'line-height') >= size * 1.35, 'TV ' + cls + ' line box follows its actual font');
       }
       assert.ok(px(b, first(b, 'frd-card'), 'width') <= width - 56, 'TV card keeps logical outer gutters');
-      assert.ok(px(b, first(b, 'frd-card'), 'max-height') <= height - 56, 'short TV retains its fixed controls inside the pane');
-      assert.ok(px(b, first(b, 'frd-content'), 'height') >= 0);
+      popupViewport(b, 'frd-card', height, ['frd-title', 'frd-content', 'frd-link', 'frd-btn']);
       await b.dispatch(first(b, 'frd-link'));
       assert.deepEqual(b.browserCalls, ['https://fixture.example/terms'], 'the visible TV link keeps its existing browser service effect');
       b.tv.qtSetTvMode('touch'); await b.flush();
       assert.equal(px(b, first(b, 'frd-mask'), 'z-index'), 0, 'touch leaves the existing class-based 999 visual layer intact');
       assert.equal(px(b, first(b, 'frd-btn'), 'min-height'), 0, 'touch uses original 44px wide confirmation class');
-      assert.equal(px(b, first(b, 'frd-card'), 'max-height'), Math.max(260, height - 32), 'touch restores original wide pane budget');
+      popupViewport(b, 'frd-card', height, ['frd-btn']);
     } finally { await b.close(); }
   }
   const phone = await fixture({ mode: 'touch', width: 375, height: 800 }), accepted = [];
   try {
     await phone.mount(paths.disclaimer, { visible: true, notice: terms({ readSeconds: 0 }), onAccepted: () => accepted.push('accepted') }, false);
     assert.equal(px(phone, first(phone, 'frd-card'), 'width'), 327, 'phone keeps its existing shared modal width (375 minus two 24px gutters)');
-    assert.equal(phone.css(first(phone, 'frd-content'))['max-height'], '760rpx', 'phone keeps its original short-content max-height contract');
+    popupViewport(phone, 'frd-card', 800, ['frd-content', 'frd-btn']);
     await phone.dispatch(first(phone, 'frd-btn')); assert.deepEqual(accepted, ['accepted']);
   } finally { await phone.close(); }
 };
@@ -165,7 +299,7 @@ cases['upgrade-density'] = async () => {
         assert.ok(px(b, node, 'line-height') >= size * 1.35, 'TV update ' + cls + ' explicit coherent line box');
       }
       assert.ok(px(b, first(b, 'up-card'), 'width') <= width - 56);
-      assert.ok(px(b, first(b, 'up-card'), 'height') <= height - 56);
+      popupViewport(b, 'up-card', height, ['up-content', 'up-footer']);
       assert.equal(px(b, b.button('直接下载'), 'height'), 56, 'original QtButton gets the shared TV target');
       assert.equal(b.button('直接下载').props['data-qt-tv-id'], 'upgrade-direct');
       assert.equal(b.button('浏览器下载').props['data-qt-tv-id'], 'upgrade-browser');
@@ -309,7 +443,7 @@ cases['upgrade-back'] = async () => {
     assert.equal(b.collections.at(-1), first(b, 'up-card'));
     assert.ok(classes(first(b, 'up-mask')).includes('qt-tv-skip'));
     assert.ok(classes(first(b, 'up-card')).includes('qt-tv-skip'));
-    assert.ok(classes(first(b, 'up-content')).includes('qt-tv-scroll'));
+    assert.ok(classes(popupViewport(b, 'up-card', 720, ['up-content', 'up-footer'])).includes('qt-tv-scroll'));
     events.length = 0;
     props.info = updateInfo({ isForce: true }); await b.flush();
     await remote(b, 'back'); await remote(b, 'back', 1);
@@ -340,7 +474,7 @@ cases['notice-density-events'] = async () => {
       assert.equal(first(b, 'qt-checkbox').props['data-qt-tv-id'], 'notice-hide-today');
       assert.ok(classes(first(b, 'nts-check-row')).includes('qt-tv-skip'), 'one checkbox focus target, not a duplicate clickable parent');
       assert.ok(px(b, first(b, 'nts-card'), 'width') <= width - 56);
-      assert.ok(px(b, first(b, 'nts-card'), 'max-height') <= height - 56);
+      popupViewport(b, 'nts-card', height, ['nts-title', 'nts-content', 'nts-actions']);
       await b.dispatch(first(b, 'qt-checkbox')); await remote(b, 'back');
       assert.deepEqual(events, [true], 'checkbox change.stop toggles once and original Back reports hideToday=true');
       events.length = 0; props.notice = splash({ id: 92, url: 'https://fixture.example/notice' }); await b.flush();
@@ -353,14 +487,14 @@ cases['notice-density-events'] = async () => {
       assert.equal(px(b, first(b, 'nts-btn-primary'), 'min-height'), 0);
       assert.equal(px(b, first(b, 'nts-mask'), 'z-index'), 0);
       assert.equal(px(b, first(b, 'nts-title'), 'line-height'), 0, 'wide touch leaves original title class line');
-      assert.equal(px(b, first(b, 'nts-card'), 'max-height'), Math.max(260, height - 32));
+      popupViewport(b, 'nts-card', height, ['nts-actions']);
     } finally { await b.close(); }
   }
   const b = await fixture({ mode: 'touch', width: 375, height: 800 }), events = [];
   try {
     await b.mount(paths.notice, { notice: splash(), onClosed: value => events.push(value) }, false);
     assert.equal(px(b, first(b, 'nts-card'), 'width'), 310, 'phone notice retains original 620rpx-equivalent card');
-    assert.equal(b.css(first(b, 'nts-content'))['max-height'], '760rpx');
+    popupViewport(b, 'nts-card', 800, ['nts-content', 'nts-actions']);
     await b.dispatch(first(b, 'nts-btn-primary')); assert.deepEqual(events, [false]);
     assert.deepEqual(b.exitCalls, []);
   } finally { await b.close(); }
@@ -413,7 +547,7 @@ cases['real-richtext-scroll-links'] = async () => {
           : { notice: splash({ content: html }), onClosed: value => effects.push(value) };
       await b.mount(paths[kind], props, false);
       b.tv.qtTvRefreshFocus(); await b.flush();
-      const rich = first(b, 'qrt'), body = first(b, kind === 'disclaimer' ? 'frd-content' : kind === 'upgrade' ? 'up-content' : 'nts-content');
+      const rich = first(b, 'qrt'), body = first(b, 'qps-viewport');
       for (const fragment of ['标题片段', '普通正文片段', '作者小字', '列表片段', '原真实链接']) {
         const node = walk(rich).find(node => node.tag === 'text' && node.text === fragment);
         assert.ok(node, 'actual parser renders ' + kind + '/' + fragment);
@@ -452,7 +586,7 @@ cases['upgrade-narrow-metadata-document'] = async () => {
       assert.ok(walk(body).includes(first(b, cls)), 'full narrow/huge update heading and metadata scroll with the original announcement instead of growing a pinned header');
     }
     assert.equal(text(first(b, 'up-version')), versionName, 'long release metadata remains intact');
-    assert.equal(px(b, first(b, 'up-card'), 'height'), 304);
+    popupViewport(b, 'up-card', 360, ['up-header', 'up-content', 'up-footer']);
     b.tv.qtSetTvMode('touch'); await b.flush();
     assert.equal(walk(first(b, 'up-content')).includes(first(b, 'up-header')), false, 'touch retains its original compact external header');
   } finally { await b.close(); }
@@ -468,7 +602,7 @@ cases['upgrade-short-action-budget'] = async () => {
         const actions = first(b, 'up-actions'), slots = actions.children.filter(node => classes(node).includes('up-action'));
         const inner = px(b, first(b, 'up-card'), 'width') - 48;
         const oldEqualSlot = (inner - 24) / 3; // original three flex slots and two 12px gaps
-        let rowWidth = 0, rowHeight = 0, totalHeight = 0;
+        let rowWidth = 0;
         for (const slot of slots) {
           const button = walk(slot).find(node => classes(node).includes('qt-button'));
           const label = walk(button).find(node => classes(node).includes('qt-button-label'));
@@ -479,17 +613,13 @@ cases['upgrade-short-action-budget'] = async () => {
           assert.ok(allocation >= completeLabel, 'short TV ' + width + '/' + tier + ' gives complete ' + text(label) + ' label, actual padding and border their own action width');
           assert.ok(px(b, slot, 'width') > 0, 'TV action has a concrete native flex-basis width');
           rowWidth += allocation + px(b, slot, 'margin-right');
-          rowHeight = Math.max(rowHeight, px(b, button, 'height'));
           if (px(b, slot, 'margin-right') === 0) {
             assert.ok(rowWidth <= inner, 'complete remote action row fits the original footer inner width');
-            totalHeight += rowHeight; rowWidth = 0; rowHeight = 0;
-            if (slot !== slots.at(-1)) totalHeight += 12;
+            rowWidth = 0;
           }
         }
         assert.equal(b.css(actions)['flex-wrap'], 'wrap');
-        const remaining = px(b, first(b, 'up-card'), 'height') - 24 - totalHeight - 2;
-        assert.ok(remaining >= 80, '304px short card retains a useful announcement viewport above complete pinned actions');
-        assert.equal(px(b, first(b, 'up-content'), 'height'), remaining, 'original readonly viewport explicitly deducts each full action row and footer padding');
+        popupViewport(b, 'up-card', 360, ['up-content', 'up-actions']);
         assert.deepEqual(slots.flatMap(slot => walk(slot).filter(node => classes(node).includes('qt-button')).map(node => node.props['data-qt-tv-id'])), ['upgrade-later', 'upgrade-direct', 'upgrade-browser']);
       }
       b.tv.qtSetTvMode('touch'); await b.flush();
@@ -512,12 +642,11 @@ cases['long-title-document-budget'] = async () => {
           : { notice: splash({ title: fullTitle, url: 'https://fixture.example/notice' }) };
         await b.mount(paths[kind], props, false);
         const cls = kind === 'disclaimer' ? 'frd' : 'nts';
-        const title = first(b, cls + '-title'), body = first(b, cls + '-content'), card = first(b, cls + '-card');
+        const title = first(b, cls + '-title'), body = first(b, cls + '-content');
         assert.equal(text(title), fullTitle, 'complete backend title is rendered without truncation or substitution');
         assert.ok(walk(body).includes(title), 'TV full title shares the original readonly document scroll budget instead of overflowing a one-line pinned header');
         assert.equal(title.props['max-lines'], undefined, 'long title remains fully reachable rather than an ellipsis-only header');
-        assert.ok(px(b, body, 'height') >= 80, 'short huge-font document retains a useful scroll viewport above original pinned controls');
-        assert.equal(px(b, card, 'max-height'), 304, 'long title never enlarges the centered card beyond its short pane');
+        popupViewport(b, cls + '-card', 360, [cls + '-title', cls + '-content', cls === 'frd' ? 'frd-btn' : 'nts-actions']);
         b.tv.qtSetTvMode('touch'); await b.flush();
         assert.equal(walk(first(b, cls + '-content')).includes(first(b, cls + '-title')), false, 'same-window touch restores the original external title placement');
         assert.equal(text(first(b, cls + '-title')), fullTitle);
@@ -533,14 +662,11 @@ cases['notice-short-budget'] = async () => {
       await b.mount(paths.notice, { notice: splash({ url: 'https://fixture.example/notice' }) }, false);
       for (const tier of ['tiny', 'normal', 'huge']) {
         b.fonts.useFontScaleStore().setTier(tier); await b.flush();
-        const body = first(b, 'nts-content'), card = first(b, 'nts-card');
-        assert.ok(px(b, body, 'height') >= 34, 'short TV ' + width + '/' + tier + ' keeps at least one readable scroll line');
+        const card = first(b, 'nts-card');
+        popupViewport(b, 'nts-card', 360, ['nts-content', 'nts-actions', 'nts-check-row']);
         assert.equal(b.css(first(b, 'nts-actions'))['flex-direction'], 'row', 'short TV retains the existing two actions side by side');
         const know = first(b, 'nts-btn-primary'), jump = first(b, 'nts-btn-secondary'), check = first(b, 'nts-check-row');
-        const row = Math.max(px(b, know, 'min-height'), px(b, jump, 'min-height'));
         const checkOwnLine = px(b, check, 'margin-top') > 0;
-        const stack = 48 + px(b, body, 'height') + 16 + row + (checkOwnLine ? 12 + px(b, check, 'min-height') : 0);
-        assert.ok(stack <= px(b, card, 'max-height'), 'styled header/body/action lines fit the actual 304px card budget');
         const inner = px(b, card, 'width') - 48;
         const checkReserved = checkOwnLine ? 0 : px(b, check, 'width') + 12;
         const actionWidth = (inner - checkReserved - 12) / 2;
@@ -569,7 +695,7 @@ cases['notice-back-contract'] = async () => {
     assert.equal(b.collections.at(-1), first(b, 'nts-card'));
     assert.ok(classes(first(b, 'nts-mask')).includes('qt-tv-skip'));
     assert.ok(classes(first(b, 'nts-card')).includes('qt-tv-skip'));
-    assert.ok(classes(first(b, 'nts-content')).includes('qt-tv-scroll'));
+    assert.ok(classes(popupViewport(b, 'nts-card', 720, ['nts-content', 'nts-actions'])).includes('qt-tv-scroll'));
     assert.equal(first(b, 'nts-check-row'), undefined, 'locked splash retains original hidden hide-today control');
     const know = first(b, 'nts-btn-primary');
     const id = [...b.candidates.entries()].find(([, node]) => node === know)[0];

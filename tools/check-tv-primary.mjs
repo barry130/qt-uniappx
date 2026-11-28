@@ -546,13 +546,13 @@ async function homeCase() {
     const card = b.byClass('wide-playlist-card')[0];
     assert.ok(parseFloat(b.css(card).width) >= 208, 'TV Home recommendation cards use shared minimum208-column policy');
     const homeTextIssues = [];
-    for (const [cls, font, line] of [['wide-feature-title','31.74px','44px'], ['wide-panel-title','27.6px','39px'], ['wide-feature-kicker','20px','28px'], ['wide-feature-desc','20px','28px'], ['wide-primary-text','20px','28px'], ['wide-secondary-text','20px','28px'], ['wide-shortcut-title','20px','28px'], ['wide-shortcut-desc','20px','28px'], ['wide-more-text','20px','28px'], ['wide-playlist-name','20px','28px'], ['wide-playlist-count','20px','28px'], ['wide-song-name','20px','28px'], ['wide-song-meta','20px','28px'], ['wide-chart-name','20px','28px'], ['wide-chart-meta','20px','28px'], ['home-search-text','20px','28px']]) {
-      assert.ok(b.byClass(cls).length > 0 || cls === 'wide-shortcut-desc', 'original Home visible text binding remains: ' + cls);
+    for (const [cls, font, line] of [['discovery-title','20px','28px'], ['discovery-description','20px','28px'], ['discovery-subtitle','20px','28px'], ['wide-panel-title','27.6px','39px'], ['wide-more-text','20px','28px'], ['wide-playlist-name','20px','28px'], ['wide-playlist-count','20px','28px'], ['wide-song-name','20px','28px'], ['wide-song-meta','20px','28px'], ['wide-chart-name','20px','28px'], ['wide-chart-meta','20px','28px'], ['home-search-text','20px','28px']]) {
+      assert.ok(b.byClass(cls).length > 0, 'Home visible text binding remains: ' + cls);
       for (const node of b.byClass(cls)) { if (b.css(node)['font-size'] !== font || b.css(node)['line-height'] !== line) homeTextIssues.push({ cls, actual:b.css(node), expected:{ font, line } }); }
     }
     assert.deepEqual(homeTextIssues, [], 'actual whole Home TV secondary fonts retain their actual same-source line boxes');
-    assert.ok(parseFloat(b.css(b.byClass('wide-feature')[0])['min-height']) >= 338, 'Home TV hero reserves normal kicker28/title44x2/description28/both56 wrapped actions/original82 padding and margins');
-    for (const cls of ['home-search', 'home-bell', 'wide-primary', 'wide-secondary', 'section-more']) {
+    assert.equal(b.byClass('discovery-card').length, 10, 'Home discovery retains all navigation and media entries');
+    for (const cls of ['home-search', 'home-bell', 'discovery-action', 'discovery-arrow', 'section-more']) {
       assert.ok(b.byClass(cls).length > 0, 'original visible Home action remains: ' + cls);
       for (const node of b.byClass(cls)) assert.ok(parseFloat(b.css(node).height ?? b.css(node)['min-height'] ?? '0') >= 56, 'Home original TV target56: ' + cls);
     }
@@ -561,25 +561,84 @@ async function homeCase() {
     assert.ok(parseFloat(b.css(shelf).height) >= parseFloat(b.css(cover).height) + shelfNameLine * 2 + shelfCountLine + 13, 'fixed native Home shelf fits original two-line name and count after actual TV font growth');
     for (const node of b.byClass('wide-chart-row')) assert.ok(parseFloat(b.css(node)['min-height']) >= 78, 'TV Home chart row fits28 name/5 margin/28 metadata plus original16 padding and1 border');
     for (const node of b.byClass('wide-song-row')) assert.ok(parseFloat(b.css(node)['min-height']) >= 76, 'TV Home song row retains shared76 and both actual line boxes');
-    assert.equal(b.byClass('wide-shortcut').length, 3, 'all three original shortcuts remain');
-    for (const node of b.byClass('wide-shortcut')) assert.ok(parseFloat(b.css(node)['min-height']) >= (String(node.props.class).includes('wide-shortcut-inline') ? 92 : 80), 'normal TV shortcut fits actual inline36+8+28+20 or stacked28+4+28+20 content');
+    for (const node of b.byClass('discovery-card')) assert.ok(parseFloat(b.css(node).width) >= 208, 'TV discovery uses the shared minimum card width');
+    assert.ok(parseFloat(b.css(b.byClass('discovery-footer')[0]).height) >= 79, 'TV discovery footer fits both28px lines and padding');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
-    for (const [cls, font, line] of [['wide-feature-title','41.4px','58px'], ['wide-panel-title','36px','50px'], ['wide-primary-text','23.4px','33px'], ['wide-playlist-name','25.2px','35px'], ['wide-playlist-count','21.6px','30px'], ['wide-song-name','25.2px','35px'], ['wide-song-meta','21.6px','30px'], ['home-search-text','23.4px','33px']]) for (const node of b.byClass(cls)) { assert.equal(b.css(node)['font-size'], font, 'actual Home huge font: ' + cls); assert.equal(b.css(node)['line-height'], line, 'actual Home huge line: ' + cls); }
+    for (const [cls, font, line] of [['discovery-title','25.2px','36px'], ['discovery-description','23.4px','33px'], ['discovery-subtitle','20px','28px'], ['wide-panel-title','36px','50px'], ['wide-playlist-name','25.2px','35px'], ['wide-playlist-count','21.6px','30px'], ['wide-song-name','25.2px','35px'], ['wide-song-meta','21.6px','30px'], ['home-search-text','23.4px','33px']]) for (const node of b.byClass(cls)) { assert.equal(b.css(node)['font-size'], font, 'actual Home huge font: ' + cls); assert.equal(b.css(node)['line-height'], line, 'actual Home huge line: ' + cls); }
     assert.ok(parseFloat(b.css(shelf).height) >= parseFloat(b.css(cover).height) + 35 * 2 + 30 + 13, 'actual huge Home shelf still fits both title lines and count');
-    assert.ok(parseFloat(b.css(b.byClass('wide-feature')[0])['min-height']) >= 373, 'Home huge hero reserves30/58x2/33/both56 actions plus original82 padding and margins');
-    for (const node of b.byClass('wide-shortcut')) assert.ok(parseFloat(b.css(node)['min-height']) >= (String(node.props.class).includes('wide-shortcut-inline') ? 99 : 89), 'huge TV shortcut fits actual inline36+8+35+20 or stacked35+4+30+20 content');
+    assert.ok(parseFloat(b.css(b.byClass('discovery-footer')[0]).height) >= 84, 'huge discovery footer fits33px/28px lines and padding');
     for (const node of [...b.byClass('wide-chart-row'), ...b.byClass('wide-song-row')]) assert.ok(parseFloat(b.css(node)['min-height']) >= 87, 'huge Home rows fit35/5/30 and the larger original17 padding-border budget');
     b.tv.qtSetTvMode('touch'); await b.flush();
-    assert.equal(b.css(b.byClass('wide-feature-title')[0])['font-size'], '34.5px');
-    assert.equal(b.css(b.byClass('wide-primary')[0]).height, undefined, 'same-mounted touch returns original stylesheet button height');
+    assert.equal(b.css(b.byClass('discovery-title')[0])['font-size'], '21px');
+    assert.equal(b.css(b.byClass('discovery-action')[0]).height, '44px', 'same-mounted touch restores the compact action size');
     assert.ok(parseFloat(b.css(b.byClass('wide-playlist-card')[0]).width) <= 180, 'touch retains original shared HD cap180');
     const touchRev = player.playbackRevision(); await b.dispatch(b.byClass('wide-song-row')[1]); assert.equal(player.playbackRevision() - touchRev, 1); assert.equal(player.current?.name, '首页公开新歌2');
     b.setWindow({ windowWidth:390, windowHeight:844 }); await b.flush(); await b.flushMeasurements();
     assert.equal(b.byClass('wide-home').length, 0); assert.equal(b.byClass('portrait-home').length, 1, 'original phone layout remains after same-mounted mode and breakpoint change');
     const phoneRev = player.playbackRevision(); assert.equal(b.byClass('song-row').length, 8); assert.equal(b.byClass('play-hit').length, 8, 'original phone play hit zones remain, row itself is non-interactive'); await b.dispatch(b.byClass('play-hit')[0]); assert.equal(player.playbackRevision() - phoneRev, 1); assert.equal(player.current?.name, '首页公开新歌1');
-    const routesBefore = b.routes.length; await b.dispatch(b.byClass('quick-pill').find(n => textOf(n).includes('播客'))); assert.equal(b.routes.length - routesBefore, 1); assert.equal(b.routes.at(-1).url, '/pages/podcast/index', 'original phone podcast entry is retained');
+    const routesBefore = b.routes.length; await b.dispatch(b.byClass('discovery-card').find(node => node.props['data-qt-tv-id'] === 'home-discovery:podcast')); assert.equal(b.routes.length - routesBefore, 1); assert.equal(b.routes.at(-1).url, '/pages/podcast/index', 'phone discovery retains the podcast entry');
   } finally { await b.close(); }
   console.log('PASS home actual real source contracts and public remote original actions');
+}
+async function homePrewarmSourceCase() {
+  for (const width of [390, 1280]) {
+    const data = installedDataBoundary({ responses:{ installPlayPack:{ ok:true } } });
+    const statePath = '/owned-fixture/source-bundle/state.json';
+    const state = JSON.parse(data.files.get(statePath));
+    const play = { id:'play-fixture', kind:'play', name:'测试播放包', versionCode:1, versionName:'1.0', installedAt:1, updatedAt:1, skipCodes:[] };
+    state.packs.push(play); state.activeId = play.id;
+    data.files.set(statePath, JSON.stringify(state));
+    data.files.set('/owned-fixture/source-bundle/install/' + play.id + '/play-bundle.js', 'export default {};');
+    let finishPlay = null;
+    data.sdk.loadPlayBundle = (_code, reply) => { finishPlay = () => reply({ ok:true, error:'' }); };
+    // Hold only native transport receipts. Boot, both package loaders, registry
+    // parsing, Home and its rendered switcher all execute their production code.
+    const invoke = data.sdk.invoke, registryReplies = [];
+    data.sdk.invoke = (name, args, timeout, reply) => {
+      if (name === 'sourceRegistry') registryReplies.push(() => invoke(name, args, timeout, reply));
+      else invoke(name, args, timeout, reply);
+    };
+    const b = await fixture({ width, height:844, savedMode:'touch', boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk } });
+    const engine = b.load('services/source-engine.uts');
+    let prewarming = null;
+    try {
+      prewarming = engine.prewarmSourceEngine();
+      await b.mount('pages/home/index.uvue'); await b.clock.runTimers(0); await b.flushMeasurements();
+      assert.equal(typeof finishPlay, 'function', 'startup is still importing the installed playback package');
+      assert.ok(registryReplies.length > 0, 'real registry request has reached the native boundary');
+      for (const reply of registryReplies.splice(0)) reply();
+      await b.clock.runTimers(0); await b.flushMeasurements();
+      assert.equal(b.byClass(width === 390 ? 'song-row' : 'wide-song-row').length, 8, 'Home has rendered the real latest-song response while playback import is pending');
+      assert.ok(b.text().includes('真实契约歌单1') && b.text().includes('真实榜单1'), 'recommendations and charts also arrived');
+      const label = () => textOf(b.byClass('switcher-text')[0]);
+      assert.equal(label(), '验证音源', 'loaded Home must show the package-provided current source during playback prewarm');
+      const revision = engine.sourceMetaRevision();
+      assert.equal(engine.sourceMetaCurrent(revision), true, 'the same loaded data package stays current during playback import');
+      assert.equal(engine.engineUsable(), false, 'the overall engine readiness contract still waits for playback import');
+      data.sdk.isHealthy = () => false;
+      assert.equal(engine.sourceMetaCurrent(revision), false, 'an unhealthy engine still invalidates the data result');
+      data.sdk.isHealthy = () => true; data.sdk.isRunning = () => false;
+      assert.equal(engine.sourceMetaCurrent(revision), false, 'a stopped native engine still invalidates the data result');
+      data.sdk.isRunning = () => true;
+      finishPlay(); finishPlay = null; await prewarming; await b.clock.runTimers(0);
+      assert.equal(label(), '验证音源', 'finishing playback prewarm preserves the actual source label');
+      assert.equal(b.storageWrites.filter(([key]) => key === 'qt-source').length, 0, 'startup preserves the selected source');
+      await b.dispatch(b.byClass('switcher')[0]);
+      assert.deepEqual(b.plain(b.action.qtActionSheetState().items.value), ['验证音源']);
+      assert.equal(b.action.qtActionSheetState().selectedIndex.value, 0, 'the actual source remains selected in the public sheet');
+      await engine.shutdownEngine();
+      assert.equal(engine.sourceMetaCurrent(revision), false, 'shutdown invalidates the captured data result');
+      assert.equal(engine.sourceMetaCurrent(engine.sourceMetaRevision()), false, 'a fresh token without a loaded data package is not valid');
+      assert.equal(await engine.ensureDataEngine(), true);
+      assert.equal(engine.sourceMetaCurrent(revision), false, 'reloading the same package does not revive an old engine receipt');
+      assert.equal(engine.sourceMetaCurrent(engine.sourceMetaRevision()), true);
+    } finally {
+      for (const reply of registryReplies.splice(0)) reply();
+      finishPlay?.(); if (prewarming) await prewarming;
+      await b.close();
+    }
+  }
+  console.log('PASS home current-source label during real startup playback prewarm at phone and wide widths');
 }
 async function homeFailureCase() {
   const failures = { recommendations:'fixture upstream response failed' }, data = installedDataBoundary({ failures });
@@ -650,17 +709,18 @@ async function homeInlineCase() {
   try {
     await b.mount('pages/home/index.uvue'); await b.clock.runTimers(1000); await b.flushMeasurements();
     assert.equal(b.css(b.byClass('wide-home')[0]).width, '708px', 'Home derives geometry from the actual708px TV pane, not the900px whole window');
-    const shortcuts = b.byClass('wide-shortcut'); assert.equal(shortcuts.length, 3); assert.ok(shortcuts.every(n => hasClass(n,'wide-shortcut-inline')), 'the real compound-class inline branch is exercised');
-    assert.equal(b.byClass('wide-shortcut-desc').length, 0); assert.equal(b.byClass('wide-playlist-card').length, 7);
+    const shortcuts = b.byClass('discovery-card'); assert.equal(shortcuts.length, 10);
+    assert.equal(b.css(b.byClass('discovery-scroll')[0]).width, '676px', 'discovery uses the actual pane minus the shared home inset');
+    assert.equal(b.byClass('wide-playlist-card').length, 7);
     for (const n of b.byClass('wide-playlist-card')) assert.equal(b.css(n).width, '217px', 'actual708px pane keeps three217px TV cards rather than sub208 cards');
-    for (const n of shortcuts) { assert.ok(n.classList.includes('wide-shortcut-inline')); assert.ok(parseFloat(b.css(n)['min-height']) >= 92, 'normal inline shortcut reserves36px icon/8px gap/28px title/original20px padding'); }
+    for (const node of shortcuts) assert.ok(parseFloat(b.css(node).width) >= 208, 'narrow TV discovery keeps readable cards and scrolls horizontally');
     b.tv.qtTvRefreshFocus(); const podcast = shortcuts.find(n => textOf(n).includes('播客')); assert.ok(b.boundary.collected.at(-1).result.some(n => n.id === b.boundary.id(podcast)), 'native compound-class target remains in the real current-owner collection'); assert.ok(b.tv.qtTvFocus(b.boundary.id(podcast)));
     const before = b.boundary.activations.length; await remote(b,'ok'); await remote(b,'ok',1); assert.equal(b.boundary.activations.length - before, 1); assert.equal(b.load('uni_modules/qt-ui/composables/qt-wide-workspace.ts').qtWideToolRoute(), '/pages/podcast/index', 'inline shortcut preserves its original hosted Podcast action');
     await remote(b,'back'); assert.equal(b.load('uni_modules/qt-ui/composables/qt-wide-workspace.ts').qtWideToolRoute(), '');
-    b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); for (const n of b.byClass('wide-shortcut')) { assert.ok(hasClass(n,'wide-shortcut-inline')); assert.ok(parseFloat(b.css(n)['min-height']) >= 99); }
-    b.tv.qtSetTvMode('touch'); await b.flush(); for (const n of b.byClass('wide-shortcut')) assert.equal(b.css(n)['min-height'], '90px', 'touch recovers original huge60x1.5 shortcut policy');
+    b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); for (const node of b.byClass('discovery-footer')) assert.ok(parseFloat(b.css(node).height) >= 84);
+    b.tv.qtSetTvMode('touch'); await b.flush(); for (const node of b.byClass('discovery-action')) assert.equal(b.css(node).height, '44px', 'touch recovers its normal playback target');
   } finally { await b.close(); }
-  console.log('PASS home actual-pane inline compound classes/card208/normal huge/hosted public action once');
+  console.log('PASS home discovery actual-pane/card208/normal huge/hosted public action once');
 }
 async function homeBackCase() {
   const data = installedDataBoundary(), splash = { ...publicNotice, id:511, display:1, dialogClosable:1, title:'首页公开可关闭公告' };
@@ -668,13 +728,13 @@ async function homeBackCase() {
   try {
     const notices = b.load('stores/notice.ts').useNoticeStore(); await notices.load();
     await b.mount('pages/home/index.uvue'); await b.clock.runTimers(1000); await b.flushMeasurements();
-    assert.equal(b.byClass('nts-card').length, 1, 'original Home public notice has the highest startup popup');
+    assert.equal(b.byClass('nts-card').length, 0, 'TV Home skips a closable startup notice popup');
+    assert.equal(notices.splashNotice, null, 'skipped TV notice leaves the splash queue idle for later popups');
+    assert.equal(notices.isHiddenToday(511), false, 'skipping is not recorded as the user choosing hide-today');
     const confirms = b.load('services/confirm.ts'), confirmation = confirms.qtConfirm({ title:'公开最高优先级确认', content:'公开对话正文' }); await b.flush();
     assert.equal(b.tv.qtTvHasModal(), true); await remote(b, 'back'); assert.equal(await confirmation, false);
-    assert.equal(b.byClass('qc-card').length, 0); assert.equal(b.byClass('nts-card').length, 1, 'highest modal Back leaves the underlying original notice intact');
+    assert.equal(b.byClass('qc-card').length, 0);
     assert.equal(b.taskMoves.length, 0); assert.equal(b.toastCalls.filter(n => n.title === '再按一次退出应用').length, 0);
-    const document = b.byClass('nts-content')[0]; b.boundary.scrollExtent('nts-content', 1600); b.tv.qtTvRefreshFocus(); assert.ok(b.tv.qtTvFocus(b.boundary.id(document))); await remote(b, 'down'); assert.equal(b.boundary.offset(document), 280); await remote(b, 'up'); assert.equal(b.boundary.offset(document), 0);
-    await remote(b, 'back'); assert.equal(notices.splashNotice, null); assert.equal(b.byClass('nts-card').length, 0); assert.equal(b.toastCalls.filter(n => n.title === '再按一次退出应用').length, 0);
     const action = b.action.qtShowActionSheet({ title:'公开首页动作', itemList:['保留动作'] }); await b.flush(); await remote(b, 'back'); assert.equal(await action, -1); assert.equal(b.action.qtActionSheetState().visible.value, false);
     const player = b.load('stores/player.ts').usePlayerStore(); await b.dispatch(b.byClass('wide-song-row')[0]); await b.flush();
     const queueButton = b.byClass('pbar-right')[0].children.filter(n => hasClass(n, 'pbar-btn')).at(-1); b.tv.qtTvRefreshFocus(); assert.ok(b.tv.qtTvFocus(b.boundary.id(queueButton))); await remote(b, 'ok'); assert.equal(b.byClass('qpq-panel').length, 1, 'original public player-bar action mounts the real queue');
@@ -699,10 +759,12 @@ async function homeBackCase() {
 async function podcastCase() {
   const rssCalls = [];
   const b = await fixture({ sdkOverrides:{ request(request) { rssCalls.push(request); } } });
+  let stopProgress;
   const feed = (title = '公开RSS节目') => '<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>' + title + '</title><description>原节目简介</description><itunes:author>原节目作者</itunes:author>' + Array.from({ length:30 }, (_, i) => '<item><title>公开单集' + (i + 1) + '</title><description>原单集简介</description><enclosure url="https://rss.fixture.invalid/audio-' + i + '.mp3" type="audio/mpeg"/><itunes:duration>03:00</itunes:duration><pubDate>Thu, 01 Jan 1970 00:' + String(10 + i).padStart(2, '0') + ':00 GMT</pubDate></item>').join('') + '</channel></rss>';
   try {
     // App.onLaunch calls this public initializer; the frozen page loader does not mount App.
     b.player.restore(); await b.flush();
+    stopProgress = b.load('services/podcast-progress.ts').startPodcastProgress(b.player);
     await b.mount('pages/podcast/index.uvue'); await b.clock.runTimers(50); await b.flushMeasurements();
     assert.ok(b.text().includes('还没有订阅任何播客'), 'whole original Podcast mounts empty through real storage');
     await b.dispatch(b.byClass('sub-input')[0], 'input', { value:'  https://rss.fixture.invalid/feed.xml  ' });
@@ -723,11 +785,14 @@ async function podcastCase() {
     assert.equal(player.current?.name, expectedTitle); assert.equal(player.current?.platform, 'podcast'); assert.equal(player.current?.id, 'https://rss.fixture.invalid/audio-29.mp3', 'latest actual episode retains its exact RSS enclosure'); assert.equal(player.queue.length, 1, 'original single-episode queue');
     assert.equal(b.css(ep).height, '56px', 'actual TV episode play is full native target');
     const podcastTextIssues = [];
-    for (const [cls, font, line] of [['hero-title','30.36px','43px'], ['hero-desc','20px','28px'], ['sub-input','20px','28px'], ['sub-btn-text','20px','28px'], ['notice-text','20px','28px'], ['sec-title','22.08px','31px'], ['sec-sub','20px','28px'], ['show-name','22.08px','31px'], ['show-meta','20px','28px'], ['detail-title','24.84px','35px'], ['detail-desc','20px','28px'], ['detail-meta','20px','28px'], ['ep-name','20.7px','29px'], ['ep-meta','20px','28px'], ['ep-flag','20px','28px']]) {
+    for (const [cls, font, line] of [['hero-title','30.36px','43px'], ['hero-desc','20px','28px'], ['sub-input','20px','28px'], ['notice-text','20px','28px'], ['sec-title','22.08px','31px'], ['sec-sub','20px','28px'], ['show-name','22.08px','31px'], ['show-meta','20px','28px'], ['detail-title','24.84px','35px'], ['detail-desc','20px','28px'], ['detail-meta','20px','28px'], ['ep-name','20.7px','29px'], ['ep-meta','20px','28px'], ['ep-flag','20px','28px']]) {
       assert.ok(b.byClass(cls).length > 0, 'whole Podcast retains original visible text: ' + cls);
       for (const node of b.byClass(cls)) if (b.css(node)['font-size'] !== font || b.css(node)['line-height'] !== line) podcastTextIssues.push({ cls, font:b.css(node)['font-size'], line:b.css(node)['line-height'], expected:{ font, line } });
     }
     assert.deepEqual(podcastTextIssues, [], 'whole Podcast actual TV text and line boxes stay same-source');
+    const subscribeLabel = walk(b.byClass('sub-btn')[0]).find(node => hasClass(node, 'qt-button-label'));
+    assert.equal(b.css(subscribeLabel)['font-size'], '20px');
+    assert.equal(b.css(subscribeLabel)['line-height'], '27px');
     for (const cls of ['sub-field', 'sub-input', 'sub-btn', 'show-act', 'ep-info']) {
       assert.ok(b.byClass(cls).length > 0, 'original Podcast input/action is rendered: ' + cls);
       for (const node of b.byClass(cls)) assert.ok(parseFloat(b.css(node).height ?? b.css(node)['min-height'] ?? '0') >= 56, 'Podcast actual TV target56: ' + cls);
@@ -743,7 +808,7 @@ async function podcastCase() {
     assert.equal(player.current.url, 'https://rss.fixture.invalid/audio-29.mp3'); assert.equal(rssCalls.length, 1, 'podcast URL uses the original music-api direct branch, no extra RSS request');
     b.clock.advance(801); await nativeAudioEvent(b, 'audioOnTimeUpdate', 45, 180);
     assert.equal(player.progress, 45, 'real native audio callback reaches PlayerStore through the unchanged AudioPlayer');
-    assert.equal(service.listPodcastEpisodes(shows[0].id).find(n => n.audioUrl === player.current.id).positionMs, 0, 'original Podcast avoids a write until pause or heartbeat');
+    assert.equal(service.listPodcastEpisodes(shows[0].id).find(n => n.audioUrl === player.current.id).positionMs, 45000, 'app tracker saves the authoritative position without a library-owned timer');
     await nativeAudioEvent(b, 'audioOnPause'); assert.equal(player.playing, false);
     const saved = service.listPodcastEpisodes(shows[0].id).find(n => n.audioUrl === player.current.id);
     assert.equal(saved.positionMs, 45000); assert.equal(saved.played, false, 'native pause forces original precise unfinished episode progress to storage');
@@ -774,12 +839,12 @@ async function podcastCase() {
     assert.equal(player.playbackRevision(), resumedRevision); assert.equal(player.current.id, 'https://rss.fixture.invalid/audio-29.mp3', 'removing the subscription preserves the original current audio and queue');
     assert.ok(b.text().includes('已取消订阅') && b.text().includes('还没有订阅任何播客'));
     b.tv.qtSetTvMode('touch'); await b.flush();
-    assert.equal(b.css(b.byClass('sub-btn')[0]).height, undefined); assert.equal(b.css(b.byClass('hero-title')[0])['line-height'], undefined, 'touch restores original dual-font CSS and subscription box');
+    assert.equal(b.css(b.byClass('sub-btn')[0]).height, '44px'); assert.equal(b.css(b.byClass('hero-title')[0])['line-height'], undefined, 'touch restores dual-font CSS with the shared subscription target');
     b.setWindow({ windowWidth:390, windowHeight:844, screenWidth:390, screenHeight:844 }); await b.clock.runTimers(500);
     await b.dispatch(b.byClass('sub-input')[0], 'input', { value:'https://rss.fixture.invalid/phone.xml' }); await b.dispatch(b.byClass('sub-btn')[0]);
     assert.equal(rssCalls.length, 3); assert.equal(rssCalls[2].url, 'https://rss.fixture.invalid/phone.xml', 'original narrow-phone subscription click is retained exactly once');
     rssCalls[2].success({ statusCode:200, data:feed('手机原节目') }); await b.flush(); assert.ok(b.text().includes('手机原节目'));
-  } finally { await b.close(); }
+  } finally { stopProgress?.(); await b.close(); }
   console.log('PASS podcast real RSS busy/parser/storage/public playback/More/native URL/progress/pause and TV target');
 }
 export async function runTvPrimaryChecks(which = '') {
@@ -794,6 +859,7 @@ export async function runTvPrimaryChecks(which = '') {
   if (!which || which === 'playlists') await playlistsCase();
   if (!which || which === 'chart') await chartCase();
   if (!which || which === 'home') await homeCase();
+  if (!which || which === 'home' || which === 'home-source-prewarm') await homePrewarmSourceCase();
   if (!which || which === 'home' || which === 'home-inline') await homeInlineCase();
   if (!which || which === 'home' || which === 'home-empty') await homeEmptyCase();
   if (!which || which === 'home' || which === 'home-failure') await homeFailureCase();

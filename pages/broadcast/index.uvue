@@ -1,0 +1,160 @@
+<template>
+  <qt-page-frame width-kind="list" :max-width="720" title="网络广播">
+    <view class="directory" :style="layout.isWide ? 'padding:12px 20px 0;' : 'padding:16rpx 24rpx 0;'">
+      <QtSegmented :list="tabLabels" :model-value="tabIndex" :scrollable="true" @change="changeTab" />
+      <view v-if="broadcast.tab == 'cloud' || broadcast.tab == 'browser'" class="filters">
+        <view v-if="broadcast.tab == 'cloud'" class="filter-slot">
+          <QtOption kind="field" :label="categoryLabel" @select="pickCategory" />
+        </view>
+        <view class="filter-slot">
+          <QtOption kind="field" :label="regionLabel" @select="pickRegion" />
+        </view>
+      </view>
+      <text v-if="broadcast.tab == 'cloud' || broadcast.tab == 'browser'" class="filter-hint" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 13)">{{ broadcast.tab == 'cloud' ? '收听全国电台，也可按地区和分类查找。' : '按热度展示部分公网电台，可选择具体地区查找。' }}</text>
+      <view class="summary">
+        <text class="summary-title" :style="'color:' + theme.skin.text + ';' + qtFontDual(27, 16)">{{ sectionTitle }}</text>
+        <text :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 13)">{{ broadcast.loading ? '加载中…' : currentStations.length + ' 个电台' }}</text>
+      </view>
+      <list-view :key="listKey" id="broadcast-scroll" class="stations qt-tv-scroll" direction="vertical">
+        <list-item v-if="broadcast.directoryError.length > 0">
+          <view class="feedback">
+            <text :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(26, 14)">{{ broadcast.directoryError }}</text>
+            <QtButton label="重新加载" size="sm" variant="outline" @click="retryDirectory" />
+          </view>
+        </list-item>
+        <list-item v-else-if="!broadcast.loading && currentStations.length == 0">
+          <text class="feedback" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(26, 14)">{{ emptyText }}</text>
+        </list-item>
+        <list-item v-for="station in currentStations" :key="station.id">
+          <view class="station" :style="'border-bottom-color:' + theme.skin.border + ';'">
+            <view class="station-main" :data-qt-tv-id="'broadcast:play:' + station.id" @click="onPlay(station)">
+              <view class="badge" :style="badgeStyle">
+                <text :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(28, 16)">{{ station.name.substring(0, 1) }}</text>
+                <image v-if="station.cover.length > 0" class="cover" :src="station.cover" mode="aspectFill" />
+              </view>
+              <view class="station-info">
+                <text class="station-name" :max-lines="1" :style="'color:' + (station.id == broadcast.stationId ? theme.skin.accent : theme.skin.text) + ';' + qtFontDual(29, 16)">{{ station.name }}</text>
+                <text :max-lines="1" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 13)">{{ stationMeta(station) }}</text>
+              </view>
+              <QtIcon :name="station.id == broadcast.stationId ? 'headset' : 'play'" :size="iconSize" :color="station.id == broadcast.stationId ? theme.skin.accent : theme.skin.iconMuted" />
+            </view>
+            <view class="favorite" :data-qt-tv-id="'broadcast:fav:' + station.id" @click="broadcast.toggleFavorite(station)">
+              <QtIcon :name="broadcast.isFavorite(station.id) ? 'heart-fill' : 'heart'" :size="layout.isWide ? 18 : 32" :color="broadcast.isFavorite(station.id) ? theme.skin.accent : theme.skin.iconMuted" />
+            </view>
+          </view>
+        </list-item>
+      </list-view>
+    </view>
+  </qt-page-frame>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted } from "vue";
+import type { BroadcastStation } from "@/services/broadcast";
+import { useBroadcastStore, type BroadcastTab } from "@/stores/broadcast";
+import { qtShowActionSheet } from "@/services/action-sheet";
+import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
+import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
+import QtSegmented from "@/uni_modules/qt-ui/components/qt-segmented/qt-segmented.uvue";
+import { qtOpenListeningRoute } from "@/uni_modules/qt-ui/composables/listening-navigation";
+import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
+import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
+
+const broadcast = useBroadcastStore();
+const theme = useThemeStore();
+const layout = useQtLayout();
+const tabLabels = ["云听官方", "公网电台", "央视伴音", "我的收藏"];
+const tabs: BroadcastTab[] = ["cloud", "browser", "cctv", "favorites"];
+const tabIndex = computed((): number => tabs.indexOf(broadcast.tab));
+const listKey = computed((): string => broadcast.tab + ":" + broadcast.categoryId + ":" + broadcast.provinceCode + ":" + broadcast.browserProvince);
+const iconSize = computed((): number => layout.isWide ? 16 : 28);
+const badgeStyle = computed((): string => (layout.isWide ? "width:44px;height:44px;" : "width:84rpx;height:84rpx;") + "background-color:" + theme.skin.surfaceMuted + ";");
+const currentStations = computed((): BroadcastStation[] => {
+  if (broadcast.tab == "cloud") return broadcast.cloudStations;
+  if (broadcast.tab == "browser") return broadcast.browserStations;
+  return broadcast.tab == "cctv" ? broadcast.cctvStations : broadcast.favorites;
+});
+const categoryLabel = computed((): string => broadcast.categories.find(item => item.id == broadcast.categoryId)?.name ?? "选择分类");
+const regionLabel = computed((): string => {
+  if (broadcast.tab == "browser") return broadcast.browserProvince || "各地热门";
+  if (broadcast.provinceCode == 0) return "全国";
+  return broadcast.provinces.find(item => item.code == broadcast.provinceCode)?.name ?? "选择地区";
+});
+const sectionTitle = computed((): string => {
+  if (broadcast.tab == "cloud") return regionLabel.value + "电台";
+  return tabLabels[tabIndex.value];
+});
+const emptyText = computed((): string => broadcast.tab == "favorites" ? "还没有收藏。点电台右侧的爱心，就能在这里找到它。" : "当前列表没有电台，请试试其他地区或分类。");
+
+onMounted(() => {
+  if (broadcast.tab == "cloud" && broadcast.cloudStations.length == 0) void broadcast.loadCloud(false);
+  else if (broadcast.categories.length == 0) void broadcast.loadDirectories(false);
+  if (broadcast.tab == "browser" && broadcast.browserStations.length == 0) void broadcast.loadBrowser();
+});
+function changeTab(index: number): void {
+  if (index >= 0 && index < tabs.length) void broadcast.setTab(tabs[index]);
+}
+async function pickCategory(): Promise<void> {
+  if (broadcast.categories.length == 0) await broadcast.loadDirectories(true);
+  if (broadcast.tab != "cloud") return;
+  const ids: number[] = [];
+  const names: string[] = [];
+  for (const item of broadcast.categories) {
+    if (item.id == 0 || item.name == "全部" || item.name == "全部分类" || ids.indexOf(item.id) >= 0 || names.indexOf(item.name) >= 0) continue;
+    ids.push(item.id);
+    names.push(item.name);
+  }
+  const index = await qtShowActionSheet({ title: "选择分类", itemList: names, selectedIndex: ids.indexOf(broadcast.categoryId) });
+  if (broadcast.tab == "cloud" && index >= 0 && index < ids.length) await broadcast.setCategory(ids[index]);
+}
+async function pickRegion(): Promise<void> {
+  const tab = broadcast.tab;
+  if (broadcast.provinces.length == 0) await broadcast.loadDirectories(true);
+  if (broadcast.tab != tab) return;
+  const codes: number[] = [0];
+  const names: string[] = tab == "cloud" ? ["全国"] : ["各地热门"];
+  for (const item of broadcast.provinces) {
+    if (item.code == 0 || codes.indexOf(item.code) >= 0) continue;
+    codes.push(item.code);
+    names.push(item.name);
+  }
+  const selected = tab == "cloud" ? codes.indexOf(broadcast.provinceCode) : broadcast.browserProvince.length > 0 ? names.indexOf(broadcast.browserProvince) : 0;
+  const index = await qtShowActionSheet({ title: "选择地区", itemList: names, selectedIndex: selected });
+  if (broadcast.tab != tab || index < 0 || index >= codes.length) return;
+  if (tab == "cloud") await broadcast.setProvince(codes[index]);
+  else await broadcast.setBrowserProvince(index == 0 ? "" : names[index]);
+}
+function retryDirectory(): void {
+  if (broadcast.tab == "cloud") void broadcast.loadCloud(true);
+  else if (broadcast.tab == "browser") void broadcast.loadBrowser(true);
+}
+function onPlay(station: BroadcastStation): void {
+  if (station.id != broadcast.stationId) void broadcast.tryPlay(station);
+  qtOpenListeningRoute("/pages/broadcast/player");
+}
+function stationMeta(station: BroadcastStation): string {
+  if (station.currentProgram.length > 0) return "正在播出：" + station.currentProgram;
+  return [station.region, station.tags].filter((item: string): boolean => item.length > 0).join(" · ");
+}
+</script>
+
+<style>
+.directory { flex: 1; min-height: 0; }
+.filters { flex-direction: row; flex-shrink: 0; margin-top: 16px; margin-left: -4px; margin-right: -4px; }
+.filter-slot { flex: 1; min-width: 0; padding-left: 4px; padding-right: 4px; }
+.filter-hint { flex-shrink: 0; padding: 10px 0; line-height: 1.5; }
+.summary { flex-direction: row; align-items: center; justify-content: space-between; padding: 8px 4px; }
+.summary-title { font-weight: 600; }
+.stations { flex: 1; min-height: 0; }
+.feedback { padding: 18px 8px; align-items: center; }
+.station { flex-direction: row; align-items: center; border-bottom-width: 1px; border-bottom-style: solid; }
+.station-main { flex: 1; min-width: 0; flex-direction: row; align-items: center; padding: 8px 4px; }
+.badge { align-items: center; justify-content: center; border-radius: 8px; overflow: hidden; }
+.cover { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.station-info { flex: 1; min-width: 0; padding: 0 10px; }
+.station-name { font-weight: 600; margin-bottom: 3px; }
+.favorite { min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+</style>

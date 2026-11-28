@@ -162,6 +162,7 @@ test('workspace-resize', () => {
     qtWideWorkspaceRefreshTick: workspace.qtWideWorkspaceRefreshTick,
     qtTopRoute: () => top, useQtLayout: () => layout,
     useMiniPlayerSettings: () => ({ mode: 'expandable' }),
+    useBroadcastStore: () => ({ status: 'idle' }),
     useThemeStore: () => ({ skin: { background: '#ffffff' } }), useSourceUpdateStore: () => ({ updatePending: false }),
   });
   const notify = () => {
@@ -260,19 +261,21 @@ test('navigation-inset-already-consumed', () => {
   });
   const sheet = read('uni_modules/qt-ui/components/qt-sheet/qt-sheet.uvue');
   const sheetBinding = sheet.match(/const panelStyle = computed\([\s\S]*?\n\}\);/)[0];
-  // footerFlush 默认 false：普通弹层仍保留面板自己的底部让位（footerFlush 只给动作条弹层用）。
-  const panelStyle = runInNewContext(runnable(sheetBinding)+'\npanelStyle;', {
+  const bottomBinding = sheet.match(/const bottomInset = computed\([^\n]+/)[0];
+  const sheetState = runInNewContext(runnable(bottomBinding + '\n' + sheetBinding)+'\n({panelStyle,bottomInset});', {
     computed,layout:state,qtSheetWidth:()=>420,theme:{skin:{sheetSurface:'#fff'}},props:{footerFlush:false},
+    qtPopupHeightPx:()=>Math.floor(state.paneHeight * 0.6),
   });
   assert.equal(frameStyle.value,'padding-bottom:0px;','settings content must reach the already-safe bottom');
-  assert.ok(panelStyle.value.endsWith('padding-bottom:4.096px;'),'cancel footer retains only the ordinary small sheet padding');
+  assert.equal(sheetState.bottomInset.value,4.096,'scrollable cancel footer retains only the ordinary small bottom inset');
+  assert.ok(sheetState.panelStyle.value.includes('max-height:' + Math.floor(state.paneHeight * 0.6) + 'px;'));
 
   h.setWindow({windowHeight:824}); h.api.refreshQtLayout();
   assert.equal(state.safeBottomPx,21,'partial system avoidance needs only the uncovered remainder');
   h.setWindow({windowHeight:845}); h.api.refreshQtLayout();
   assert.equal(state.safeBottomPx,42,'returning to an overlapping viewport restores avoidance');
   assert.equal(frameStyle.value,'padding-bottom:42px;');
-  assert.ok(panelStyle.value.endsWith('padding-bottom:42px;'),'edge-to-edge cancel remains above navigation keys');
+  assert.equal(sheetState.bottomInset.value,42,'edge-to-edge cancel remains above navigation keys inside the scrollable content');
   h.setWindow({windowHeight:804,screenTop:41}); h.api.refreshQtLayout();
   assert.equal(state.safeBottomPx,42,'a top status bar alone must not count as bottom avoidance');
   h.setWindow({windowHeight:762}); h.api.refreshQtLayout();

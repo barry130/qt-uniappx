@@ -1,14 +1,9 @@
 <template>
-  <!-- 每日推荐（智能推荐页，2026-10-24 移植自 qt-pc DailyRecommendPage）：
-       三种引擎模式（纯规则 / 本地模型精选 / 服务端 AI，全局于音乐助手共用，见 services/ai-mode.ts），
-       三种口味（心动 / 常听 / 探索）与模式正交。列表默认按推荐顺序渲染（含开场、沉浸、
-       收束的编排），排序与搜索为纯前端能力（同歌单详情/每日新歌：标题栏搜索 + 三点排序）。
-       骨架 / hero / 吸顶操作条与 pages/daily 同一套模板（详情页一套模板）。 -->
   <qt-page-frame
+    current="/pages/daily-recommend/index"
     width-kind="detail"
     title="每日推荐"
     :header-actions="headerActions"
-    :header-title-visible="titleVisible"
     :header-searching="searchOpen"
     :header-search-value="searchQuery"
     header-search-placeholder="搜索标题 / 歌手 / 专辑"
@@ -16,15 +11,20 @@
     @headerSearchInput="onHeaderSearchInput"
     @headerSearchClose="closeSearch"
   >
-  <view class="page" :class="[layout.isWide ? 'page-wide' : '', detailSplit ? 'page-split' : '']"
-    >
+  <view class="page" :class="layout.isWide ? 'page-wide' : ''">
+    <view v-if="detailSplit" class="source-header">
+      <QtRecommendationSourceControl kind="daily" :compact="true" />
+    </view>
+    <view class="page-body" :class="detailSplit ? 'page-split' : ''">
     <!-- 宽屏左栏：封面 + 元信息 + 口味/模式操作（与歌单详情 / 每日新歌同一套主从双栏） -->
     <scroll-view v-if="detailSplit" class="wide-left" :style="wideAsideStyle" direction="vertical" :show-scrollbar="false">
-      <view class="whero" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + themeStore.skin.border + ';'">
-        <view class="whero-source"><QtRecommendationSourceControl kind="daily" /></view>
+      <view class="whero">
         <view class="whero-art">
           <QtSkeleton v-if="loading" tone="cover" :width="wideCoverPx" :height="wideCoverPx" radius="12px" />
-          <image v-else class="whero-cover" :style="wideCoverStyle" :src="displayPicUrl" mode="aspectFill" />
+          <view v-else class="whero-cover" :style="wideCoverStyle + 'background-color:' + themeStore.skin.coverPlaceholder + ';'">
+            <image v-if="displayPicUrl.length > 0 && !coverFailed" class="cover-image" :src="displayPicUrl" mode="aspectFill" @error="coverFailed = true" />
+            <QtIcon v-else name="calendar" :size="48" :color="themeStore.skin.iconMuted" />
+          </view>
         </view>
         <template v-if="loading">
           <view class="wsk-l1"><QtSkeleton tone="line" width="160px" height="18px" radius="4px" /></view>
@@ -33,7 +33,7 @@
           <view class="wsk-l5"><QtSkeleton tone="block" :width="wideCoverPx" height="44px" radius="12px" /></view>
         </template>
         <template v-else>
-          <text class="whero-meta" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontPx(12)" :max-lines="1">{{ metaLine }}</text>
+          <text v-if="recommendationDate.length > 0" class="whero-meta" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontPx(12)">{{ recommendationDate }}</text>
           <text class="whero-title" :style="('color:' + themeStore.skin.text + ';') + qtFontPx(18)" :max-lines="2">{{ resultTitle }}</text>
           <text v-if="resultSummary.length > 0" class="whero-desc" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontPx(13)" :max-lines="2">{{ resultSummary }}</text>
           <!-- 口味切换：与模式正交，切换即重新生成（force） -->
@@ -52,7 +52,7 @@
               @cancel="exitSelect"
             />
             <template v-else>
-              <QtButton label="播放全部" icon="play" size="sm" @click="playAll" />
+              <QtButton label="播放全部" icon="play" size="sm" :disabled="songs.length == 0" @click="playAll" />
               <view class="whero-secondary" :class="wideSecondaryStacked ? 'whero-secondary-stacked' : ''">
                 <QtButton label="换一批" icon="refresh" size="sm" variant="ghost" @click="regenerate" />
                 <QtButton v-if="!accountMode" label="推荐设置" icon="settings" size="sm" variant="ghost" @click="openModeSheet" />
@@ -69,16 +69,13 @@
       </view>
     </scroll-view>
     <list-view id="rc-scroll" class="scroll" direction="vertical" :scroll-top="scrollTop" @scroll="onListScroll">
-      <!-- 来源入口在骨架、失败与空态之外，随时可改回应用算法。 -->
-      <list-item v-if="!detailSplit" class="source-item" :class="layout.isWide ? 'source-item-wide' : ''">
-        <QtRecommendationSourceControl kind="daily" />
-      </list-item>
-      <!-- 竖屏 hero：同 .hero 外框，内部骨架/成品切换 -->
       <list-item v-if="!detailSplit" class="hero-item">
-        <view class="hero" :class="layout.isWide ? 'hero-wide' : ''" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + themeStore.skin.border + ';'">
-          <!-- 竖屏 hero 与歌单详情（pages/playlist）同款：方形封面 + 右侧信息区 -->
-          <QtSkeleton v-if="loading" tone="cover" :width="layout.isWide ? '112px' : '200rpx'" :height="layout.isWide ? '112px' : '200rpx'" :radius="layout.isWide ? '12px' : '20rpx'" />
-          <image v-else class="cover" :class="layout.isWide ? 'cover-wide' : ''" :src="displayPicUrl" mode="aspectFill" />
+        <view class="hero" :class="layout.isWide ? 'hero-wide' : ''">
+          <QtSkeleton v-if="loading" tone="cover" :width="layout.isWide ? '112px' : '184rpx'" :height="layout.isWide ? '112px' : '184rpx'" :radius="layout.isWide ? '12px' : '20rpx'" />
+          <view v-else class="cover" :class="layout.isWide ? 'cover-wide' : ''" :style="'background-color:' + themeStore.skin.coverPlaceholder + ';'">
+            <image v-if="displayPicUrl.length > 0 && !coverFailed" class="cover-image" :src="displayPicUrl" mode="aspectFill" @error="coverFailed = true" />
+            <QtIcon v-else name="calendar" :size="layout.isWide ? 36 : 64" :color="themeStore.skin.iconMuted" />
+          </view>
           <view class="hero-info" :class="layout.isWide ? 'hero-info-wide' : ''">
             <template v-if="loading">
               <QtSkeleton tone="line" :width="layout.isWide ? '140px' : '320rpx'" :height="layout.isWide ? '20px' : '34rpx'" :radius="layout.isWide ? '6px' : '10rpx'" />
@@ -86,13 +83,24 @@
               <view class="hsk-l3" :class="layout.isWide ? 'hsk-l3-wide' : ''"><QtSkeleton tone="line" :width="layout.isWide ? '64px' : '120rpx'" :height="layout.isWide ? '13px' : '20rpx'" /></view>
             </template>
             <template v-else>
-              <text class="title" :class="layout.isWide ? 'title-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(35, 20)" :max-lines="2">{{ resultTitle }}</text>
-              <text class="desc" :class="layout.isWide ? 'desc-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(23, 14)" :max-lines="2">{{ resultSummary.length > 0 ? resultSummary : metaLine }}</text>
-              <text class="playcount" :class="layout.isWide ? 'playcount-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(22, 13)">{{ metaLine }}</text>
-              <view v-if="!accountMode" class="hero-tastes" :class="layout.isWide ? 'hero-tastes-wide' : ''">
-                <QtOption v-for="(t, ti) in DAILY_TASTE_ORDER" :key="'ht-' + ti" kind="chip" :label="DAILY_TASTE_LABEL[t]" :selected="taste == t" @select="pickTaste(t)" />
-              </view>
+              <text v-if="recommendationDate.length > 0" class="hero-date" :class="layout.isWide ? 'hero-date-wide' : ''" :style="'color:' + themeStore.skin.textMuted + ';' + qtFontDual(22, 12)">{{ recommendationDate }}</text>
+              <text class="title" :class="layout.isWide ? 'title-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(36, 22)" :max-lines="2">{{ resultTitle }}</text>
+              <text v-if="resultSummary.length > 0" class="desc" :class="layout.isWide ? 'desc-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(24, 13)" :max-lines="2">{{ resultSummary }}</text>
             </template>
+          </view>
+        </view>
+      </list-item>
+      <list-item v-if="!detailSplit" class="source-item" :class="layout.isWide ? 'source-item-wide' : ''">
+        <QtRecommendationSourceControl kind="daily" :compact="true" />
+        <view v-if="!loading && !accountMode" class="taste-section" :class="layout.isWide ? 'taste-section-wide' : ''">
+          <text class="taste-label" :style="'color:' + themeStore.skin.textMuted + ';' + qtFontDual(23, 12)">推荐口味</text>
+          <view class="taste-controls">
+            <view class="taste-options">
+              <view v-for="(tasteOption, tasteIndex) in DAILY_TASTE_ORDER" :key="'taste-' + tasteIndex" class="taste-option" :class="layout.isWide ? 'taste-option-wide' : ''">
+                <QtOption kind="chip" :label="DAILY_TASTE_LABEL[tasteOption]" :selected="taste == tasteOption" @select="pickTaste(tasteOption)" />
+              </view>
+            </view>
+            <QtButton label="推荐设置" icon="settings" size="sm" variant="ghost" @click="openModeSheet" />
           </view>
         </view>
       </list-item>
@@ -104,9 +112,8 @@
           <view class="style-chips">
             <QtOption v-for="(opt, oi) in styleOptions" :key="'so-' + oi" kind="chip" :label="opt" :selected="stylePicked.indexOf(opt) >= 0" @select="toggleStyle(opt)" />
           </view>
-          <view class="style-go" :class="layout.isWide ? 'style-go-wide' : ''" :style="'background-color:' + themeStore.skin.accentSoft + ';'" @click="applyStyleSeeds">
-            <QtIcon name="sparkles" :size="layout.isWide ? 14 : 26" :color="themeStore.skin.accent" />
-            <text class="style-go-text" :class="layout.isWide ? 'style-go-text-wide' : ''" :style="('color:' + themeStore.skin.accent + ';') + qtFontDual(25, 14)">按这些风格生成{{ stylePicked.length > 0 ? "（" + stylePicked.length + "）" : "" }}</text>
+          <view class="style-go" :class="layout.isWide ? 'style-go-wide' : ''">
+            <QtButton :label="'按这些风格生成' + (stylePicked.length > 0 ? '（' + stylePicked.length + '）' : '')" icon="sparkles" size="sm" :wrap="true" @click="applyStyleSeeds" />
           </view>
         </view>
       </list-item>
@@ -132,12 +139,13 @@
             </view>
           </view>
           <view class="track-toolbar-actions" :class="trackToolbarStacked ? 'track-toolbar-actions-stacked' : ''">
+            <text v-if="detailSplit" class="track-count" :style="'color:' + themeStore.skin.textMuted + ';' + qtFontPx(12)">{{ countText }}</text>
             <QtButton label="排序" icon="sliders" size="sm" variant="ghost" @click="openSortPanel" />
             <QtButton v-if="detailSplit" :label="selecting ? '完成' : '批量'" icon="check" size="sm" variant="ghost" @click="toggleWideSelect" />
           </view>
         </view>
 
-          <view v-if="!loading && !detailSplit && songs.length > 0" id="rc-head" class="list-head" :class="layout.isWide ? 'list-head-wide' : ''" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + themeStore.skin.border + ';'">
+          <view v-if="!loading && !detailSplit && songs.length > 0" class="list-head" :class="layout.isWide ? 'list-head-wide' : ''" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + themeStore.skin.border + ';'">
             <qt-batch-bar
               v-if="selecting"
               :count="selectedCount"
@@ -148,23 +156,7 @@
               @collect="openBatchCollect"
               @cancel="exitSelect"
             />
-            <template v-else>
-              <text :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(24, 14)">{{ countText }}</text>
-              <view class="head-actions" :class="layout.isWide ? 'head-actions-wide' : ''">
-                <view v-if="!accountMode" class="head-btn" :class="layout.isWide ? 'head-btn-wide' : ''" :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'" @click="openModeSheet">
-                  <QtIcon name="settings" :size="layout.isWide ? 16 : 28" :color="themeStore.skin.iconMuted" /><text class="head-btn-text" :class="layout.isWide ? 'head-btn-text-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(24, 14)">{{ modeLabel }}</text>
-                </view>
-                <view class="head-btn" :class="layout.isWide ? 'head-btn-wide' : ''" :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'" @click="regenerate">
-                  <QtIcon name="refresh" :size="layout.isWide ? 16 : 28" :color="themeStore.skin.iconMuted" /><text class="head-btn-text" :class="layout.isWide ? 'head-btn-text-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(24, 14)">换一批</text>
-                </view>
-                <view class="play-all" :class="layout.isWide ? 'play-all-wide' : ''" :style="'background-color:' + themeStore.skin.accentSoft + ';'" @click="playAll">
-                  <QtIcon name="play" :size="layout.isWide ? 16 : 28" :color="themeStore.skin.accent" /><text class="play-all-text" :class="layout.isWide ? 'play-all-text-wide' : ''" :style="('color:' + themeStore.skin.accent + ';') + qtFontDual(24, 14)">播放</text>
-                </view>
-                <view class="head-batch" :class="layout.isWide ? 'head-batch-wide' : ''" :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'" @click="enterSelect">
-                  <QtIcon name="check" :size="layout.isWide ? 16 : 28" :color="themeStore.skin.iconMuted" />
-                </view>
-              </view>
-            </template>
+            <QtSongListActions v-else :count-text="countText" secondary-label="换一批" secondary-icon="refresh" @secondary="regenerate" @play="playAll" @select="enterSelect" />
           </view>
         </sticky-header>
         <!-- 推荐行：直接复用歌单详情/每日新歌同一个 qt-song-row-lite（2026-11-14 用户裁定：
@@ -191,18 +183,18 @@
       </list-item>
       <list-item v-if="!loading && errorText.length > 0" class="empty-item" :class="layout.isWide ? 'empty-item-wide' : ''">
         <text class="empty-text" :class="layout.isWide ? 'empty-text-wide' : ''" :style="('color:' + themeStore.skin.textSubtle + ';') + qtFontDual(26, 15)">{{ errorText }}</text>
-        <view class="empty-retry" :style="'background-color:' + themeStore.skin.accentSoft + ';'" @click="load(true)">
-          <text class="empty-retry-text" :style="('color:' + themeStore.skin.accent + ';') + qtFontDual(25, 14)">再试一次</text>
+        <view class="empty-retry" :class="layout.isWide ? 'empty-retry-wide' : ''">
+          <QtButton label="再试一次" icon="refresh" size="sm" @click="load(true)" />
         </view>
       </list-item>
       <list-item v-if="!loading && errorText.length == 0 && songs.length == 0" class="empty-item" :class="layout.isWide ? 'empty-item-wide' : ''">
         <text class="empty-text" :class="layout.isWide ? 'empty-text-wide' : ''" :style="('color:' + themeStore.skin.textSubtle + ';') + qtFontDual(26, 15)">今天暂时没有推荐，换一批试试</text>
       </list-item>
-      <!-- 底部口径说明（qt-pc 页脚同款文案） -->
       <list-item v-if="!loading && songs.length > 0" class="foot-item" :class="layout.isWide ? 'foot-item-wide' : ''">
-        <text class="foot-text" :class="layout.isWide ? 'foot-text-wide' : ''" :style="('color:' + themeStore.skin.textSubtle + ';') + qtFontDual(21, 12)">{{ accountMode ? '曲目直接来自所选音源账号的官方日推，保留原顺序和数量；播放仍遵循原播放授权设置' : '候选来自全部已装音源；心动优先收藏（含收藏歌单）；近 ' + DAILY_HISTORY_DAYS + ' 天推过的歌会排到后面，同一歌手不会连着排' }}</text>
+        <text class="foot-text" :style="('color:' + themeStore.skin.textSubtle + ';') + qtFontDual(22, 12)">{{ accountMode ? '来自所选账号的官方推荐' : '根据你的收藏和听歌记录推荐' }}</text>
       </list-item>
     </list-view>
+    </view>
     <QtBackToTop :visible="showBackToTop" @tap="backToTop" />
     <QtActionSheet v-model:visible="sheetVisible" :title="sheetTitle()" :actions="sheetActions" @select="onSheetSelect" />
     <!-- 三点菜单：单项「更改歌曲排序方式」，点击后打开排序面板 -->
@@ -261,6 +253,7 @@ import { onUnload } from "@dcloudio/uni-app";
 import QtSkeletonList from "@/uni_modules/qt-ui/components/qt-skeleton-list/qt-skeleton-list.uvue";
 import QtSkeleton from "@/uni_modules/qt-ui/components/qt-skeleton/qt-skeleton.uvue";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+import QtSongListActions from "@/uni_modules/qt-ui/components/qt-song-list-actions/qt-song-list-actions.uvue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
 import QtActionSheet from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
@@ -285,11 +278,8 @@ import { qtFontPx, qtFontDual, fontScale } from "@/uni_modules/qt-ui/stores/font
 import { qtShowToast } from "@/services/toast";
 import { isQtAdmin } from "@/services/music-api";
 import { readAiMode as readMode, saveAiMode as saveMode } from "@/services/ai-mode";
-import { platformShort } from "@/services/platform";
 import type { AiEngineMode } from "@/services/ai-mode";
 import {
-  DAILY_HISTORY_DAYS,
-  DAILY_MODE_LABEL,
   DAILY_STYLE_SEED_MAX,
   DAILY_TASTE_LABEL,
   DAILY_TASTE_ORDER,
@@ -333,62 +323,10 @@ const showBackToTop = ref(false);
 function onListScroll(e: any) {
   const st = e.detail != null ? Number(e.detail.scrollTop ?? 0) : 0;
   showBackToTop.value = st > 600;
-  // 标题栏露头判定：滚过操作条自然位置（headOffset）才算吸顶
-  if (!layout.isWide && headOffset.value >= 0) {
-    headScrolled.value = st >= headOffset.value;
-  }
 }
 function backToTop() {
   scrollTop.value = scrollTop.value == 0 ? 1 : 0;
   showBackToTop.value = false;
-}
-
-/**
- * 标题栏是否显示「每日推荐」：静态不显示（同歌单详情/每日新歌），只有当列表滚到
- * 操作条（sticky-header「共 N 首」那条）吸顶固定后才把标题露出来。阈值实量非估算。
- */
-const headOffset = ref(-1);
-const headScrolled = ref(false);
-const titleVisible = computed<boolean>(() => headScrolled.value);
-
-let headAlive = true;
-let headTimers: number[] = [];
-function clearHeadTimers(): void {
-  for (let i = 0; i < headTimers.length; i++) clearTimeout(headTimers[i]);
-  headTimers = [];
-}
-function disposeHeadMeasure(): void {
-  headAlive = false;
-  clearHeadTimers();
-}
-onBeforeUnmount(disposeHeadMeasure);
-onUnload(disposeHeadMeasure);
-function retryMeasureHead(attempt: number): void {
-  if (!headAlive || attempt >= 5) return;
-  headTimers.push(setTimeout(() => { measureHeadOffset(attempt + 1); }, 300) as number);
-}
-function measureHeadOffset(attempt: number): void {
-  if (!headAlive || layout.isWide) return;
-  if (loading.value || songs.value.length == 0) { retryMeasureHead(attempt); return; }
-  uni.createSelectorQuery()
-    .select("#rc-scroll")
-    .boundingClientRect((listRect: UniNodeInfo) => {
-      if (!headAlive || layout.isWide) return;
-      const listTop = listRect != null ? listRect.top : 0;
-      // 嵌套一次新查询拿操作条位置：不链式 select，避免 Vapor 下多节点链的未知行为
-      uni.createSelectorQuery()
-        .select("#rc-head")
-        .boundingClientRect((headRect: UniNodeInfo) => {
-          if (!headAlive || layout.isWide) return;
-          if (headRect != null && headRect.height > 0) {
-            headOffset.value = Math.max(0, Math.round(headRect.top - listTop));
-            return;
-          }
-          retryMeasureHead(attempt);
-        })
-        .exec();
-    })
-    .exec();
 }
 
 const { sheetVisible, sheetActions, openSheet, onSheetSelect, sheetTitle } = useSongSheet();
@@ -421,6 +359,8 @@ const songs = computed<Song[]>((): Song[] => {
   return out;
 });
 const displayPicUrl = computed((): string => (songs.value.length > 0 ? songs.value[0].picUrl : ""));
+const coverFailed = ref(false);
+watch(displayPicUrl, () => { coverFailed.value = false; });
 
 // ==================== 列表内搜索 + 前端排序（同 pages/daily） ====================
 // 口径照抄 PC 侧 filterTracks（多词 AND，查 标题/歌手/专辑），见 composables/use-track-search
@@ -535,12 +475,18 @@ function onSortDescSelect(desc: boolean): void {
 }
 
 const resultTitle = computed((): string => {
+  if (accountMode.value) return "今日歌单";
   const r = result.value;
   return r != null && r.title.length > 0 ? r.title : "每日推荐";
 });
 const resultSummary = computed((): string => {
+  if (accountMode.value) return "来自平台账号的官方推荐";
   const r = result.value;
   return r != null ? r.summary : "";
+});
+const recommendationDate = computed((): string => {
+  const date = result.value != null ? result.value!.date : "";
+  return date.length > 0 ? date.split("-").join(".") : "";
 });
 const resultProfileText = computed((): string => {
   const r = result.value;
@@ -569,22 +515,6 @@ const laneChips = computed<string[]>((): string[] => {
     out.push(lane.label + " " + lane.count);
   }
   return out;
-});
-const modeLabel = computed((): string => accountMode.value ? "官方账号" : DAILY_MODE_LABEL[readMode()]);
-/** 账号供给不显示应用画像/AI 模式，数量和顺序直接来自官方批次。 */
-const metaLine = computed((): string => {
-  const r = result.value;
-  if (loading.value) return accountMode.value ? "正在读取官方日推…" : "生成中…";
-  const date = r != null && r.date.length > 0 ? r.date : "";
-  const count = songs.value.length > 0 ? " · 共 " + songs.value.length + " 首" : "";
-  if (accountMode.value) {
-    const source = r != null && r.sourceId != null ? r.sourceId : readRecommendationChoice("daily").sourceId;
-    const nickname = r != null && r.accountNickname != null && r.accountNickname.length > 0 ? " · " + r.accountNickname : "";
-    return date + " · " + platformShort(source) + "官方日推" + nickname + count;
-  }
-  const mode = DAILY_MODE_LABEL[r != null ? r.mode : readMode()];
-  const model = r != null && r.model != null && r.model.length > 0 ? " · " + r.model : "";
-  return date + " · " + mode + model + " · " + DAILY_TASTE_LABEL[taste.value] + count;
 });
 
 // ==================== 生成 / 加载 ====================
@@ -896,11 +826,6 @@ function onBatchCreate(name: string): Playlist | null {
   return batch.createAndCollect(selected, name);
 }
 
-// 列表一旦有数据就量操作条位置（首帧没渲染出 #rc-head 时 measureHeadOffset 自带重试）
-watch(songs, (list: Song[]) => {
-  if (list.length > 0) measureHeadOffset(0);
-});
-
 // R9 配套：被筛掉的歌退出批量范围（同 daily/artist 页 retainTrackSelection 口径），
 // 否则「已选 N」里混着看不见的歌、selectedKeysOf 与计数不一致
 watch(visibleSongs, (list: Song[]) => {
@@ -932,8 +857,6 @@ function disposeRecommendationPage(): void {
   running = false;
   displayContext = null;
   displayIdentity = null;
-  headAlive = false;
-  clearHeadTimers();
 }
 onBeforeUnmount(disposeRecommendationPage);
 onUnload(disposeRecommendationPage);
@@ -942,18 +865,19 @@ onUnmounted(disposeRecommendationPage);
 <style>
 .page { flex: 1; min-height: 0; }
 .page-wide { align-items: stretch; padding: 16px 20px 0; }
+.page-body { flex: 1; min-width: 0; min-height: 0; }
+.source-header { flex-shrink: 0; margin-bottom: 16px; }
 .wide-left { flex-shrink: 0; margin-right: 16px; padding-bottom: 16px; }
-.whero { padding: 16px; flex-direction: column; border-width: 1px; border-style: solid; border-radius: 16px; }
-.whero-source { margin-bottom: 12px; }
-.source-item { padding-bottom: 12rpx; }
-.source-item-wide { padding-bottom: 8px; }
-.whero-cover { border-radius: 12px; background-color: rgba(255,255,255,0.2); }
+.whero { padding: 16px; flex-direction: column; }
+.source-item { padding: 4rpx 32rpx 28rpx; }
+.source-item-wide { padding: 0 0 20px; }
+.whero-cover { border-radius: 12px; overflow: hidden; align-items: center; justify-content: center; flex-shrink: 0; }
 .wsk-l1 { margin-top: 14px; }
 .wsk-l2 { margin-top: 10px; }
 .wsk-l3 { margin-top: 8px; }
 .wsk-l5 { margin-top: 14px; }
-.whero-meta { margin-top: 12px; }
-.whero-title { margin-top: 14px; font-size: 18px; font-weight: 600; }
+.whero-meta { margin-top: 20px; line-height: 1.4; }
+.whero-title { margin-top: 8px; font-size: 18px; font-weight: 600; line-height: 1.35; }
 .whero-desc { margin-top: 8px; font-size: 13px; line-height: 1.5; }
 .whero-lanes { margin-top: 8px; flex-direction: row; flex-wrap: wrap; }
 .lane-chip { margin: 3px; padding: 2px 8px; border-width: 1px; border-style: solid; border-radius: 10px; }
@@ -964,18 +888,25 @@ onUnmounted(disposeRecommendationPage);
 
 .scroll { flex: 1; min-width: 0; min-height: 0; }
 .hero-item { padding: 0; }
-/* 竖屏 hero 与歌单详情（pages/playlist .hero）完全同款 */
-.hero { padding: 40rpx 32rpx; flex-direction: row; border-width: 1px; border-style: solid; border-radius: 24rpx; }
-.cover { width: 200rpx; height: 200rpx; border-radius: 20rpx; background-color: rgba(255, 255, 255, 0.2); }
-.hero-info { flex: 1; margin-left: 26rpx; justify-content: center; }
+.hero { padding: 24rpx 32rpx 28rpx; flex-direction: row; align-items: center; }
+.cover { width: 184rpx; height: 184rpx; border-radius: 20rpx; flex-shrink: 0; overflow: hidden; align-items: center; justify-content: center; }
+.cover-image { width: 100%; height: 100%; }
+.hero-info { flex: 1; min-width: 0; margin-left: 28rpx; justify-content: center; }
+.hero-date { margin-bottom: 10rpx; line-height: 1.4; }
+.hero-date-wide { margin-bottom: 8px; }
 .hsk-l2 { margin-top: 12rpx; }
 .hsk-l3 { margin-top: 10rpx; }
-.title { font-weight: 600; }
-.desc { margin-top: 10rpx; }
-.playcount { margin-top: 8rpx; }
-.hero-tastes { margin-top: 14rpx; flex-direction: row; flex-wrap: wrap; }
-.style-item { padding: 20rpx 0 0; }
-.style-item-wide { padding: 12px 0 0; }
+.title { font-weight: 600; line-height: 1.35; }
+.desc { margin-top: 10rpx; line-height: 1.5; }
+.taste-section { margin-top: 24rpx; }
+.taste-section-wide { margin-top: 16px; }
+.taste-label { margin-bottom: 8rpx; line-height: 1.4; }
+.taste-controls { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.taste-options { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.taste-option { margin-right: 8rpx; margin-top: 4rpx; margin-bottom: 4rpx; }
+.taste-option-wide { margin-right: 6px; margin-top: 2px; margin-bottom: 2px; }
+.style-item { padding: 0 32rpx 24rpx; }
+.style-item-wide { padding: 0 0 16px; }
 .style-card { padding: 26rpx; border-width: 1px; border-style: solid; border-radius: 24rpx; flex-direction: column; }
 .style-card-wide { padding: 14px; border-radius: 14px; }
 .style-title { }
@@ -983,22 +914,14 @@ onUnmounted(disposeRecommendationPage);
 .style-hint { margin-top: 8rpx; }
 .style-hint-wide { margin-top: 4px; }
 .style-chips { margin-top: 18rpx; flex-direction: row; flex-wrap: wrap; }
-.style-go { margin-top: 10rpx; height: 72rpx; border-radius: 36rpx; flex-direction: row; align-items: center; justify-content: center; }
-.style-go-wide { margin-top: 8px; height: 40px; border-radius: 20px; }
-.style-go-text { margin-left: 8rpx; }
-.style-go-text-wide { margin-left: 6px; }
-.progress-item { padding: 8rpx 40rpx 0; }
-.progress-item-wide { padding: 4px 20px 0; }
+.style-go { margin-top: 16rpx; }
+.style-go-wide { margin-top: 12px; }
+.progress-item { padding: 12rpx 32rpx; }
+.progress-item-wide { padding: 8px 16px; }
 .progress-text { }
 .progress-text-wide { }
 .sk-item { padding: 0; }
-.list-head { min-height: 96rpx; height: auto; padding: 14rpx 24rpx; border-width: 1px; border-style: solid; border-radius: 24rpx; flex-direction: row; align-items: center; flex-wrap: wrap; }
-.head-actions { flex-direction: row; align-items: center; flex-wrap: wrap; justify-content: flex-end; flex: 1; }
-.head-btn { margin-left: 14rpx; height: 60rpx; padding: 0 20rpx; border-width: 1px; border-style: solid; border-radius: 30rpx; flex-direction: row; align-items: center; }
-.head-btn-text { margin-left: 6rpx; }
-.play-all { margin-left: 14rpx; height: 60rpx; padding: 0 26rpx; border-radius: 30rpx; flex-direction: row; align-items: center; }
-.play-all-text { margin-left: 6rpx; }
-.head-batch { margin-left: 14rpx; width: 60rpx; height: 60rpx; border-width: 1px; border-style: solid; border-radius: 30rpx; align-items: center; justify-content: center; }
+.list-head { min-height: 96rpx; padding: 0 32rpx; flex-direction: row; align-items: center; border-width: 1px; border-style: solid; border-radius: 24rpx; }
 /* 与每日新歌/歌单详情 .song-item 同口径：行容器高度显式锁死，列表回收时不会按内容重算。 */
 .rc-item { height: 128rpx; padding: 0; }
 .rc-item-wide { height: 82px; padding: 0; }
@@ -1006,12 +929,11 @@ onUnmounted(disposeRecommendationPage);
 .empty-item-wide { padding: 40px 24px; }
 .empty-text { text-align: center; }
 .empty-text-wide { }
-.empty-retry { margin-top: 24rpx; height: 64rpx; padding: 0 40rpx; border-radius: 32rpx; flex-direction: row; align-items: center; }
-.empty-retry-text { }
-.foot-item { padding: 24rpx 40rpx 160rpx; }
+.empty-retry { margin-top: 24rpx; }
+.empty-retry-wide { margin-top: 16px; }
+.foot-item { padding: 28rpx 32rpx 160rpx; }
 .foot-item-wide { padding: 12px 20px 90px; }
-.foot-text { }
-.foot-text-wide { }
+.foot-text { line-height: 1.5; text-align: center; }
 
 .page-split { flex-direction: row; }
 .whero-art { align-items: center; }
@@ -1023,24 +945,16 @@ onUnmounted(disposeRecommendationPage);
 .track-search-stacked { flex: none; align-self: stretch; }
 .track-search-input { flex: 1; min-width: 0; height: 32px; margin-left: 8px; }
 .track-search-clear { width: 32px; height: 36px; align-items: center; justify-content: center; flex-shrink: 0; }
-.track-toolbar-actions { flex-direction: row; align-items: center; flex-shrink: 0; margin-left: 8px; }
+.track-toolbar-actions { flex-direction: row; align-items: center; flex-wrap: wrap; flex-shrink: 0; margin-left: 8px; }
 .track-toolbar-actions-stacked { margin-top: 6px; margin-left: 0; align-self: flex-end; }
+.track-count { margin-right: 8px; line-height: 1.4; }
 
-.hero-wide { padding-top: 20px; padding-bottom: 20px; padding-left: 24px; padding-right: 24px; border-radius: 14px; }
+.hero-wide { padding: 12px 0 24px; }
 .cover-wide { width: 112px; height: 112px; border-radius: 12px; }
 .hero-info-wide { margin-left: 16px; }
-.title-wide { font-size: 20px; }
-.desc-wide { margin-top: 8px; font-size: 14px; }
-.playcount-wide { margin-top: 6px; font-size: 13px; }
-.list-head-wide { height: auto; min-height: 60px; padding: 10px 12px; flex-direction: column; align-items: stretch; border-radius: 14px; }
-.head-actions-wide { flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
-.head-btn-wide { height: 36px; padding: 0 12px; border-radius: 18px; flex-shrink: 0;  margin-left: 8px; }
-.head-btn-text-wide { margin-left: 5px; }
-.play-all-wide { height: 36px; padding: 0 12px; border-radius: 18px; margin-left: 8px; flex-shrink: 0; }
-.play-all-text-wide { margin-left: 5px; }
-.head-batch-wide { height: 36px; padding: 0 10px; border-radius: 18px; margin-left: 8px; flex-shrink: 0;  width: 36px; }
+.title-wide { font-size: 22px; }
+.desc-wide { margin-top: 8px; font-size: 13px; }
+.list-head-wide { min-height: 60px; padding: 10px 12px; border-radius: 14px; }
 .hsk-l2-wide { margin-top: 8px; }
 .hsk-l3-wide { margin-top: 6px; }
-.hsk-gap-wide { margin-left: 8px; }
-.hero-tastes-wide { margin-top: 10px; }
 </style>

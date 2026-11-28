@@ -128,7 +128,7 @@ const seeks=[];
 let toggles=0, followups=0;
 const seekable={value:true}, times={value:false}, target={value:1};
 const actions=runInNewContext(stripTypeScriptTypes(seekCode)+'\n({seekToLine,onLyricLineTap,onLyricBackgroundTap});', {
-  lyricSeekable:seekable, lyricTimesVisible:times, lyricTargetIndex:target, layout, tvLyricBrowsing:{value:false},
+  lyricSeekable:seekable, lyricTimesVisible:times, lyricTargetIndex:target, layout, tvLyricBrowsing:{value:false}, subtitleBrowsing:{value:false},
   player:{seek:time=>seeks.push(time)}, lyricOffsetSec:()=>1.25, lyricUserScrollAt:100,
   hideLyricTimes:()=>{times.value=false;}, updateLyricScroll:()=>followups++, toggleLyric:()=>toggles++,
 });
@@ -167,7 +167,7 @@ for (const [templateIndex, fullTemplate] of fullTemplates.entries()) {
     tv:{enabled:false},lyricLinesKey:'fixture',
     lyricScrollTop:0,lyricScrollAnimated:true,qtPerformance:{reduceMotion:false},lyricPadStyle:'200px',
     portraitLyricStyle:'height:400px;',activeLyric:18,lyricTimesVisible:true,lyricTargetIndex:18,
-    lineOpacityStyle:()=>'',isKaraokeLine:()=>false,lrcStyle:()=>'',hasRoma:()=>false,hasTr:()=>true,lrcTrStyle:()=>'',
+    lineOpacityStyle:()=>'',isKaraokeLine:()=>false,lrcStyle:()=>'',hasRoma:()=>false,hasTr:()=>true,lrcTrStyle:()=>'',subtitlePrimaryText:line=>line.text,
     onLyricUserScroll(){},onLyricScrollTouchStart(){},onLyricBackgroundTap:actions.onLyricBackgroundTap,
     onLyricLineTap:actions.onLyricLineTap,copyLyric(){},playerRail:'#111111',qtFontDual:rpx=>'font-size:'+rpx+'rpx;',format:()=>'0:00',
   },[]));

@@ -1,0 +1,116 @@
+<template>
+  <QtSheet :visible="visible" title="睡眠定时" :subtitle="statusText" @update:visible="updateVisible">
+    <scroll-view class="sleep-scroll" :class="layout.isTv ? 'qt-tv-scroll' : ''" data-qt-tv-id="sleep-scroll" direction="vertical" :style="listStyle" :scroll-into-view="revealAnchor" :show-scrollbar="false">
+      <view class="sleep-body" :class="layout.isWide ? 'sleep-body-wide' : ''">
+        <text class="sleep-label" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 13)">自定义分钟 · 1–720</text>
+        <view class="sleep-input-row">
+          <input class="sleep-input" :class="layout.isWide ? 'sleep-input-wide' : ''" data-qt-tv-id="sleep-minutes" type="number" :value="minutes" :maxlength="3" :style="inputStyle" placeholder="30" confirm-type="done" @input="onInput" @confirm="startCustom" />
+          <QtButton label="开始计时" variant="primary" :disabled="parsedMinutes == null" @click="startCustom" />
+        </view>
+        <view class="sleep-adjust-row">
+          <QtButton label="−5 分钟" variant="secondary" size="sm" :disabled="parsedMinutes == null || parsedMinutes <= 1" @click="step(-5)" />
+          <QtButton label="+5 分钟" variant="secondary" size="sm" :disabled="parsedMinutes == null || parsedMinutes >= 720" @click="step(5)" />
+        </view>
+        <QtButton v-if="player.sleepEndTime > 0" class="sleep-extend" label="再加 10 分钟" variant="outline" :disabled="!canExtend" :full-width="true" @click="extend" />
+        <text class="sleep-label sleep-section" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 13)">到点后</text>
+        <QtOption label="停止播放，保留应用" kind="row" :selected="player.sleepAction == 'stop'" @select="setAction('stop')" />
+        <QtOption label="停止播放并退出应用" kind="row" :selected="player.sleepAction == 'exit'" @select="setAction('exit')" />
+        <text class="sleep-label sleep-section" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 13)">快捷定时</text>
+        <view v-for="(option, index) in presets" :key="option.minutes" :id="itemId(index)">
+          <QtOption :label="option.name" kind="row" :selected="selectedMinutes == option.minutes" :disabled="option.minutes == -1 && player.current == null" @select="pick(option.minutes)" />
+        </view>
+      </view>
+    </scroll-view>
+    <template #footer>
+      <view class="sleep-footer" :class="layout.isWide ? 'sleep-footer-wide' : ''">
+        <QtButton v-if="active" label="关闭定时" variant="ghost" @click="pick(0)" />
+        <QtButton label="完成" variant="secondary" @click="close" />
+      </view>
+    </template>
+  </QtSheet>
+</template>
+<script setup lang="ts">
+import { computed, ref, watch, onUnmounted } from "vue";
+import { onHide, onUnload } from "@dcloudio/uni-app";
+import QtSheet from "@/uni_modules/qt-ui/components/qt-sheet/qt-sheet.uvue";
+import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
+import { qtFontDual, qtFontValuePx, fontScale } from "@/uni_modules/qt-ui/stores/font-scale";
+import { useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtPopupHeightPx, qtTvSheetBodyHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
+import { useSleepTimerDisplay } from "@/uni_modules/qt-ui/composables/use-sleep-timer-display";
+import { useQtSelectionReveal } from "@/uni_modules/qt-ui/composables/use-qt-selection-reveal";
+import { usePlayerStore } from "@/stores/player";
+import { QT_SLEEP_OPTIONS, qtSleepSelectedIndex, qtSleepMinutesInput } from "@/services/player-setting-options";
+import { qtShowToast } from "@/services/toast";
+
+const props = defineProps<{ visible: boolean }>();
+const emit = defineEmits<{ "update:visible": [value: boolean] }>();
+const player = usePlayerStore();
+const layout = useQtLayout();
+const theme = useThemeStore();
+const minutes = ref("30");
+let disposed = false;
+const { now, label } = useSleepTimerDisplay((): boolean => props.visible);
+const active = computed((): boolean => player.sleepStopAfterCurrent || player.sleepEndTime > 0);
+const statusText = computed((): string => active.value ? label.value + " · " + (player.sleepAction == "exit" ? "退出应用" : "停止播放") : "选择时间后开始计时");
+const parsedMinutes = computed((): number | null => qtSleepMinutesInput(minutes.value));
+const presets = QT_SLEEP_OPTIONS.filter((option): boolean => option.minutes != 0);
+const selectedMinutes = computed((): number => {
+  const index = qtSleepSelectedIndex(player.sleepStopAfterCurrent, player.sleepEndTime, player.sleepRequestedMinutes);
+  return index >= 0 ? QT_SLEEP_OPTIONS[index].minutes : -2;
+});
+const { anchor: revealAnchor, itemId } = useQtSelectionReveal(
+  (): boolean => props.visible,
+  (): number => presets.findIndex((option): boolean => option.minutes == selectedMinutes.value),
+  (): string => String(selectedMinutes.value),
+);
+const canExtend = computed((): boolean => player.sleepEndTime > now.value && player.sleepEndTime - now.value + 600000 <= 720 * 60000);
+const inputStyle = computed((): string => "color:" + theme.skin.text + ";background-color:" + theme.skin.surfaceMuted + ";" + qtFontDual(30, 16) + (layout.isTv ? "height:56px;line-height:" + Math.ceil(qtFontValuePx(16) * 1.4) + "px;" : ""));
+const listStyle = computed((): string => {
+  const available = layout.isTv
+    ? qtTvSheetBodyHeightPx({ title: "睡眠定时", subtitle: statusText.value, footerPx: 80 })
+    : Math.max(56, qtPopupHeightPx() - (layout.isWide ? 150 : qtRpx(290)) * fontScale.scale);
+  return "height:" + Math.min(layout.isWide ? 480 : qtRpx(760), available) + "px;";
+});
+watch((): boolean => props.visible, (open: boolean): void => {
+  if (open) minutes.value = String(player.sleepRequestedMinutes > 0 ? player.sleepRequestedMinutes : 30);
+});
+function close(): void { emit("update:visible", false); }
+function updateVisible(open: boolean): void { if (!open) close(); }
+function onInput(event: InputEvent): void { minutes.value = event.detail.value; }
+function step(delta: number): void {
+  if (disposed || !props.visible || parsedMinutes.value == null) return;
+  minutes.value = String(Math.max(1, Math.min(720, parsedMinutes.value + delta)));
+}
+function pick(value: number): void {
+  if (disposed || !props.visible || !player.setSleep(value)) return;
+  qtShowToast({ title: value == 0 ? "已关闭定时" : (value == -1 ? "播放完当前歌曲后" : value + " 分钟后") + (player.sleepAction == "exit" ? "退出应用" : "停止播放"), icon: "none" });
+  close();
+}
+function startCustom(): void { if (parsedMinutes.value != null) pick(parsedMinutes.value); }
+function extend(): void {
+  if (disposed || !props.visible || !player.extendSleep()) return;
+  qtShowToast({ title: "已延长 10 分钟", icon: "none" });
+}
+function setAction(action: "stop" | "exit"): void { if (!disposed && props.visible) player.setSleepAction(action); }
+function dispose(): void { disposed = true; close(); }
+onHide(close);
+onUnload(dispose);
+onUnmounted(dispose);
+</script>
+<style>
+.sleep-scroll { flex-shrink: 1; }
+.sleep-body { padding: 24rpx 32rpx; }
+.sleep-body-wide { padding: 16px 20px; }
+.sleep-label { line-height: 1.5; }
+.sleep-section { margin-top: 24rpx; margin-bottom: 8rpx; }
+.sleep-input-row { flex-direction: row; align-items: center; margin-top: 12rpx; }
+.sleep-input { flex: 1; min-width: 0; height: 88rpx; border-radius: 12rpx; padding: 0 20rpx; margin-right: 16rpx; }
+.sleep-input-wide { height: 44px; border-radius: 8px; padding: 0 12px; margin-right: 12px; }
+.sleep-adjust-row { flex-direction: row; justify-content: space-between; margin-top: 16rpx; }
+.sleep-extend { margin-top: 20rpx; }
+.sleep-footer { flex-direction: row; justify-content: flex-end; padding: 16rpx 32rpx; }
+.sleep-footer-wide { padding: 12px 20px; }
+</style>

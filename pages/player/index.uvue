@@ -11,6 +11,11 @@
         <view class="nav-btn" :class="layout.isWide ? 'nav-btn-wide' : 'nav-btn-back'" @click="back"><QtIcon name="chevron-left" :size="layout.isWide ? 22 : 44" :color="playerInk" /></view>
         <!-- 三个主入口在四种风格、横竖屏中保持位置，歌曲信息留在内容区。 -->
         <view class="nav-title-area" :class="layout.isWide ? 'nav-title-area-wide' : ''">
+          <!-- 私人 FM：歌词、风格、投屏都与普通播放一致，这里只多一个 FM 标识，点开是推荐设置 / 退出 FM -->
+          <view v-if="fmMode && !tv.enabled" class="nav-fm-chip" :class="layout.isWide ? 'nav-fm-chip-wide' : ''" :style="'border-color:' + playerRail + ';'" @click.stop="openFmMenu">
+            <text class="nav-fm-text" :style="'color:' + playerInk + ';' + qtFontDual(22, 12)" :max-lines="1">{{ fmLabel }}</text>
+            <QtIcon name="chevron-down" :size="layout.isWide ? 14 : 24" :color="playerMuted" />
+          </view>
           <scroll-view v-if="tv.enabled" class="player-tv-tools" direction="horizontal" :show-scrollbar="false" :style="'height:' + qtTvTokens().controlPx + 'px;'">
             <view v-if="tvSeekEditing" class="player-tv-tools-row player-tv-seek-editor">
               <QtButton data-qt-tv-id="player-progress-back" label="后退 10 秒" variant="outline" size="sm" @click="adjustTvSeek(-10)" />
@@ -24,7 +29,9 @@
               <QtButton data-qt-tv-id="player-progress-confirm" label="确定" size="sm" @click="confirmTvSeek" />
             </view>
             <view v-else class="player-tv-tools-row">
-              <QtButton data-qt-tv-id="player-cover-switch" :label="tvShowingCover ? '歌词' : '封面'" variant="outline" size="sm" @click="toggleTvCover" />
+              <QtButton v-if="fmMode" data-qt-tv-id="player-fm-menu" :label="fmLabel" variant="outline" size="sm" @click="openFmMenu" />
+              <view v-if="fmMode" class="player-tv-tools-gap"></view>
+              <QtButton data-qt-tv-id="player-cover-switch" :label="tvShowingCover ? (playingPodcast ? '文稿' : '歌词') : '封面'" variant="outline" size="sm" @click="toggleTvCover" />
               <view class="player-tv-tools-gap"></view>
               <QtButton data-qt-tv-id="player-cover-preview" label="预览封面" variant="outline" size="sm" :disabled="player.current == null" @click="previewCover" />
               <view class="player-tv-tools-gap"></view>
@@ -33,7 +40,8 @@
           </scroll-view>
         </view>
         <!-- 手机保持点封面/歌词空白互切；电视另有可见入口，不改保存的播放风格。 -->
-        <view class="nav-btn" :class="layout.isWide ? 'nav-btn-wide' : ''" @click="styleOpen = true">
+        <QtButton v-if="playingPodcast" label="订阅" variant="outline" size="sm" @click="qtRailNavigate('/pages/podcast/index')" />
+        <view v-else class="nav-btn" :class="layout.isWide ? 'nav-btn-wide' : ''" @click="styleOpen = true">
           <QtIcon name="sliders" :size="layout.isWide ? 20 : 32" :color="playerMuted" />
           <text class="nav-action-label" :style="'color:' + playerMuted + ';' + qtFontDual(18, 10)">风格</text>
         </view>
@@ -70,6 +78,10 @@
         </scroll-view>
 
         <view v-if="!tv.enabled || !tvCoverShown" class="wide-right mid" @touchstart="onTouchStart" @touchend="onTouchEnd">
+          <!-- 实时字幕条（宽屏）：与竖屏同款，mic/playback 流式文本，开启即显示 -->
+          <view v-if="playingPodcast && captionOn" class="caption-strip caption-strip-wide" :style="'background-color:' + theme.skin.surfaceStrong + ';'">
+            <text class="caption-strip-text" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)" :max-lines="3">{{ captionText() }}</text>
+          </view>
           <scroll-view direction="horizontal" class="lyric-tools-scroll" :style="wideLyricToolsStyle" :show-scrollbar="false">
           <view class="lyric-tools-row-wide" :class="wideShort ? 'lyric-tools-row-short' : ''">
           <QtButton v-if="tv.enabled" data-qt-tv-id="player-lyric-browse" :label="tvLyricBrowsing ? '恢复跟随' : '浏览歌词'" variant="outline" size="sm" :disabled="lyricLoading || noLyricYet" @click="toggleTvLyricBrowsing" />
@@ -86,7 +98,7 @@
             <QtIcon name="refresh" :size="13" :color="theme.skin.accent" />
             <text class="lyric-tool-text lyric-tool-text-wide" :style="('color:' + theme.skin.accent + ';') + qtFontDual(22, 11)">恢复自动</text>
           </view>
-          <view class="lyric-tool lyric-tool-wide" @click="openLyricSearch">
+          <view v-if="!playingPodcast" class="lyric-tool lyric-tool-wide" @click="openLyricSearch">
             <QtIcon name="search" :size="13" :color="noLyricYet ? theme.skin.accent : playerMuted" />
             <text class="lyric-tool-text lyric-tool-text-wide" :style="('color:' + (noLyricYet ? theme.skin.accent : playerMuted) + ';') + qtFontDual(22, 11)">搜索歌词</text>
           </view>
@@ -101,6 +113,21 @@
           <view class="lyric-tool lyric-tool-wide" @click="openLyricSize">
             <QtIcon name="edit" :size="13" :color="lyricSize.isCustom() ? theme.skin.accent : playerMuted" />
             <text class="lyric-tool-text lyric-tool-text-wide" :style="('color:' + (lyricSize.isCustom() ? theme.skin.accent : playerMuted) + ';') + qtFontDual(22, 11)">字号 {{ lyricSizeText() }}</text>
+          </view>
+          <!-- 实时字幕（与竖屏同款）：开启中用 accent 提示当前状态 -->
+          <QtButton v-if="playingPodcast" label="书签与回听" variant="outline" size="sm" @click="bookmarksVisible = true" />
+          <QtButton v-if="subtitleBrowsing" label="回到当前播放" variant="outline" size="sm" @click="resumeSubtitleFollowing" />
+          <view v-if="podcastCues.length > 0" class="lyric-tool lyric-tool-wide" @click="openSubtitleDisplay">
+            <QtIcon name="list" :size="13" :color="playerMuted" />
+            <text class="lyric-tool-text lyric-tool-text-wide" :style="('color:' + playerMuted + ';') + qtFontDual(22, 11)">{{ subtitleDisplayLabel() }}</text>
+          </view>
+          <view v-if="podcastCues.length > 0" class="lyric-tool lyric-tool-wide" @click="onTranslatePodcast">
+            <QtIcon name="edit" :size="13" :color="playerMuted" />
+            <text class="lyric-tool-text lyric-tool-text-wide" :style="('color:' + playerMuted + ';') + qtFontDual(22, 11)">{{ subtitleTranslating ? '停止翻译 ' + subtitleTranslationProgress : '翻译中文' }}</text>
+          </view>
+          <view v-if="playingPodcast" class="lyric-tool lyric-tool-wide" @click="toggleLiveCaption">
+            <QtIcon name="sparkles" :size="13" :color="captionOn ? theme.skin.accent : playerMuted" />
+            <text class="lyric-tool-text lyric-tool-text-wide" :style="('color:' + (captionOn ? theme.skin.accent : playerMuted) + ';') + qtFontDual(22, 11)">实时字幕</text>
           </view>
           </view>
           </scroll-view>
@@ -117,7 +144,7 @@
                   </view>
                 </view>
               </view>
-              <text v-else class="lrc lrc-wide" :style="lrcStyle(index)" :class="index == activeLyric ? 'lrc-active' : ''" >{{ line.text }}</text>
+              <text v-else class="lrc lrc-wide" :style="lrcStyle(index)" :class="index == activeLyric ? 'lrc-active' : ''" >{{ subtitlePrimaryText(line) }}</text>
               <text v-if="hasRoma(line)" class="lrc-roma lrc-roma-wide" :style="lrcRomaStyle(index)">{{ line.romanization }}</text>
               <text v-if="hasTr(line)" class="lrc-tr lrc-tr-wide" :style="lrcTrStyle(index)" :class="index == activeLyric ? 'lrc-tr-active' : ''" >{{ line.translation }}</text>
               <view v-if="lyricSeekable && lyricTimesVisible && index == lyricTargetIndex" class="lrc-scroll-hint lrc-scroll-hint-wide" :style="'background-color:' + playerRail + ';'">
@@ -125,7 +152,7 @@
                 <QtIcon name="play" :size="14" :color="playerInk" />
               </view>
             </view>
-            <view v-if="lyricLines.length == 0" class="lyric-empty lyric-empty-wide"><text class="lrc-empty lrc-empty-wide" :style="'color:' + playerMuted + ';' + qtFontDual(26, 15)">{{ lyricLoading ? '正在加载歌词' : '纯音乐，请欣赏' }}</text></view>
+            <view v-if="lyricLines.length == 0" class="lyric-empty lyric-empty-wide"><text class="lrc-empty lrc-empty-wide" :style="'color:' + playerMuted + ';' + qtFontDual(26, 15)">{{ lyricLoading ? (playingPodcast ? '正在加载文稿' : '正在加载歌词') : (playingPodcast ? '本集暂无文稿，可使用实时字幕' : '纯音乐，请欣赏') }}</text></view>
             <view :style="'height:' + lyricPadStyle"></view>
           </scroll-view>
         </view>
@@ -151,8 +178,9 @@
                 <text :style="'color:' + playerMuted + ';' + qtFontPx(11)" :max-lines="1">{{ artistText() }}</text>
               </view>
             </view>
-            <view class="control-center-wide" :style="wideTransportStyle + 'width:' + wideMetrics.transportWidthPx + 'px;'">
-              <view class="control-side" @click="cycleMode"><QtIcon :name="modeIconName()" :size="22" :color="playerMuted" /></view>
+            <QtPodcastTransport v-if="playingPodcast" />
+            <view v-else class="control-center-wide" :style="wideTransportStyle + 'width:' + wideMetrics.transportWidthPx + 'px;'">
+              <view class="control-side" @click="onModeSlot"><QtIcon :name="modeSlotIcon()" :size="22" :color="modeSlotColor()" /></view>
               <view class="control-side" :class="wideShort ? 'control-side-short' : ''" :style="'margin-left:' + wideMetrics.controlGapPx + 'px;'" @click="player.previous()"><QtIcon name="skip-back" :size="24" :color="playerMuted" /></view>
               <view class="icon-main icon-main-wide" :class="wideShort ? 'icon-main-short' : ''" :style="'margin-left:' + wideMetrics.controlGapPx + 'px;width:' + wideMetrics.mainSizePx + 'px;height:' + wideMetrics.mainSizePx + 'px;background-color:' + playerControl + ';'" @click="player.toggle()"><QtIcon :name="player.playing ? 'pause' : 'play'" :size="26" :color="playerControlInk" /></view>
               <view class="control-side" :class="wideShort ? 'control-side-short' : ''" :style="'margin-left:' + wideMetrics.controlGapPx + 'px;'" @click="player.next()"><QtIcon name="skip-forward" :size="24" :color="playerMuted" /></view>
@@ -215,7 +243,7 @@
                 </view>
               </view>
             </view>
-            <text v-else class="lrc" :style="lrcStyle(index)" :class="index == activeLyric ? 'lrc-active' : ''" >{{ line.text }}</text>
+            <text v-else class="lrc" :style="lrcStyle(index)" :class="index == activeLyric ? 'lrc-active' : ''" >{{ subtitlePrimaryText(line) }}</text>
             <text v-if="hasRoma(line)" class="lrc-roma" :style="lrcRomaStyle(index)">{{ line.romanization }}</text>
             <text v-if="hasTr(line)" class="lrc-tr" :style="lrcTrStyle(index)" :class="index == activeLyric ? 'lrc-tr-active' : ''" >{{ line.translation }}</text>
             <view v-if="lyricSeekable && lyricTimesVisible && index == lyricTargetIndex" class="lrc-scroll-hint" :style="'background-color:' + playerRail + ';'">
@@ -223,12 +251,17 @@
               <QtIcon name="play" :size="18" :color="playerInk" />
             </view>
           </view>
-          <view v-if="lyricLines.length == 0" class="lyric-empty"><text class="lrc-empty" :style="('color:' + playerMuted + ';') + qtFontDual(26, 14)">{{ lyricLoading ? '正在加载歌词' : '纯音乐，请欣赏' }}</text></view>
+          <view v-if="lyricLines.length == 0" class="lyric-empty"><text class="lrc-empty" :style="('color:' + playerMuted + ';') + qtFontDual(26, 14)">{{ lyricLoading ? (playingPodcast ? '正在加载文稿' : '正在加载歌词') : (playingPodcast ? '本集暂无文稿，可使用实时字幕' : '纯音乐，请欣赏') }}</text></view>
           <view :style="'height:' + lyricPadStyle"></view>
         </scroll-view>
         </view>
 
         <!-- 封面态在歌手下显示单行当前歌词；点唱片或该行进入完整歌词视图。 -->
+
+        <!-- 实时字幕条：mic/playback 流式识别文本，开启即显示（不随歌词视图显隐） -->
+        <view v-if="playingPodcast && captionOn" class="caption-strip" :style="'background-color:' + theme.skin.surfaceStrong + ';'">
+          <text class="caption-strip-text" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)" :max-lines="3">{{ captionText() }}</text>
+        </view>
 
         <!-- 歌词工具行：切到歌词视图才出现，位于工具图标行上方（原来常驻右上角太挤，
              放到进度条正上方又太贴近播放栏，所以再往上提一行） -->
@@ -246,7 +279,7 @@
             <text class="lyric-tool-text" :class="layout.isWide ? 'lyric-tool-text-wide' : ''" :style="('color:' + theme.skin.accent + ';') + qtFontDual(22, 11)">恢复自动</text>
           </view>
           <!-- 同上（宽屏那处）：搜索歌词常驻偏移旁边，不再只在无词时出现 -->
-          <view class="lyric-tool" :class="layout.isWide ? 'lyric-tool-wide' : ''" @click="openLyricSearch">
+          <view v-if="!playingPodcast" class="lyric-tool" :class="layout.isWide ? 'lyric-tool-wide' : ''" @click="openLyricSearch">
             <QtIcon name="search" :size="layout.isWide ? 13 : 24" :color="noLyricYet ? theme.skin.accent : playerMuted" />
             <text class="lyric-tool-text" :class="layout.isWide ? 'lyric-tool-text-wide' : ''" :style="('color:' + (noLyricYet ? theme.skin.accent : playerMuted) + ';') + qtFontDual(22, 11)">搜索歌词</text>
           </view>
@@ -254,6 +287,21 @@
           <view class="lyric-tool" :class="layout.isWide ? 'lyric-tool-wide' : ''" @click="openLyricSize">
             <QtIcon name="edit" :size="layout.isWide ? 13 : 24" :color="lyricSize.isCustom() ? theme.skin.accent : playerMuted" />
             <text class="lyric-tool-text" :class="layout.isWide ? 'lyric-tool-text-wide' : ''" :style="('color:' + (lyricSize.isCustom() ? theme.skin.accent : playerMuted) + ';') + qtFontDual(22, 11)">字号 {{ lyricSizeText() }}</text>
+          </view>
+          <!-- 实时字幕：环境/播放声的流式识别文本，双源按支持位在弹层里降级 -->
+          <QtButton v-if="playingPodcast" label="书签与回听" variant="outline" size="sm" @click="bookmarksVisible = true" />
+          <QtButton v-if="subtitleBrowsing" label="回到当前播放" variant="outline" size="sm" @click="resumeSubtitleFollowing" />
+          <view v-if="podcastCues.length > 0" class="lyric-tool" :class="layout.isWide ? 'lyric-tool-wide' : ''" @click="openSubtitleDisplay">
+            <QtIcon name="list" :size="layout.isWide ? 13 : 24" :color="playerMuted" />
+            <text class="lyric-tool-text" :class="layout.isWide ? 'lyric-tool-text-wide' : ''" :style="('color:' + playerMuted + ';') + qtFontDual(22, 11)">{{ subtitleDisplayLabel() }}</text>
+          </view>
+          <view v-if="podcastCues.length > 0" class="lyric-tool" :class="layout.isWide ? 'lyric-tool-wide' : ''" @click="onTranslatePodcast">
+            <QtIcon name="edit" :size="layout.isWide ? 13 : 24" :color="playerMuted" />
+            <text class="lyric-tool-text" :class="layout.isWide ? 'lyric-tool-text-wide' : ''" :style="('color:' + playerMuted + ';') + qtFontDual(22, 11)">{{ subtitleTranslating ? '停止翻译 ' + subtitleTranslationProgress : '翻译中文' }}</text>
+          </view>
+          <view v-if="playingPodcast" class="lyric-tool" :class="layout.isWide ? 'lyric-tool-wide' : ''" @click="toggleLiveCaption">
+            <QtIcon name="sparkles" :size="layout.isWide ? 13 : 24" :color="captionOn ? theme.skin.accent : playerMuted" />
+            <text class="lyric-tool-text" :class="layout.isWide ? 'lyric-tool-text-wide' : ''" :style="('color:' + (captionOn ? theme.skin.accent : playerMuted) + ';') + qtFontDual(22, 11)">实时字幕</text>
           </view>
         </view>
         </scroll-view>
@@ -274,8 +322,9 @@
           <text class="prog-time" :style="('color:' + playerMuted + ';') + qtFontDual(20, 12)">{{ format(player.duration) }}</text>
         </view>
 
-        <view class="controls" :style="'height:' + portraitMetrics.controlsRowPx + 'px;'">
-          <view class="control-hit" @click="cycleMode"><QtIcon :name="modeIconName()" :size="36" :color="playerMuted" /></view>
+        <QtPodcastTransport v-if="playingPodcast" :style="'height:' + portraitMetrics.controlsRowPx + 'px;'" />
+        <view v-else class="controls" :style="'height:' + portraitMetrics.controlsRowPx + 'px;'">
+          <view class="control-hit" @click="onModeSlot"><QtIcon :name="modeSlotIcon()" :size="36" :color="modeSlotColor()" /></view>
           <view class="control-hit" @click="player.previous()"><QtIcon name="skip-back" :size="44" :color="playerMuted" /></view>
           <view class="icon-main" :style="'background-color:' + playerControl + ';width:' + portraitMetrics.mainWidthPx + 'px;height:' + portraitMetrics.mainSizePx + 'px;border-radius:' + (playingStyle.style == 'classic' ? 18 : 24) + 'px;'" @click="player.toggle()"><QtIcon :name="player.playing ? 'pause' : 'play'" :size="56" :color="playerControlInk" /></view>
           <view class="control-hit" @click="player.next()"><QtIcon name="skip-forward" :size="44" :color="playerMuted" /></view>
@@ -311,9 +360,13 @@
 
       <!-- 升降调弹层（底行工具 pitch）：与播放设置页共用 qt-pitch-controls，服务回执与能力门控同口径 -->
       <QtPitchControls :visible="pitchSheetVisible" :value="sheetPitch" :supported="pitchSupported" @update:visible="pitchSheetVisible = $event" @change="changePitch" />
+      <QtSleepTimer :visible="sleepSheetVisible" @update:visible="sleepSheetVisible = $event" />
+      <QtQueueSave v-model:visible="queueSaveVisible" />
+      <QtPodcastBookmarks :visible="bookmarksVisible" :audio-url="player.current != null ? player.current.id : ''" @update:visible="bookmarksVisible = $event" />
 
       <view v-if="queueOpen" class="mask qt-tv-skip" :style="qtFixedPaneStyle() + 'background-color:' + theme.skin.scrim + ';'" :class="layout.isWide ? 'mask-wide mask-queue-wide' : ''" @click="queueOpen = false">
         <view ref="tvQueuePanel" class="sheet qt-tv-skip" :style="sheetSlideStyle + 'background-color:' + theme.skin.sheetSurface + ';border-color:' + theme.skin.border + ';' + queueDrawerWideStyle" :class="layout.isWide ? 'sheet-wide sheet-queue-wide' : ''" @click.stop>
+          <QtPopupScroll :max-height="Math.max(0, queueMetrics.panelHeightPx - 2)">
           <view class="sheet-handle" :style="'background-color:' + theme.skin.surfaceMuted + ';'" :class="layout.isWide ? 'sheet-handle-wide sheet-handle-drawer-wide' : ''"></view>
           <view class="sheet-head" :class="layout.isWide ? 'sheet-head-wide' : ''">
             <text class="sheet-title" :style="('color:' + theme.skin.text + ';') + qtFontDual(30, 17)" :class="layout.isWide ? 'sheet-title-wide' : ''">播放列表</text>
@@ -323,7 +376,7 @@
               <QtIcon class="sheet-act" name="close" :size="layout.isWide ? 18 : 34" :color="theme.skin.textMuted" @click="queueOpen = false" />
             </view>
           </view>
-          <scroll-view class="sheet-list queue-list-viewport" direction="vertical" :show-scrollbar="false" :scroll-top="queueScrollTop" :scroll-with-animation="false" @scroll="onQueueScroll" @touchstart="onQueueTouchStart">
+          <scroll-view class="sheet-list queue-list-viewport" :style="'height:' + queueMetrics.viewportPx + 'px;flex:0;flex-shrink:0;'" direction="vertical" :show-scrollbar="true" :scroll-top="queueScrollTop" :scroll-with-animation="false" @scroll="onQueueScroll" @touchstart="onQueueTouchStart">
             <view class="queue-spacer" :style="'height:' + queueContentHeight + 'px;'">
               <view
                 v-for="row in queueWindow"
@@ -340,16 +393,18 @@
                   <text class="queue-name" :style="('color:' + theme.skin.text + ';') + qtFontDual(27, 15)" :class="[isCurrentQueueRow(row) ? 'queue-name-active' : '', layout.isWide ? 'queue-name-wide' : '']" :max-lines="1">{{ row.song.name }}</text>
                   <text class="queue-meta" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(21, 11)" :class="layout.isWide ? 'queue-meta-wide' : ''" :max-lines="1">{{ row.song.singer }}</text>
                 </view>
-                <QtIcon class="queue-move" name="arrow-up" :size="layout.isWide ? 18 : 30" :color="theme.skin.textMuted" @click.stop="queueRowAction(row, 'up')" />
-                <QtIcon class="queue-move" name="arrow-down" :size="layout.isWide ? 18 : 30" :color="theme.skin.textMuted" @click.stop="queueRowAction(row, 'down')" />
+                <QtIcon v-if="tv.enabled" class="queue-move" name="arrow-up" :size="layout.isWide ? 18 : 30" :color="theme.skin.textMuted" @click.stop="queueRowAction(row, 'up')" />
+                <QtIcon v-if="tv.enabled" class="queue-move" name="arrow-down" :size="layout.isWide ? 18 : 30" :color="theme.skin.textMuted" @click.stop="queueRowAction(row, 'down')" />
                 <QtIcon class="queue-move" name="close" :size="layout.isWide ? 18 : 30" :color="theme.skin.textMuted" @click.stop="queueRowAction(row, 'remove')" />
-                <view v-if="tv.enabled" class="queue-tv-more" @click.stop>
+                <view class="queue-tv-more" @click.stop>
                   <QtButton :data-qt-tv-id="'player-queue-more:' + row.key" label="更多" icon="more" variant="outline" size="sm" @click="queueActions(row)" />
                 </view>
               </view>
             </view>
             <view v-if="player.queue.length == 0" class="lyric-empty"><text :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(26, 14)">队列为空</text></view>
           </scroll-view>
+          <view :style="'height:' + layout.safeBottomPx + 'px;flex-shrink:0;'" />
+          </QtPopupScroll>
         </view>
       </view>
 
@@ -431,20 +486,47 @@
           </scroll-view>
       </QtSheet>
 
+      <!-- 实时字幕源选择弹层：mic（听环境声）与 playback（识别本 App 播放内容）按 liveCaptionSourceSupported 分开降级 -->
+      <QtSheet v-if="playingPodcast" v-model:visible="captionOpen" title="实时字幕" subtitle="选择字幕要听的声音">
+        <QtOption label="播放中的声音（推荐）" :description="captionSourceNote('playback')" :selected="captionDownloading && captionDownloadSource == 'playback'" @select="pickCaptionSource('playback')" />
+        <view v-if="captionDownloading" class="cap-download-progress">
+          <text class="cap-download-note" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 11)" :max-lines="1">{{ captionProgressText }}</text>
+        </view>
+        <QtOption label="麦克风（听周围环境声）" :description="captionSourceNote('mic')" :selected="captionDownloading && captionDownloadSource == 'mic'" @select="pickCaptionSource('mic')" />
+      </QtSheet>
+
       <QtPlayingStyleSheet v-model:visible="styleOpen" :cover="art()" />
       <QtPlaybackSourceSheet v-model:visible="playbackSourceOpen" :source="playbackSourceId" :quality="playbackQualityId" :local="playingLocalFile" :podcast="playingPodcast" :file-text="playbackFileText" :section="playbackSourceSection" @source="onPlaybackSourcePicked" @quality="onPlaybackQualityPicked" />
-      <qt-action-sheet v-model:visible="sheetVisible" :title="sheetTitle" :actions="sheetActions" :selected-index="sheetSelectedIndex" @select="onSheetSelect" />
+      <qt-action-sheet v-model:visible="sheetVisible" :title="sheetTitle" :actions="sheetActions" :selected-index="sheetSelectedIndex" @select="onSheetSelect" @close="closeActionSheet" />
       <QtPlaylistPicker v-model:visible="showPicker" :song="currentSong" :playlists="player.pickerPlaylists()" :selected-ids="getSelectedPlaylistIds(currentSong)" :anchor-top="pickerAnchorTop" title="加入 / 移出歌单" :create-playlist="createPickerPlaylist" @confirm="handlePickerConfirm" />
     </view>
   </qt-page-frame>
 </template>
 <script setup lang="ts">
 import { qtShowToast } from "@/services/toast";
+import QtQueueSave from "@/uni_modules/qt-ui/components/qt-queue-save/qt-queue-save.uvue";
+import QtPodcastTransport from "@/uni_modules/qt-ui/components/qt-podcast-transport/qt-podcast-transport.uvue";
+import QtPodcastBookmarks from "@/uni_modules/qt-ui/components/qt-podcast-bookmarks/qt-podcast-bookmarks.uvue";
+const bookmarksVisible = ref(false);
+import { deduplicatePlaybackQueue } from "@/uni_modules/qt-ui/composables/playback-queue";
+const queueSaveVisible = ref(false);
 import { dlnaSupported, openDlna, dlnaUiState } from "@/services/dlna";
 const castUi = dlnaUiState();
 const casting = computed((): boolean => castUi.state.value != null && castUi.state.value!.target == "dlna");
 const castCanSeek = computed((): boolean => !casting.value || castUi.state.value!.canSeek);
 import { qtConfirm } from "@/services/confirm";
+import {
+  liveCaptionSourceNeedsModel,
+  downloadAsrModel,
+  ensureMicPermission,
+  liveCaptionSourceSupported,
+  liveCaptionSupported,
+  startLiveCaption,
+  stopLiveCaption,
+} from "@/services/audio-recognition";
+import { cancelSubtitleTranslation, subtitleTranslations, translateSubtitleCues } from "@/services/subtitle-translation";
+import type { SubtitleTranslationJob } from "@/services/subtitle-translation";
+import { qtRailNavigate } from "@/uni_modules/qt-ui/composables/qt-nav";
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
 import { qtPerformance } from "@/uni_modules/qt-ui/composables/use-qt-performance";
 import { qtFixedPaneStyle, useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
@@ -461,14 +543,18 @@ import { usePlayingStyle } from "@/uni_modules/qt-ui/stores/playing-style";
 import { resolvePlayingBackground, playingBackgroundColor } from "@/uni_modules/qt-ui/composables/playing-style";
 import QtMarquee from "@/uni_modules/qt-ui/components/qt-marquee/qt-marquee.uvue";
 import { portraitPlayerMetrics, widePlayerMetrics, playerQueueMetrics, playerQueueWindow, playerQueueAnchorScroll, playerOffsetMetrics, playerOffsetThumbLeft, playerOffsetFromClientX } from "@/uni_modules/qt-ui/composables/player-presentation";
+import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
+import { playbackQueueManagement } from "@/uni_modules/qt-ui/composables/playback-queue";
 import { playingTrackMetrics } from "@/uni_modules/qt-ui/composables/playing-track-metrics";
 import { turntableMetrics, turntableStyles } from "@/uni_modules/qt-ui/composables/turntable-presentation";
 import { lyricFocusAt, lyricTextFocusStyle } from "@/uni_modules/qt-ui/composables/lyric-presentation";
 import type { SheetAction } from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
 import QtActionSheet from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
 import QtSheet from "@/uni_modules/qt-ui/components/qt-sheet/qt-sheet.uvue";
+import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
 import QtPitchControls from "@/uni_modules/qt-ui/components/qt-pitch-controls/qt-pitch-controls.uvue";
-import { QT_SLEEP_OPTIONS, QT_PLAYBACK_RATES, qtSleepSelectedIndex } from "@/services/player-setting-options";
+import { QT_PLAYBACK_RATES } from "@/services/player-setting-options";
+import QtSleepTimer from "@/uni_modules/qt-ui/components/qt-sleep-timer/qt-sleep-timer.uvue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import { useQtTv, useQtTvRemote, qtTvFocus, qtTvTokens, qtTvHasModal } from "@/uni_modules/qt-ui/composables/use-qt-tv";
@@ -476,6 +562,8 @@ import { qtTopRoute } from "@/uni_modules/qt-ui/composables/qt-page-chrome";
 import { useQtTvModal } from "@/uni_modules/qt-ui/composables/use-qt-tv-modal";
 import QtPlaylistPicker from "@/uni_modules/qt-ui/components/qt-playlist-picker/qt-playlist-picker.uvue";
 import { usePlayerStore } from "@/stores/player";
+import { useRadioStore } from "@/stores/radio";
+import { DAILY_TASTE_LABEL } from "@/services/daily-recommend";
 import { useDownloadsStore } from "@/stores/downloads";
 import { PLAYER_BAR_MAX_VISIBLE, PLAYER_BAR_TOOLS, type PlayerBarToolMeta, playerBarCounted as playerBarCountedShared, playerBarFixed, usePlayerBarStore } from "@/stores/player-bar";
 import { useDislikesStore } from "@/stores/dislikes";
@@ -498,8 +586,12 @@ import { qtDiag } from "@/services/diag";
 import { beginLoading, finishLoading } from "@/services/ui-loading";
 import { qtTrackPage } from "@/uni_modules/qt-stat";
 import type { Song, LyricLine, Playlist } from "@/types/music";
+import { PODCAST_PLATFORM, podcastTranscriptUrlOf } from "@/services/podcast";
+import { loadSubtitleCues } from "@/services/podcast-subtitles";
+import type { SubtitleCue } from "@/services/podcast-subtitles";
 
 const player = usePlayerStore();
+const radio = useRadioStore();
 const downloads = useDownloadsStore();
 const playerBar = usePlayerBarStore();
 const dislikes = useDislikesStore();
@@ -644,6 +736,109 @@ function offsetButtonText(): string {
  * 取词结束（含取不到词）才置 false。
  */
 const lyricLoading = ref(true);
+const podcastCues = ref<SubtitleCue[]>([]);
+const subtitleDisplayMode = ref("bilingual");
+const subtitleBrowsing = ref(false);
+
+function subtitleDisplayLabel(): string {
+  if (subtitleDisplayMode.value == "original") return "仅原文";
+  if (subtitleDisplayMode.value == "translation") return "仅译文";
+  return "双语显示";
+}
+
+function subtitlePrimaryText(line: LyricLine): string {
+  if (podcastCues.value.length > 0 && subtitleDisplayMode.value == "translation"
+    && line.translation != null && line.translation.trim().length > 0) return line.translation;
+  return line.text;
+}
+
+function openSubtitleDisplay(): void {
+  const modes = ["bilingual", "original", "translation"];
+  openActionSheet("文稿显示", [
+    { name: "双语显示", description: "原文在上，译文在下" },
+    { name: "仅原文" },
+    { name: "仅译文", description: "尚未翻译的句子显示原文" },
+  ], (_action: SheetAction, index: number): void => {
+    if (index < 0 || index >= modes.length || podcastCues.value.length == 0) return;
+    subtitleDisplayMode.value = modes[index];
+    lyricLineHeightsPx.value = [];
+    lyricMeasureSeq++;
+    nextTick(() => { if (pageAlive && lyricVisible.value) measureLyricLineHeights(); });
+  }, modes.indexOf(subtitleDisplayMode.value));
+}
+
+function resumeSubtitleFollowing(): void {
+  subtitleBrowsing.value = false;
+  lyricUserScrollAt = 0;
+  hideLyricTimes();
+  updateLyricScroll(true);
+}
+const subtitleTranslating = ref(false);
+const subtitleTranslationProgress = ref("");
+let subtitleTranslationJob: SubtitleTranslationJob | null = null;
+
+function stopPodcastTranslation(): void {
+  const job = subtitleTranslationJob;
+  subtitleTranslationJob = null;
+  if (job != null) cancelSubtitleTranslation(job);
+  subtitleTranslating.value = false;
+  subtitleTranslationProgress.value = "";
+}
+
+async function onTranslatePodcast(): Promise<void> {
+  if (subtitleTranslating.value) {
+    stopPodcastTranslation();
+    return;
+  }
+  const song = player.current;
+  if (song == null || podcastCues.value.length == 0) return;
+  const key = song.id + ":" + song.platform;
+  const generation = lyricLoadGeneration;
+  const cues = podcastCues.value.slice();
+  const url = podcastTranscriptUrlOf(song.id);
+  if (subtitleTranslations(url, cues).every((text: string): boolean => text.length > 0)) {
+    qtShowToast({ title: "本集译文已缓存", icon: "none" });
+    return;
+  }
+  const job: SubtitleTranslationJob = { cancelled: false, task: null };
+  subtitleTranslationJob = job;
+  subtitleTranslating.value = true;
+  try {
+    const confirmed = await qtConfirm({
+      title: "翻译文稿",
+      content: "将使用设置中当前选中的 AI 供应商，把文稿文字翻译为中文。优先翻译正在听的位置，已完成的译文会保存；可随时停止并继续。供应商可能按用量收费。",
+      confirmText: "开始翻译",
+      cancelText: "取消",
+    });
+    if (!confirmed || job.cancelled || !lyricRequestIsCurrent(key, generation)) return;
+    const saved = await translateSubtitleCues(url, cues, player.progress * 1000, job,
+      (texts: string[], done: number, total: number): void => {
+        if (job.cancelled || subtitleTranslationJob !== job || !lyricRequestIsCurrent(key, generation)) return;
+        subtitleTranslationProgress.value = done + "/" + total;
+        lyricLines.value = cues.map((cue: SubtitleCue, index: number): LyricLine => ({
+          time: cue.startMs / 1000, text: cue.text, translation: texts[index],
+        } as LyricLine));
+        // Translation changes line height, but must not reset browsing to the first cue.
+        lyricLineHeightsPx.value = [];
+        lyricMeasureSeq++;
+        nextTick(() => {
+          if (!job.cancelled && lyricRequestIsCurrent(key, generation) && lyricVisible.value) measureLyricLineHeights();
+        });
+      });
+    if (!job.cancelled && lyricRequestIsCurrent(key, generation)) {
+      qtShowToast({ title: saved ? "中文译文已保存" : "翻译完成，部分译文未缓存，本次仍可阅读", icon: "none" });
+    }
+  } catch (error) {
+    if (!job.cancelled && lyricRequestIsCurrent(key, generation)) {
+      qtShowToast({ title: error instanceof Error ? error.message : "翻译失败，已完成的译文已保留，可重试", icon: "none" });
+    }
+  } finally {
+    if (subtitleTranslationJob === job) {
+      subtitleTranslationJob = null;
+      subtitleTranslating.value = false;
+    }
+  }
+}
 
 /** 仅用于 .stop 阻止事件冒泡到遮罩（必须给一个真实处理函数，不能留空） */
 function noop(): void {}
@@ -864,7 +1059,7 @@ function candMeta(cand: Song): string {
 
 async function openLyricSearch(): Promise<void> {
   const current = player.current;
-  if (current == null) return;
+  if (current == null || current.platform == PODCAST_PLATFORM) return;
   if (lyricSearchLoading.value) return;
   lyricSearchOpen.value = true;
   lyricSearchLoading.value = true;
@@ -951,6 +1146,178 @@ function resetLyricPick(): void {
   qtShowToast({ title: "已恢复自动取词", icon: "none" });
 }
 
+/* ---------- 实时字幕（mic / playback 双源，能力由服务层按支持位上报） ---------- */
+
+const captionOpen = ref(false);
+const captionOn = ref(false);
+const captionPartial = ref("");
+const captionFinals = ref<string[]>([]);
+let captionSeq = 0;
+// 端侧模型下载（asrModelReady 未就绪时的真实引导）：进度与代次，防迟到回调打扰
+const captionDownloading = ref(false);
+const captionProgressText = ref("");
+let captionDownloadSeq = 0;
+const captionDownloadSource = ref("");
+
+function captionText(): string {
+  const lines = captionFinals.value.slice(-2);
+  if (captionPartial.value.length > 0) lines.push(captionPartial.value);
+  return lines.length > 0 ? lines.join("\n") : (captionOn.value ? "正在聆听，检测到语音后显示字幕…" : "");
+}
+
+function toggleLiveCaption(): void {
+  if (captionOn.value) {
+    stopLiveCaptionUi();
+    return;
+  }
+  if (!liveCaptionSupported() && !liveCaptionSourceSupported("playback") && !liveCaptionSourceNeedsModel("playback")) {
+    qtShowToast({ title: "当前平台暂不支持实时字幕", icon: "none" });
+    return;
+  }
+  captionDownloadSource.value = "";
+  captionOpen.value = true;
+}
+
+function stopLiveCaptionUi(): void {
+  captionSeq++;
+  // 下载期离页/切源：代次作废让迟到 onDone 不打扰；下载本身在服务层继续，无外部副作用
+  captionDownloadSeq++;
+  if (captionOn.value) stopLiveCaption();
+  captionOpen.value = false;
+  captionOn.value = false;
+  captionDownloading.value = false;
+  captionPartial.value = "";
+  captionFinals.value = [];
+  captionProgressText.value = "";
+}
+
+function captionSourceNote(source: string): string {
+  if (liveCaptionSourceSupported(source)) {
+    return source == "playback" ? "直接识别播放中的声音，无需麦克风权限" : "识别身边的说话或哼唱";
+  }
+  if (liveCaptionSourceNeedsModel(source)) return "点此下载端侧识别模型";
+  return source == "playback" ? "当前设备暂不支持播放声字幕" : "当前设备暂不支持麦克风字幕";
+}
+
+function downloadCaptionModel(source: string): void {
+  captionDownloadSource.value = source;
+  if (captionDownloading.value) return;
+  const seq = ++captionDownloadSeq;
+  captionDownloading.value = true;
+  captionProgressText.value = "准备下载端侧识别模型…";
+  downloadAsrModel(
+    (done: number, total: number, name: string) => {
+      if (seq == captionDownloadSeq) captionProgressText.value = "下载模型文件 " + (done + 1) + "/" + total + "（" + name + "）…";
+    },
+    (ok: boolean, message: string) => {
+      if (seq != captionDownloadSeq || !pageAlive) return;
+      captionDownloading.value = false;
+      captionProgressText.value = "";
+      if (!captionOpen.value || captionDownloadSource.value.length == 0) return;
+      if (ok) {
+        if (liveCaptionSourceSupported(captionDownloadSource.value)) {
+          pickCaptionSource(captionDownloadSource.value);
+        } else {
+          qtShowToast({ title: "模型已下载，语音识别尚未就绪", icon: "none" });
+        }
+        return;
+      }
+      if (message == "asr-unsupported") {
+        qtShowToast({ title: "当前平台暂不支持实时字幕", icon: "none" });
+        return;
+      }
+      // 「AI 与模型」页签主动取消：不算失败，不弹错误提示
+      if (message == "cancelled") return;
+      let failureText = "模型下载失败（多镜像已重试），请稍后再试";
+      if (message == "dir-create-failed") {
+        failureText = "无法创建模型目录，请检查存储空间";
+      } else if (message.startsWith("download-path-missing:") || message.startsWith("file-read-failed:")) {
+        failureText = "下载文件读取失败，请重试或查看日志";
+      } else if (message.startsWith("rename-failed:")) {
+        failureText = "模型文件保存失败，请检查存储空间";
+      }
+      qtShowToast({ title: failureText, icon: "none" });
+    }
+  );
+}
+
+function captionErrorText(msg: string): string {
+  if (msg == "permission") return "麦克风权限被拒绝，实时字幕已停";
+  if (msg == "busy") return "麦克风正被占用，稍后再试";
+  if (msg == "asr-busy") return "其他识别正在使用字幕引擎";
+  if (msg == "playback-audio-timeout") return "未收到播放声音，请开始播放后重试";
+  if (msg == "playback-tap-unsupported") return "当前设备无法读取播放声音";
+  if (msg == "asr-model-unconfigured") return "请先下载端侧识别模型";
+  if (msg == "asr-start-failed" || msg == "asr-init-failed") return "字幕引擎启动失败，请检查模型";
+  return "实时字幕已中断";
+}
+
+function pickCaptionSource(source: string): void {
+  if (!liveCaptionSourceSupported(source)) {
+    if (liveCaptionSourceNeedsModel(source)) {
+      downloadCaptionModel(source);
+      return;
+    }
+    qtShowToast({ title: captionSourceNote(source), icon: "none" });
+    return;
+  }
+  captionOpen.value = false;
+  const seq = ++captionSeq;
+  captionPartial.value = "";
+  captionFinals.value = [];
+  // 直接启动首用必报 permission；iOS 先弹麦克风，Speech 授权仍在 asrStart 内独立异步处理。
+  // playback 源取播放 PCM 不占麦克风，不申请权限。
+  if (source == "mic") {
+    ensureMicPermission((granted: boolean) => {
+      if (seq != captionSeq || !pageAlive) return; // 切歌/离页/重选后迟到的授权作废，不复活会话
+      if (!granted) {
+        captionOn.value = false;
+        qtShowToast({ title: captionErrorText("permission"), icon: "none" });
+        return;
+      }
+      startCaptionStream(source, seq);
+    });
+    return;
+  }
+  startCaptionStream(source, seq);
+}
+
+function startCaptionStream(source: string, seq: number): void {
+  const started = startLiveCaption(
+    source,
+    (line: string, isFinal: boolean) => {
+      if (seq != captionSeq || !pageAlive) return;
+      // iOS 权限弹窗后的迟到真实启动：首条文本到达时点亮字幕条（同步 false 不假报成功）
+      captionOn.value = true;
+      if (isFinal) {
+        if (line.length == 0) return;
+        const next = captionFinals.value.concat([line]);
+        captionFinals.value = next.length > 3 ? next.slice(next.length - 3) : next;
+        captionPartial.value = "";
+      } else {
+        captionPartial.value = line;
+      }
+    },
+    (msg: string) => {
+      if (seq != captionSeq || !pageAlive) return;
+      captionOn.value = false;
+      qtShowToast({ title: captionErrorText(msg), icon: "none" });
+    }
+  );
+  // started==false 且无 onError：iOS 权限弹窗期（真实启动延后）或已在跑——不给假失败提示；
+  // 真失败（含各平台 asrStartStream 内部失败）一律由 onError 分支给真实原因 toast
+  if (!started) return;
+  captionOn.value = true;
+}
+
+/** 切歌 / onHide / disposePlayer 统一口子：释放麦克风并作废迟到回调（服务侧停止幂等） */
+function stopAudioSenseForLeave(): void {
+  stopPodcastTranslation();
+  // 无条件停：iOS 权限弹窗期的「已发起未点亮」状态（captionOn=false 但原生侧可能迟到真实启动）
+  // 也必须走 asrStop 递增 generation，否则关页后授权回调会把流复活在已关的页面上
+  stopLiveCaptionUi();
+}
+
 /** 仅当账号具备轻听管理权限时，才展示「播放地址」调试入口（权限由 /me 缓存，进入页面时刷新） */
 const showPlayUrlEntry = ref(isQtAdmin());
 /**
@@ -979,7 +1346,12 @@ function barToolList(onlyVisible: boolean): PlayerBarToolMeta[] {
   }
   return out;
 }
-const barTools = computed((): PlayerBarToolMeta[] => barToolList(true));
+const barTools = computed((): PlayerBarToolMeta[] => playingPodcast.value ? [
+  { id: "podcast-bookmarks", label: "书签", hint: "记录与回听", icon: "edit", adminOnly: false },
+  { id: "speed", label: rates[rateIndex.value] + "x", hint: "播放倍速", icon: "gauge", adminOnly: false },
+  { id: "sleep", label: "定时", hint: "睡眠定时", icon: "clock", adminOnly: false },
+  { id: "podcast-transcript", label: "文稿", hint: "阅读本集文稿", icon: "list", adminOnly: false },
+] : barToolList(true));
 const barSheetTools = computed((): PlayerBarToolMeta[] => barToolList(false));
 /**
  * 「三个点」菜单（用户 m17053）：行点击 = **直接执行该功能**（与底行按钮同一分发），
@@ -1000,10 +1372,12 @@ function barIconColor(id: string): string {
 }
 /** 这一行按钮的点击分发（与旧 action-row 的点击目标完全一致，只是改由配置驱动） */
 function onBarTool(id: string): void {
-  if (id == "download") doDownload();
+  if (id == "podcast-bookmarks") bookmarksVisible.value = true;
+  else if (id == "podcast-transcript") { showLyric.value = true; tvCoverShown.value = false; }
+  else if (id == "download") doDownload();
   else if (id == "quality") switchQuality();
   else if (id == "dislike") openDislikeSheet();
-  else if (id == "speed") cycleRate();
+  else if (id == "speed") { if (playingPodcast.value) openPodcastRate(); else cycleRate(); }
   else if (id == "pitch") showPitchControls();
   else if (id == "sleep") openSleep();
   else if (id == "equalizer") openEqualizer();
@@ -1233,13 +1607,7 @@ const compactLyricToolsStyle = computed((): string => "height:" + Math.max(tv.en
 const portraitGalleryStyle = computed((): string => "margin-top:" + portraitMetrics.value.artTopRpx + "rpx;width:" + portraitCoverSizeRpx.value + "rpx;height:" + portraitCoverSizeRpx.value + "rpx;");
 const coverFadeStyle = computed<string>(() => qtPerformance.reduceMotion ? "opacity:1;" : "opacity:" + (coverShown.value ? "1" : "0") + ";transition:opacity 0.32s ease-out;");
 const sheetSlideStyle = computed<string>(() => qtPerformance.reduceMotion ? "transform:translateY(0);" : "transform:translateY(" + (sheetIn.value ? "0" : "40px") + ");transition:transform 0.24s ease-out;");
-/**
- * 播放列表在宽屏走「右侧抽屉」而不是居中弹窗：宽度用 drawer 档（420px），
- * 高度整屏铺满、贴内容区右缘。播放页宽屏本身就是左封面 + 右歌词的双栏，
- * 再居中压一块 560px 会同时遮住两栏，看起来像弹了无关窗口。
- * 居中弹窗（modal 档）留给歌词偏移、搜索歌词这类「短小确认」浮层。
- */
-const queueDrawerWideStyle = computed((): string => (layout.isWide ? "width:" + qtSheetWidth("drawer") + "px;" : "") + "height:" + queueMetrics.value.panelHeightPx + "px;padding-bottom:" + layout.safeBottomPx + "px;");
+const queueDrawerWideStyle = computed((): string => (layout.isWide ? "width:" + qtSheetWidth("drawer") + "px;" : "") + "max-height:" + queueMetrics.value.panelHeightPx + "px;");
 /** 歌词视口当前是否展示：宽屏右侧歌词面板常驻，竖屏看 showLyric。
     歌词的测量与自动跟随滚动一律以此为准 —— 之前错用竖屏的 showLyric 门控，宽屏歌词不跟随、定位错乱。 */
 const lyricVisible = computed((): boolean => !immersiveLyrics.value && (layout.isWide || showLyric.value));
@@ -1676,7 +2044,11 @@ function hasRoma(line: LyricLine): boolean {
   return line.romanization != null && line.romanization.length > 0;
 }
 function hasTr(line: LyricLine): boolean {
-  return line.translation != null && line.translation.length > 0;
+  if (line.translation == null || line.translation.trim().length == 0) return false;
+  if (podcastCues.value.length > 0) {
+    return subtitleDisplayMode.value == "bilingual" && line.translation.trim() != line.text.trim();
+  }
+  return true;
 }
 const dragging = ref(false);
 const dragValue = ref(0);
@@ -1782,8 +2154,13 @@ function openActionSheet(title: string, actions: SheetAction[], select: (action:
 
 function onSheetSelect(action: SheetAction, index: number): void {
   const handler = sheetSelectHandler;
+  closeActionSheet();
+  if (pageAlive && pageVisible.value && handler != null) handler(action, index);
+}
+
+function closeActionSheet(): void {
+  sheetVisible.value = false;
   sheetSelectHandler = null;
-  if (handler != null) handler(action, index);
 }
 /**
  * 宽屏歌词面板基准字号（实际渲染 = 本值 × 0.7 px，见 lrcStyle / karaokeFontSize）。
@@ -1841,6 +2218,17 @@ const portraitCurrentLyric = computed((): string => {
   return text;
 });
 
+function openPodcastRate(): void {
+  if (casting.value) { qtShowToast({ title: "投屏设备使用原速播放", icon: "none" }); return; }
+  const current = player.current;
+  const revision = player.playbackRevision();
+  openActionSheet("播放倍速", rates.map((rate: number): SheetAction => ({ name: rate + "x" })), (_action: SheetAction, index: number): void => {
+    if (casting.value || !playingPodcast.value || player.current != current || player.playbackRevision() != revision || index < 0 || index >= rates.length) return;
+    audioPlayer.changeRate(rates[index]);
+    syncRateIndex();
+  }, rateIndex.value);
+}
+
 function cycleRate(): void {
   if (casting.value) return;
   rateIndex.value = (rateIndex.value + 1) % rates.length;
@@ -1859,22 +2247,8 @@ function syncRateIndex(): void {
   }
 }
 
-function openSleep(): void {
-  const actions: SheetAction[] = QT_SLEEP_OPTIONS.map((opt) => ({ name: opt.name }));
-  openActionSheet("定时关闭", actions, (_action, index) => {
-    setSleep(QT_SLEEP_OPTIONS[index].minutes);
-  }, qtSleepSelectedIndex(player.sleepStopAfterCurrent, player.sleepEndTime, player.sleepRequestedMinutes));
-}
-function setSleep(minutes: number): void {
-  player.setSleep(minutes);
-  if (minutes == 0) {
-    qtShowToast({ title: "已关闭定时", icon: "none" });
-  } else if (minutes == 90) {
-    qtShowToast({ title: "播放完当前歌曲后退出应用", icon: "none" });
-  } else {
-    qtShowToast({ title: minutes + " 分钟后退出应用", icon: "none" });
-  }
-}
+const sleepSheetVisible = ref(false);
+function openSleep(): void { sleepSheetVisible.value = true; }
 
 /** 定时关闭是否生效（-1=当前曲目后 / >0=剩余时间），生效时按钮染强调色 */
 const sleepActive = computed(() => player.sleepEndTime != 0);
@@ -2498,6 +2872,11 @@ function onLyricUserScroll(e: any): void {
   lyricTimesVisible.value = lyricSeekable.value;
   lyricTargetIndex.value = lyricTargetFromScrollTop(top);
   if (lyricTimesTimer != null) clearTimeout(lyricTimesTimer);
+  if (podcastCues.value.length > 0) {
+    lyricTimesTimer = null;
+    subtitleBrowsing.value = true;
+    return;
+  }
   lyricTimesTimer = setTimeout(() => {
     lyricTimesTimer = null;
     if (!pageAlive) return;
@@ -2634,7 +3013,7 @@ function updateLyricScroll(force: boolean): void {
     return;
   }
   // Explicit remote browsing keeps its selected line while playback highlighting continues normally.
-  if (tvLyricBrowsing.value) { lyricScrollPending = true; return; }
+  if (tvLyricBrowsing.value || subtitleBrowsing.value) { lyricScrollPending = true; return; }
   // 用户刚手动滑过（非 force）时不抢滚动位置；错过的归位记下来，窗口一结束就补上
   const userScrolling = !force && Date.now() - lyricUserScrollAt < 4000;
   if (userScrolling) {
@@ -2997,6 +3376,9 @@ function onProgTouchEnd(event: UniTouchEvent): void {
   dragging.value = false;
   lyricScrollAnimated.value = true;
   lyricPreviewAt = 0;
+  subtitleBrowsing.value = false;
+  lyricUserScrollAt = 0;
+  hideLyricTimes();
   // 落点立即定位，不等 seek 回传进度：否则会先跳回旧位置再被进度时钟纠正，看着像闪一下
   applyLyricPreview(value);
   player.seek(value);
@@ -3013,9 +3395,12 @@ function onProgTouchCancel(): void {
   computeLyricOpacity(lyricActualScrollTop);
 }
 function seekBy(seconds: number): void {
-  if (player.duration <= 0) return;
-  const target = Math.min(player.duration, Math.max(0, player.progress + seconds));
+  if (player.duration <= 0 || !castCanSeek.value) return;
+  const end = playingPodcast.value ? Math.max(0, player.duration - 0.01) : player.duration;
+  const target = Math.min(end, Math.max(0, player.progress + seconds));
   player.seek(target);
+  subtitleBrowsing.value = false;
+  hideLyricTimes();
   updateLyricScroll(true);
 }
 function toggleLyric(): void {
@@ -3043,6 +3428,38 @@ function cycleMode(): void {
   // 模式状态、原生循环策略和持久化统一由 Store 维护，页面只负责触发与反馈。
   player.cycleMode();
   qtShowToast({ title: "播放模式：" + player.modeLabel(), icon: "none" });
+}
+/**
+ * 私人 FM 也走这个播放页：FM 放的也是歌，歌词、翻译、风格、投屏都该一样。
+ * FM 的队列自己往下续，播放模式没有意义，所以模式按钮在 FM 里换成
+ * 「不喜欢」（应用推荐）或收藏（平台推荐不接受本地反馈，见 radio.dislike）。
+ */
+const fmMode = computed((): boolean => player.radioActive && radio.queueClaimed && !playingPodcast.value);
+const fmLabel = computed((): string => "私人 FM · " + (radio.accountMode ? "平台推荐" : DAILY_TASTE_LABEL[radio.taste] + "模式"));
+function modeSlotIcon(): string {
+  if (!fmMode.value) return modeIconName();
+  return radio.accountMode ? (liked.value ? "heart-fill" : "heart") : "trash";
+}
+function modeSlotColor(): string {
+  return fmMode.value && radio.accountMode && liked.value ? theme.skin.accent : playerMuted.value;
+}
+function onModeSlot(): void {
+  if (!fmMode.value) { cycleMode(); return; }
+  if (radio.accountMode) { toggleLike(); return; }
+  const current = player.current;
+  if (current == null || radio.advancing) return;
+  qtShowToast({ title: "不再推荐这首，换一首", icon: "none" });
+  void radio.dislike(current!);
+}
+function openFmMenu(): void {
+  if (!pageAlive || !pageVisible.value || !fmMode.value || sheetVisible.value) return;
+  openActionSheet(fmLabel.value, [
+    { name: "推荐设置" },
+    { name: "退出私人 FM", description: "回到原来的播放列表" },
+  ], (_action: SheetAction, index: number): void => {
+    if (index == 0) qtRailNavigate("/pages/radio/index");
+    else if (index == 1 && fmMode.value) radio.stop(true);
+  });
 }
 const liked = computed(() => {
   const current = player.current;
@@ -3073,6 +3490,7 @@ function doDownload(): void {
 function openArtistPage(): void {
   const current = player.current;
   if (current == null) return;
+  if (current.platform == PODCAST_PLATFORM) { qtRailNavigate("/pages/podcast/index"); return; }
   // 曲目上没有歌手 id，只能走名字搜索闭环（包内没有 id 时自动退回）
   uni.navigateTo({
     url:
@@ -3283,8 +3701,8 @@ function onTouchEnd(event: UniTouchEvent): void {
     // （歌词预览区已删：用户 m16808 这个页面的歌词不需要了。）
     if (!layout.isWide && showLyric.value) return;
     if (fromLyricScroll) return;
-    if (dx < -60) player.next();
-    else if (dx > 60) player.previous();
+    if (dx < -60) { if (playingPodcast.value) seekBy(30); else player.next(); }
+    else if (dx > 60) { if (playingPodcast.value) seekBy(-15); else player.previous(); }
   } else if (dy > 90) {
     // 歌词滚动区内的竖直拖动是滚动歌词，不触发下滑返回
     if (!fromLyricScroll) back();
@@ -3481,6 +3899,7 @@ function seekToLine(line: LyricLine): void {
   player.seek(line.time + lyricOffsetSec());
   // 点击行跳转：隐藏时间戳、清除手动滚动抑制，立即居中到该行并恢复自动跟随
   lyricUserScrollAt = 0;
+  subtitleBrowsing.value = false;
   hideLyricTimes();
   updateLyricScroll(true);
 }
@@ -3591,6 +4010,8 @@ function queueActions(row: QueueRow): void {
     },
     { name: "从队列移除" },
     { name: "查看歌手" },
+    { name: "移到上一位" },
+    { name: "移到下一位" },
   ];
   openActionSheet(song.name + " - " + song.singer, actions, (_action, index) => {
     if (!pageAlive || !pageVisible.value || !queueOpen.value) return;
@@ -3602,6 +4023,10 @@ function queueActions(row: QueueRow): void {
       pickPlaylistFor(song, null);
     } else if (index == 2) {
       removeAt(currentIndex);
+    } else if (index == 4) {
+      moveUp(currentIndex);
+    } else if (index == 5) {
+      moveDown(currentIndex);
     } else if (index == 3) {
       uni.navigateTo({
         url:
@@ -3682,8 +4107,23 @@ function moveDown(index: number): void {
 }
 
 function clearQueue(): void {
-  player.stop();
-  queueOpen.value = false;
+  if (player.queue.length == 0) return;
+  const menu = playbackQueueManagement(player);
+  openActionSheet("管理播放列表", ["保存队列到歌单", "移除重复歌曲", ...menu.labels].map((name: string): SheetAction => ({ name })), (_action, index) => {
+    if (!pageAlive || !pageVisible.value || !queueOpen.value) return;
+    if (index == 0) { queueOpen.value = false; queueSaveVisible.value = true; return; }
+    if (index == 1) {
+      const removed = deduplicatePlaybackQueue(player);
+      qtShowToast({ title: removed > 0 ? "已移除 " + removed + " 首重复歌曲" : "没有重复歌曲", icon: "none" });
+      return;
+    }
+    if (!menu.apply(index - 2)) {
+      qtShowToast({ title: "播放列表已变化，请重新操作", icon: "none" });
+      return;
+    }
+    if (player.queue.length == 0) queueOpen.value = false;
+    else qtShowToast({ title: "已保留当前歌曲", icon: "none" });
+  });
 }
 
 import { parseLrc, parseWordByWordLrc, mergeRomanization, wordProgressAt, activeLyricIndex } from "@/utils/lrc";
@@ -3733,9 +4173,54 @@ function buildLyricLines(
   return lines;
 }
 
+/**
+ * 播客单集的「歌词」= 发布者文字稿（`podcast:transcript`，WebVTT/SRT）。
+ * cue 直接折算成 LyricLine（time 秒）：滚动、高亮、单行当前词全部继承既有歌词管线；
+ * 没带文稿就给一行说明文案，与音乐侧「暂无歌词」同位不同字。
+ */
+async function loadPodcastTranscript(audioUrl: string, key: string, generation: number): Promise<void> {
+  let lines: LyricLine[] = [];
+  let failed = false;
+  const transcriptUrl = podcastTranscriptUrlOf(audioUrl);
+  if (transcriptUrl.length > 0) {
+    try {
+      const cues = await loadSubtitleCues(transcriptUrl);
+      if (lyricRequestIsCurrent(key, generation)) {
+        podcastCues.value = cues;
+        const translations = subtitleTranslations(transcriptUrl, cues);
+        for (let i = 0; i < cues.length; i++) {
+          const cue = cues[i] as SubtitleCue;
+          lines.push({ time: cue.startMs / 1000, text: cue.text, translation: translations[i] } as LyricLine);
+        }
+      }
+    } catch (e) {
+      qtDiag("[QT Lyric] 播客文稿拉取失败：" + (e != null ? e.toString() : ""));
+      failed = lyricRequestIsCurrent(key, generation);
+    }
+  }
+  if (!lyricRequestIsCurrent(key, generation)) return;
+  applyLyricLines(
+    lines.length == 0
+      ? [{ time: 0, text: failed ? "文稿拉取失败，稍后再试" : "该单集没有自带文稿" } as LyricLine]
+      : lines
+  );
+  lyricLoading.value = false;
+}
+
 async function loadLyric(): Promise<void> {
+  stopPodcastTranslation();
+  podcastCues.value = [];
   const current = player.current;
   if (current == null) return;
+  // 播客单集不走在线取词：词来自订阅源里发布者自带的 podcast:transcript（VTT/SRT 直链）。
+  // 取不到就明说「没带文稿」，不再拿音乐歌词接口去撞一遍（那是「暂无歌词」的来源）。
+  if (current.platform == PODCAST_PLATFORM) {
+    const generation = ++lyricLoadGeneration;
+    lyricLoading.value = true;
+    const key = current.id + ":" + current.platform;
+    await loadPodcastTranscript(current.id, key, generation);
+    return;
+  }
   // 代次：每进一次本函数 +1。watch(embeddedLyric) 强制重载、恢复自动取词、快速切歌
   // 都可能在前一次 await 未回时再进这里 —— 旧请求回来时只要代次对不上就整批作废
   // （词与 loading 复位都不得落地），否则新歌会先亮一拍旧歌的词
@@ -3823,6 +4308,7 @@ function applyLyricLines(lines: LyricLine[]): void {
   lyricMeasureRetry = 0;
   lyricCenterRetry = 0;
   activeLyric.value = 0;
+  subtitleBrowsing.value = false;
   lyricUserScrollAt = 0;
   lyricTouchAt = 0;
   lyricScrollPending = false;
@@ -3862,6 +4348,7 @@ function ensureLyric(): void {
  */
 onLoad((option: Record<string, string> | null) => {
   if (option == null) return;
+  if (option["lyrics"] == "1") { showLyric.value = true; tvCoverShown.value = false; }
   const flag = option["queue"] as string | undefined;
   if (flag == null || flag != "1") return;
   // 队列抽屉的行高/窗口按实测几何算，等首帧布局完成再开，否则会落在 0 行高
@@ -3874,9 +4361,11 @@ onUnload(disposePlayer);
 
 onHide(() => {
   pageVisible.value = false;
+  closeActionSheet();
   cancelTvSeek(false);
   endTvLyricBrowsing(false);
   playbackSourceOpen.value = false;
+  stopAudioSenseForLeave();
   stopDiscSpin();
   stopBitrateSettle();
 });
@@ -3931,6 +4420,7 @@ onMounted(() => {
       // 切歌后偏移编辑上下文要跟着换：否则用户在新歌上点「歌词偏移」，
       // 弹层里改的仍是上一首的覆盖值（setActive 只影响编辑目标，
       // 生效值一直是 offsetSecFor(player.current)，播放本身不会串）
+      stopAudioSenseForLeave();
       lyricOffset.setActive(player.current);
       ensureLyric();
     }
@@ -3985,6 +4475,7 @@ function disposePlayer(): void {
   qualityRequestSeq++;
   pageAlive = false;
   pageVisible.value = false;
+  closeActionSheet();
   lyricLoadGeneration++;
   lyricMeasureSeq++;
   offsetTrackSeq++;
@@ -4031,6 +4522,7 @@ function disposePlayer(): void {
     clearTimeout(ot);
   }
   offsetTrackTimer = null;
+  stopAudioSenseForLeave();
 }
 onBeforeUnmount(disposePlayer);
 </script>
@@ -4056,7 +4548,7 @@ onBeforeUnmount(disposePlayer);
    溢出后被屏幕两端裁掉——既没有省略号，歌名开头也被切掉。 */
 .nav-title-area { flex: 1; min-width: 0; margin-left: 20rpx; align-items: stretch; }
 .nav-title-row { flex-direction: row; align-items: center; justify-content: center; min-width: 0; }
-.nav-title { min-width: 0; flex-shrink: 1; font-size: 31rpx; font-weight: 700; text-overflow: ellipsis; }
+.nav-title { min-width: 0; flex-shrink: 1; font-size: 31rpx; font-weight: 600; text-overflow: ellipsis; }
 /* text-align: center 而不是把 align-items 改回 center：element 仍占满整行宽度
    （这样 text-overflow: ellipsis 才生效），只是文字在行内居中。
    若改用 align-items: center，子节点会退回内容宽度，长文本又会溢出被裁。 */
@@ -4064,6 +4556,12 @@ onBeforeUnmount(disposePlayer);
 .nav-meta-row { margin-top: 8rpx; flex-direction: row; align-items: center; justify-content: center; }
 .nav-meta-badge { flex-shrink: 0; padding: 3rpx 10rpx; border-radius: 8rpx; font-size: 18rpx; }
 .nav-meta-bitrate { margin-left: 10rpx; flex-shrink: 0; font-size: 20rpx; }
+
+.caption-strip { padding: 10rpx 20rpx; border-radius: 12rpx; margin-bottom: 8rpx; }
+.caption-strip-wide { padding: 6px 12px; border-radius: 8px; margin-bottom: 6px; }
+.caption-strip-text { width: 100%; }
+.cap-download-progress { flex-direction: row; align-items: center; padding: 20rpx 0; }
+.cap-download-note { margin-top: 4rpx; }
 
 .lyric { flex: 1; min-height: 0; }
 /* 歌词行：正常播放只显示歌词；手动滚动时目标行覆盖一条高亮提示条（时间在左、播放图标在右） */
@@ -4099,7 +4597,7 @@ onBeforeUnmount(disposePlayer);
 /* 曲名块在封面下方：左对齐卡宽（宽度由模板内联给出），与封面卡之间留 12px */
 .track-head-under { margin-top: 12px; }
 .track-copy { flex: 1; min-width: 0; }
-.track-title { font-size: 18px; font-weight: 700; }
+.track-title { font-size: 18px; font-weight: 600; }
 .track-artist { margin-top: 5px; font-size: 12px; }
 /* 宽屏「平台 + 码率」行：与竖屏 .nav-meta-row 同构，px 口径 */
 .track-meta-row { margin-top: 7px; flex-direction: row; align-items: center; }
@@ -4189,7 +4687,7 @@ onBeforeUnmount(disposePlayer);
 .bar-sheet-hint { margin-top: 4rpx; font-size: 21rpx; }
 /* 歌词预览区样式已删（用户 m16808） */
 .mask { position: fixed; left: 0; top: 0; right: 0; bottom: 0; justify-content: flex-end; z-index: 999; }
-.sheet { height: 70%; border-radius: 32rpx 32rpx 0 0; border-width: 1px; border-style: solid; }
+.sheet { border-radius: 32rpx 32rpx 0 0; border-width: 1px; border-style: solid; overflow: hidden; }
 .sheet-handle { width: 72rpx; height: 8rpx; margin-top: 16rpx; margin-bottom: 12rpx; border-radius: 4rpx; align-self: center; flex-shrink: 0; }
 .sheet-head { height: 96rpx; padding: 0 34rpx; flex-direction: row; align-items: center; flex-shrink: 0; }
 .sheet-title { font-size: 30rpx; font-weight: 700; }
@@ -4233,6 +4731,9 @@ onBeforeUnmount(disposePlayer);
 .queue-move { margin-left: 12rpx; }
 
 .nav-title-area-wide { align-items: flex-start; margin-left: 14px; }
+.nav-fm-chip { flex-direction: row; align-items: center; align-self: stretch; justify-content: center; height: 64rpx; padding: 0 20rpx; border-radius: 16rpx; border-width: 1px; border-style: solid; }
+.nav-fm-chip-wide { align-self: flex-start; height: 36px; padding: 0 12px; border-radius: 8px; }
+.nav-fm-text { min-width: 0; flex-shrink: 1; margin-right: 6rpx; font-weight: 600; }
 .lyric-line-wide { padding: 9px 0; }
 .lyric-line-gallery { padding: 18rpx 0; align-items: stretch; }
 .lyric-line-gallery-wide { padding: 10px 0; }
@@ -4283,9 +4784,9 @@ onBeforeUnmount(disposePlayer);
 /* 播放列表在宽屏改成右侧抽屉：贴内容区右缘、整高、左侧直角。
    原来和偏移/搜索弹层一样居中 560px，播放页本身已经是左右双栏，
    居中的第三块浮层把歌词区和封面区同时遮住，看起来像弹了个无关窗口。 */
-.mask-queue-wide { justify-content: flex-end; align-items: stretch; }
-.sheet-wide { height: 76%; border-radius: 16px; }
-.sheet-queue-wide { height: 100%; border-radius: 0; border-width: 0; border-style: solid; border-left-width: 1px; }
+.mask-queue-wide { justify-content: flex-end; align-items: flex-end; }
+.sheet-wide { border-radius: 16px; }
+.sheet-queue-wide { border-radius: 0; border-width: 0; border-style: solid; border-left-width: 1px; }
 .sheet-handle-drawer-wide { display: none; }
 .offset-scroll { min-height: 0; }
 .offset-body-wide { padding: 8px 28px 26px; }
