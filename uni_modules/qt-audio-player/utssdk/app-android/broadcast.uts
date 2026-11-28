@@ -1,0 +1,197 @@
+/** Standalone Media3 radio player; music owns the existing MediaSession and statistics. */
+import { UTSAndroid } from 'io.dcloud.uts'
+import ExoPlayer from 'androidx.media3.exoplayer.ExoPlayer'
+import DefaultMediaSourceFactory from 'androidx.media3.exoplayer.source.DefaultMediaSourceFactory'
+import DefaultHttpDataSource from 'androidx.media3.datasource.DefaultHttpDataSource'
+import DefaultDataSource from 'androidx.media3.datasource.DefaultDataSource'
+import MediaItem from 'androidx.media3.common.MediaItem'
+import Player from 'androidx.media3.common.Player'
+import PlaybackException from 'androidx.media3.common.PlaybackException'
+import AudioAttributes from 'androidx.media3.common.AudioAttributes'
+import C from 'androidx.media3.common.C'
+import Timeline from 'androidx.media3.common.Timeline'
+import Tracks from 'androidx.media3.common.Tracks'
+import MediaMetadata from 'androidx.media3.common.MediaMetadata'
+import TrackSelectionParameters from 'androidx.media3.common.TrackSelectionParameters'
+import PlaybackParameters from 'androidx.media3.common.PlaybackParameters'
+import DeviceInfo from 'androidx.media3.common.DeviceInfo'
+import VideoSize from 'androidx.media3.common.VideoSize'
+import Metadata from 'androidx.media3.common.Metadata'
+import Cue from 'androidx.media3.common.text.Cue'
+import CueGroup from 'androidx.media3.common.text.CueGroup'
+import List from 'kotlin.collections.List'
+import { QtTapRenderersFactory } from './pcm-tap.uts'
+
+let radioPlayer: ExoPlayer | null = null
+let radioEpoch = 0
+let radioState: ((state: string) => void) | null = null
+let radioError: ((detail: string) => void) | null = null
+let radioLastState = ''
+let radioFailure = ''
+
+function emitState(epoch: number, state: string): void {
+  if (epoch != radioEpoch || state == radioLastState) return
+  radioLastState = state
+  const callback = radioState
+  if (callback != null) callback(state)
+}
+
+function emitError(epoch: number, detail: string): void {
+  if (epoch != radioEpoch || radioFailure.length > 0) return
+  radioFailure = detail
+  const callback = radioError
+  if (callback != null) callback(detail)
+}
+
+export function radioPlaybackState(): string {
+  if (radioFailure.length > 0) return 'error'
+  const player = radioPlayer
+  if (player == null) return 'idle'
+  if (player.getPlayerError() != null) return 'error'
+  if (player.getPlaybackState() == Player.STATE_ENDED) return 'ended'
+  if (player.isPlaying()) return 'playing'
+  if (!player.getPlayWhenReady() || player.getPlaybackSuppressionReason() != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return 'paused'
+  return 'loading'
+}
+
+function syncRadioState(epoch: number): void {
+  if (epoch != radioEpoch) return
+  const state = radioPlaybackState()
+  if (state == 'playing' || state == 'paused' || state == 'loading') emitState(epoch, state)
+}
+
+class QtBroadcastListener extends Player.Listener {
+  private epoch: number
+  constructor(epoch: number) {
+    super()
+    this.epoch = epoch
+  }
+  override onIsPlayingChanged(playing: boolean): void {
+    syncRadioState(this.epoch)
+  }
+  override onPlayWhenReadyChanged(ready: boolean, reason: Int): void {
+    syncRadioState(this.epoch)
+  }
+  override onPlaybackStateChanged(state: Int): void {
+    if (state == Player.STATE_ENDED) emitError(this.epoch, '直播流已结束')
+    else syncRadioState(this.epoch)
+  }
+  override onPlayerError(error: PlaybackException): void {
+    emitError(this.epoch, error.toString() + ' errorCode=' + error.errorCode.toString())
+  }
+  // Override every Media3 1.11.1 default method: separate plugin/base D8 builds
+  // must not depend on the synthetic Player$Listener$-CC forwarding class.
+  override onEvents(player: Player, events: Player.Events): void { syncRadioState(this.epoch) }
+  override onMediaItemTransition(mediaItem: MediaItem | null, reason: Int): void {}
+  override onTimelineChanged(timeline: Timeline, reason: Int): void {}
+  override onTracksChanged(tracks: Tracks): void {}
+  override onMediaMetadataChanged(mediaMetadata: MediaMetadata): void {}
+  override onPlaylistMetadataChanged(mediaMetadata: MediaMetadata): void {}
+  override onIsLoadingChanged(loading: boolean): void {}
+  @Suppress("OVERRIDE_DEPRECATION")
+  override onLoadingChanged(loading: boolean): void {}
+  override onAvailableCommandsChanged(commands: Player.Commands): void {}
+  override onTrackSelectionParametersChanged(parameters: TrackSelectionParameters): void {}
+  @Suppress("OVERRIDE_DEPRECATION")
+  override onPlayerStateChanged(ready: boolean, state: Int): void {}
+  override onPlaybackSuppressionReasonChanged(reason: Int): void { syncRadioState(this.epoch) }
+  override onRepeatModeChanged(mode: Int): void {}
+  override onShuffleModeEnabledChanged(enabled: boolean): void {}
+  override onPlayerErrorChanged(error: PlaybackException | null): void {}
+  @Suppress("OVERRIDE_DEPRECATION")
+  override onPositionDiscontinuity(reason: Int): void {}
+  override onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int): void {}
+  override onPlaybackParametersChanged(parameters: PlaybackParameters): void {}
+  override onSeekBackIncrementChanged(increment: Long): void {}
+  override onSeekForwardIncrementChanged(increment: Long): void {}
+  override onMaxSeekToPreviousPositionChanged(position: Long): void {}
+  override onAudioSessionIdChanged(id: Int): void {}
+  override onAudioAttributesChanged(attributes: AudioAttributes): void {}
+  override onVolumeChanged(volume: Float): void {}
+  override onSkipSilenceEnabledChanged(enabled: boolean): void {}
+  override onDeviceInfoChanged(info: DeviceInfo): void {}
+  override onDeviceVolumeChanged(volume: Int, muted: boolean): void {}
+  override onVideoSizeChanged(size: VideoSize): void {}
+  override onSurfaceSizeChanged(width: Int, height: Int): void {}
+  override onRenderedFirstFrame(): void {}
+  @Suppress("OVERRIDE_DEPRECATION")
+  override onCues(cues: List<Cue>): void {}
+  override onCues(group: CueGroup): void {}
+  override onMetadata(metadata: Metadata): void {}
+}
+
+export function radioDestroy(): void {
+  radioEpoch += 1
+  radioState = null
+  radioError = null
+  radioLastState = ''
+  radioFailure = ''
+  const player = radioPlayer
+  radioPlayer = null
+  if (player != null) player.release()
+}
+
+export function radioPlay(url: string, volume: number, onState: (state: string) => void, onError: (detail: string) => void): void {
+  radioDestroy()
+  const epoch = radioEpoch
+  radioState = onState
+  radioError = onError
+  try {
+    const context = UTSAndroid.getAppContext()
+    if (context == null) {
+      emitError(epoch, 'Android context unavailable')
+      return
+    }
+    // Live playlists bypass the music file cache; Media3 refreshes manifests and
+    // follows progressive/HLS formats using the same factory and error path.
+    const http = new DefaultHttpDataSource.Factory()
+      .setUserAgent('Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36')
+      .setAllowCrossProtocolRedirects(true)
+      .setConnectTimeoutMs(15000)
+      .setReadTimeoutMs(15000)
+    const routing = new DefaultDataSource.Factory(context, http)
+    const source = new DefaultMediaSourceFactory(routing)
+    const attributes = new AudioAttributes.Builder()
+      .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+      .setUsage(C.USAGE_MEDIA)
+      .build()
+    const player = new ExoPlayer.Builder(context)
+      .setMediaSourceFactory(source)
+      .setRenderersFactory(new QtTapRenderersFactory(context, true))
+      .setAudioAttributes(attributes, true)
+      .setHandleAudioBecomingNoisy(true)
+      .setWakeMode(C.WAKE_MODE_NETWORK)
+      .setStuckBufferingDetectionTimeoutMs(45000)
+      .build()
+    radioPlayer = player
+    player.addListener(new QtBroadcastListener(epoch))
+    player.setVolume(volume.toFloat())
+    const item = new MediaItem.Builder().setUri(url)
+    if (url.toLowerCase().includes('.m3u8')) item.setMimeType('application/x-mpegURL')
+    player.setMediaItem(item.build())
+    console.log('[QT Broadcast] Media3 start epoch=' + epoch.toString())
+    player.prepare()
+    if (epoch == radioEpoch) player.play()
+  } catch (error) {
+    emitError(epoch, error != null ? error.toString() : 'Media3 initialization failed')
+  }
+}
+
+export function radioPause(): void {
+  const player = radioPlayer
+  if (player != null) player.pause()
+}
+
+export function radioResume(): void {
+  const player = radioPlayer
+  if (player != null) {
+    // A live playlist may have moved past the paused segment window.
+    if (player.isCurrentMediaItemLive()) player.seekToDefaultPosition()
+    player.play()
+  }
+}
+
+export function radioSetVolume(volume: number): void {
+  const player = radioPlayer
+  if (player != null) player.setVolume(volume.toFloat())
+}

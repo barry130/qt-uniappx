@@ -1,0 +1,262 @@
+/** HarmonyOS PCM capture. Generation guards cover permission/start/stop races.
+ *  Plain functions + explicit .then/.catch chains only: the uni.js app-harmony ETS emit
+ *  silently drops async/await function bodies and their void call sites while still reporting DONE. */
+import { audio } from '@kit.AudioKit'
+import { speechRecognizer } from '@kit.CoreSpeechKit'
+import { fileIo } from '@kit.CoreFileKit'
+import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit'
+import type { PermissionRequestResult } from '@kit.AbilityKit'
+import { BusinessError } from '@kit.BasicServicesKit'
+import systemDateTime from '@ohos.systemDateTime'
+import type { AsrTextCallback, MicTapOptions, MicPcmFrame, MicFrameCallback, MicErrorCallback, MicPermissionCallback } from '../interface.uts'
+import { PcmFrameAssembler, normalizeTapOptions, sha256, base64Encode } from '../audio-recognition-core.uts'
+export { MicTapOptions, MicPcmFrame, MicFrameCallback, MicErrorCallback, MicPermissionCallback, AsrTextCallback } from '../interface.uts'
+export { buildWavHeader, buildWavBytes, PcmFrameAssembler, normalizeTapOptions, isHttpUrl, maskSecret, base64Encode, base64Decode, fingerprintPcm16, preprocessResampleMono16k, sha256 } from '../audio-recognition-core.uts'
+
+let capturer: audio.AudioCapturer | null = null
+let microphoneStarting = false
+let micGeneration = 0
+export function micCaptureSupported(): boolean { return canIUse('SystemCapability.Multimedia.Audio.Capturer') }
+export function micEnsurePermission(done: MicPermissionCallback): void {
+  const ctx = UTSHarmony.getUIAbilityContext() as common.UIAbilityContext
+  if (ctx == null) { done(false); return }
+  const permissions: Permissions[] = ['ohos.permission.MICROPHONE']
+  abilityAccessCtrl.createAtManager().requestPermissionsFromUser(ctx, permissions).then((result: PermissionRequestResult) => {
+    done(result.authResults.length > 0 && result.authResults[0] == 0)
+  }).catch((error: BusinessError) => { console.log('[Recognition] microphone permission', error.code); done(false) })
+}
+export function micTapActive(): boolean { return capturer != null || microphoneStarting }
+function releaseCapturer(value: audio.AudioCapturer): void {
+  try { value.off('readData') } catch (e) { console.log('[Recognition] capturer listener release', e) }
+  // stop then release strictly in order (the old await chain); each failure only logs
+  const stopped = value.stop()
+  stopped.catch((e: BusinessError) => { console.log('[Recognition] capturer stop', e) }).then(() => {
+    const released = value.release()
+    released.catch((e: BusinessError) => { console.log('[Recognition] capturer release', e) })
+  })
+}
+export function micStartPcmTap(options: MicTapOptions, onFrame: MicFrameCallback, onError: MicErrorCallback): void {
+  if (micTapActive()) { onError('busy'); return }
+  microphoneStarting = true
+  const ticket = ++micGeneration
+  micEnsurePermission((granted: boolean) => {
+    if (ticket != micGeneration) return
+    if (!granted) { microphoneStarting = false; onError('permission'); return }
+    startCapture(ticket, options, onFrame, onError)
+  })
+}
+function startCapture(ticket: number, options: MicTapOptions, onFrame: MicFrameCallback, onError: MicErrorCallback): void {
+  // The fingerprint and offline recognizer share 16 kHz mono PCM16.
+  const normalized = normalizeTapOptions(16000, 1, 16, options.frameMs)
+  const config: audio.AudioCapturerOptions = {
+    streamInfo: { samplingRate: audio.AudioSamplingRate.SAMPLE_RATE_16000, channels: audio.AudioChannel.CHANNEL_1, sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE, encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW },
+    capturerInfo: { source: audio.SourceType.SOURCE_TYPE_MIC, capturerFlags: 0 }
+  }
+  const created = audio.createAudioCapturer(config)
+  created.then((local: audio.AudioCapturer) => {
+    if (ticket != micGeneration) { releaseCapturer(local); return }
+    const assembler = new PcmFrameAssembler(Math.floor(16000 * 2 * normalized.frameMs / 1000))
+    let sequence = 0
+    try {
+      local.on('readData', (buffer: ArrayBuffer) => {
+        if (ticket != micGeneration) return
+        const frames = assembler.push(new Uint8Array(buffer))
+        for (let i = 0; i < frames.length; i++) {
+          sequence++
+          onFrame({ data: frames[i], sampleRate: 16000, channels: 1, bitsPerSample: 16, sequence: sequence, timestampMs: systemDateTime.getUptime(systemDateTime.TimeType.STARTUP, false) })
+        }
+      })
+      const started = local.start()
+      started.then(() => {
+        if (ticket != micGeneration) { releaseCapturer(local); return }
+        capturer = local
+        microphoneStarting = false
+      }).catch((e: BusinessError) => {
+        releaseCapturer(local)
+        if (ticket == micGeneration) { microphoneStarting = false; capturer = null; onError('start-failed') }
+      })
+    } catch (e) {
+      releaseCapturer(local)
+      if (ticket == micGeneration) { microphoneStarting = false; capturer = null; onError('start-failed') }
+    }
+  }).catch((e: BusinessError) => {
+    // createAudioCapturer rejected before anything was created
+    if (ticket == micGeneration) { microphoneStarting = false; capturer = null; onError('start-failed') }
+  })
+}
+export function micStopPcmTap(): void {
+  ++micGeneration
+  microphoneStarting = false
+  const old = capturer
+  capturer = null
+  if (old != null) releaseCapturer(old)
+}
+
+// System offline model; online:1 is the SDK's documented offline mode.
+let recognizer: speechRecognizer.SpeechRecognitionEngine | null = null
+let speechGeneration = 0
+let speechActive = false
+let speechOwnsMicrophone = false
+let speechFeed: ((frame: MicPcmFrame) => boolean) | null = null
+let speechSession = ''
+export function asrEngineSupported(): boolean { return canIUse('SystemCapability.AI.SpeechRecognizer') }
+export function asrModelFilesReady(_modelDir: string): boolean { return asrEngineSupported() }
+export function asrStreamActive(): boolean { return speechActive }
+export function asrStartStream(_modelDir: string, onText: AsrTextCallback, onError: MicErrorCallback): boolean {
+  return startSpeech(true, onText, onError)
+}
+export function asrStartPlaybackStream(_modelDir: string, onText: AsrTextCallback, onError: MicErrorCallback): boolean {
+  return startSpeech(false, onText, onError)
+}
+function startSpeech(useMicrophone: boolean, onText: AsrTextCallback, onError: MicErrorCallback): boolean {
+  if (!asrEngineSupported() || speechActive || (useMicrophone && micTapActive())) return false
+  speechActive = true
+  speechOwnsMicrophone = useMicrophone
+  const ticket = ++speechGeneration
+  beginOfflineSpeech(ticket, useMicrophone, onText, onError)
+  return true
+}
+export function asrAcceptPcmFrame(frame: MicPcmFrame): boolean {
+  const feed = speechFeed
+  if (!speechActive || feed == null || frame.sampleRate != 16000 || frame.channels != 1 || frame.bitsPerSample != 16 || frame.data.length == 0 || frame.data.length % 2 != 0) return false
+  return feed(frame)
+}
+function beginOfflineSpeech(ticket: number, useMicrophone: boolean, onText: AsrTextCallback, onError: MicErrorCallback): void {
+  let local: speechRecognizer.SpeechRecognitionEngine | null = null
+  let audioStarted = false
+  let accepting = false
+  let phrase = 0
+  const audioFrames = new PcmFrameAssembler(640)
+  const queue: Uint8Array[] = []
+  const fail = (message: string): void => {
+    if (ticket != speechGeneration) return
+    asrStopStream()
+    onError(message)
+  }
+  // Set before createEngine resolves so playback frames can queue during model startup.
+  speechFeed = (frame: MicPcmFrame): boolean => {
+    if (ticket != speechGeneration) return false
+    const packets = audioFrames.push(frame.data)
+    for (let i = 0; i < packets.length; i++) {
+      const engine = local
+      if (!accepting || engine == null) {
+        if (queue.length >= 100) queue.shift()
+        queue.push(packets[i])
+      } else {
+        try { engine.writeAudio(speechSession, packets[i]) } catch (e) { fail('asr-failed'); return false }
+      }
+    }
+    return true
+  }
+  const engineParams: speechRecognizer.CreateEngineParams = { language: 'zh-CN', online: 1 }
+  const created = speechRecognizer.createEngine(engineParams)
+  created.then((engine: speechRecognizer.SpeechRecognitionEngine) => {
+    local = engine
+    if (ticket != speechGeneration) { engine.shutdown(); return }
+    recognizer = local
+    try {
+      const nextPhrase = (): void => {
+        if (ticket != speechGeneration) return
+        accepting = false
+        phrase++
+        speechSession = 'qt-caption-' + ticket.toString() + '-' + phrase.toString()
+        const audioInfo: speechRecognizer.AudioInfo = { audioType: 'pcm', sampleRate: 16000, soundChannel: 1, sampleBit: 16 }
+        const startParams: speechRecognizer.StartParams = { sessionId: speechSession, audioInfo: audioInfo }
+        engine.startListening(startParams)
+      }
+      const listener: speechRecognizer.RecognitionListener = {
+        onStart: (id: string, _message: string): void => {
+          if (ticket != speechGeneration || id != speechSession) return
+          accepting = true
+          try {
+            while (queue.length > 0) {
+              const packet = queue.shift()
+              if (packet != null) engine.writeAudio(id, packet)
+            }
+          } catch (e) { fail('asr-failed'); return }
+          if (useMicrophone && !audioStarted) {
+            audioStarted = true
+            micStartPcmTap({ sampleRate: 16000, channels: 1, bitsPerSample: 16, frameMs: 100 }, (frame: MicPcmFrame): void => { asrAcceptPcmFrame(frame) }, fail)
+          }
+        },
+        onEvent: (_id: string, _event: number, _message: string): void => {},
+        onResult: (id: string, result: speechRecognizer.SpeechRecognitionResult): void => {
+          if (ticket == speechGeneration && id == speechSession && result.result.trim().length > 0) onText(result.result.trim(), result.isFinal)
+        },
+        onComplete: (id: string, _message: string): void => {
+          if (ticket != speechGeneration || id != speechSession) return
+          try { nextPhrase() } catch (e) { fail('asr-init-failed') }
+        },
+        onError: (id: string, _code: number, _message: string): void => {
+          if (id == speechSession) fail('asr-failed')
+        }
+      }
+      engine.setListener(listener)
+      nextPhrase()
+    } catch (e) {
+      // stale tickets are cleaned up by asrStopStream (which owns recognizer shutdown)
+      fail('asr-init-failed')
+    }
+  }).catch((e: BusinessError) => {
+    if (ticket != speechGeneration) { if (local != null) local.shutdown(); return }
+    fail('asr-init-failed')
+  })
+}
+export function asrStopStream(): void {
+  ++speechGeneration
+  speechActive = false
+  speechFeed = null
+  if (speechOwnsMicrophone) micStopPcmTap()
+  speechOwnsMicrophone = false
+  const old = recognizer
+  recognizer = null
+  if (old != null) {
+    try { if (speechSession.length > 0) old.cancel(speechSession) } catch (e) { console.log('[Recognition] speech cancel', e) }
+    try { old.shutdown() } catch (e) { console.log('[Recognition] speech shutdown', e) }
+  }
+  speechSession = ''
+}
+
+function nativeFilePath(path: string): string {
+  return path.startsWith('/') ? path : UTSHarmony.convert2AbsFullPath(path)
+}
+export function ensureDir(path: string): boolean {
+  try {
+    const target = nativeFilePath(path)
+    if (!fileIo.accessSync(target)) fileIo.mkdirSync(target, true)
+    return fileIo.statSync(target).isDirectory()
+  } catch (e) { console.log('[Recognition] model directory', e); return false }
+}
+export function renameFile(from: string, to: string): boolean {
+  try { fileIo.renameSync(nativeFilePath(from), nativeFilePath(to)); return true }
+  catch (e) { console.log('[Recognition] model rename', e); return false }
+}
+export function fileSha256B64(path: string): string {
+  let file: fileIo.File | null = null
+  try {
+    const target = nativeFilePath(path)
+    const size = fileIo.statSync(target).size
+    if (size < 0 || size > 64 * 1024 * 1024) return ''
+    file = fileIo.openSync(target, fileIo.OpenMode.READ_ONLY)
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    while (offset < size) {
+      const chunk = new ArrayBuffer(Math.min(65536, size - offset))
+      // ReadOptions 不是 fileIo 命名空间成员（@ohos.file.fs 顶层导出），gen 后 ArkTS 编不过；
+      // fd 当前位顺序读与显式 offset/length 等价（整文件顺序 hash 循环），直接省略第三参
+      const count = fileIo.readSync(file.fd, chunk)
+      if (count <= 0) return ''
+      bytes.set(new Uint8Array(chunk, 0, count), offset)
+      offset += count
+    }
+    const hex = sha256(bytes)
+    const digest = new Uint8Array(32)
+    for (let i = 0; i < digest.length; i++) digest[i] = parseInt(hex.substring(i * 2, i * 2 + 2), 16)
+    return base64Encode(digest)
+  } catch (e) { console.log('[Recognition] model digest', e); return '' }
+  finally {
+    if (file != null) {
+      try { fileIo.closeSync(file) } catch (e) { console.log('[Recognition] digest close', e) }
+    }
+  }
+}

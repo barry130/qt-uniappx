@@ -1,0 +1,80 @@
+import Handler from 'android.os.Handler'
+import Looper from 'android.os.Looper'
+import SystemClock from 'android.os.SystemClock'
+import Base64 from 'android.util.Base64'
+import Runnable from 'java.lang.Runnable'
+import Executors from 'java.util.concurrent.Executors'
+import AtomicBoolean from 'java.util.concurrent.atomic.AtomicBoolean'
+import SongFingerprintDsp from 'uts.sdk.modules.qtAudioRecognition.SongFingerprintDsp'
+
+const fingerprintExecutor = Executors.newSingleThreadExecutor()
+const fingerprintMainHandler = new Handler(Looper.getMainLooper())
+let activeFingerprint: AtomicBoolean | null = null
+
+class FingerprintWork implements Runnable {
+	private task: () => void
+	constructor(task: () => void) {
+		this.task = task
+	}
+	override run(): void {
+		this.task.invoke()
+	}
+}
+
+export function cancelSongFingerprint(): void {
+	const active = activeFingerprint
+	activeFingerprint = null
+	if (active != null) active.set(false)
+}
+
+export function generateSongFingerprint(
+	pcmBase64: string,
+	sampleRate: number,
+	channels: number,
+	onReady: (uri: string, sampleMs: number, peakCount: number) => void,
+	onError: (message: string) => void
+): void {
+	cancelSongFingerprint()
+	const active = new AtomicBoolean(true)
+	activeFingerprint = active
+	const submittedAt = SystemClock.elapsedRealtime()
+	fingerprintExecutor.execute(new FingerprintWork(() => {
+		if (!active.get()) return
+		try {
+			if (sampleRate < 8000 || sampleRate > 192000 || Math.floor(sampleRate) != sampleRate ||
+				channels < 1 || channels > 8 || Math.floor(channels) != channels) {
+				fingerprintMainHandler.post(new FingerprintWork(() => {
+					if (!active.get()) return
+					active.set(false)
+					if (activeFingerprint == active) activeFingerprint = null
+					onError('invalid-audio-format')
+				}))
+				return
+			}
+			const pcm = Base64.decode(pcmBase64, Base64.NO_WRAP)
+			console.log('[qt-audio-recognition] 指纹开始 rate=' + sampleRate + ' channels=' + channels +
+				' bytes=' + pcm.size + ' queueDecodeMs=' + (SystemClock.elapsedRealtime() - submittedAt))
+			const result = SongFingerprintDsp.generate(pcm, sampleRate.toInt(), channels.toInt(), active)
+			if (!active.get()) return
+			const uri = 'data:audio/vnd.shazam.sig;base64,' + Base64.encodeToString(result.signature, Base64.NO_WRAP)
+			console.log('[qt-audio-recognition] 指纹完成 preprocessMs=' + result.preprocessMs +
+				' fingerprintMs=' + result.fingerprintMs + ' peaks=' + result.peakCount)
+			fingerprintMainHandler.post(new FingerprintWork(() => {
+				if (!active.get()) return
+				active.set(false)
+				if (activeFingerprint == active) activeFingerprint = null
+				console.log('[qt-audio-recognition] 指纹回传 totalMs=' + (SystemClock.elapsedRealtime() - submittedAt))
+				onReady(uri, result.sampleMs.toDouble(), result.peakCount.toDouble())
+			}))
+		} catch (error) {
+			if (!active.get()) return
+			console.log('[qt-audio-recognition] 指纹生成失败: ' + (error != null ? error.toString() : 'unknown'))
+			fingerprintMainHandler.post(new FingerprintWork(() => {
+				if (!active.get()) return
+				active.set(false)
+				if (activeFingerprint == active) activeFingerprint = null
+				onError('fingerprint-failed')
+			}))
+		}
+	}))
+}

@@ -1,0 +1,770 @@
+/**
+ * qt-audio-recognition —— 识别/字幕共用「纯逻辑层」（平台无关，Android/Harmony/iOS 复用）
+ *
+ * 职责：
+ *   - buildWavHeader/buildWavBytes : 16bit PCM → 带标准 44 字节 RIFF/WAVE 头的完整 WAV
+ *     （歌曲识别供应商缝 wav-base64-json 的载体格式）
+ *   - PcmFrameAssembler            : 任意大小 PCM 分片 → 定长帧（连续 PCM tap 的帧组装器）
+ *   - normalizeTapOptions          : 采集参数归一（防原生层拿到非法值）
+ *   - isHttpUrl / maskSecret       : 供应商端点校验与密钥掩码（凭据永不进代码）
+ *   - base64Encode / base64Decode  : Uint8Array ↔ base64 字符串桥
+ *     （UTS 在 app-android 上对 kotlin ByteArray 的元素级写入没有可靠先例，
+ *      android.util.Base64.encodeToString + 本 base64Decode 是已验证的安全通道，
+ *      与 qt-app-native embed-bytes.uts 同一套实现）
+ *
+ * 本文件只做纯内存计算，不碰任何平台 API —— 保证同一份逻辑在 node（strip-types 自测：
+ * scripts/audio-recognition.test.mjs）与真机（Kotlin / ArkTS）行为一致。
+ *
+ * UTS 编码约束（两端编译器都吃得下）：
+ *   - 全部函数显式 export；显式类型标注；可空一律 `| null`；
+ *   - 不用解构/扩展/模板串/ts 特有语法；字符串拼接用 +；
+ *   - Uint8Array 按索引读写，写入前先 & 0xff 防符号问题；不用 ++ 于下标表达式；
+ *   - Array<T> 显式声明；循环用 for(;;)；不用 Uint8Array.slice（read-embed 既有代码
+ *     只信显式拷贝循环，本文件同构提供 sliceBytes）。
+ */
+
+/** 连续 PCM tap 的采集参数：单一声源在 interface.uts（重复声明会让生成器产出互不相容的 __1 影类）；消费方全部直接从 interface.uts 导入 */
+import type { MicTapOptions } from './interface.uts'
+
+const TAP_DEFAULT_SAMPLE_RATE = 16000
+const TAP_MIN_SAMPLE_RATE = 8000
+const TAP_MAX_SAMPLE_RATE = 48000
+const TAP_DEFAULT_FRAME_MS = 100
+const TAP_MIN_FRAME_MS = 20
+const TAP_MAX_FRAME_MS = 1000
+const TAP_BITS = 16
+
+/**
+ * 采集参数归一：合法值原样（浮点采样率取整），越界/非法一律回落默认。
+ * 原生层拿到的所有参数都必须先过这里，保证 AudioRecord 永远收到可用的规格。
+ */
+export function normalizeTapOptions(sampleRate: number, channels: number, bitsPerSample: number, frameMs: number): MicTapOptions {
+	let sr = TAP_DEFAULT_SAMPLE_RATE
+	if (sampleRate >= TAP_MIN_SAMPLE_RATE && sampleRate <= TAP_MAX_SAMPLE_RATE) {
+		sr = Math.floor(sampleRate)
+	}
+	let ch = 1
+	if (channels == 2) ch = 2
+	let ms = TAP_DEFAULT_FRAME_MS
+	if (frameMs >= TAP_MIN_FRAME_MS && frameMs <= TAP_MAX_FRAME_MS) {
+		ms = Math.floor(frameMs)
+	}
+	return { sampleRate: sr, channels: ch, bitsPerSample: TAP_BITS, frameMs: ms }
+}
+
+function writeLe16(out: Uint8Array, off: number, v: number): void {
+	out[off] = v & 0xff
+	out[off + 1] = (v >> 8) & 0xff
+}
+
+function writeLe32(out: Uint8Array, off: number, v: number): void {
+	out[off] = v & 0xff
+	out[off + 1] = (v >> 8) & 0xff
+	out[off + 2] = (v >> 16) & 0xff
+	out[off + 3] = (v >> 24) & 0xff
+}
+
+function writeAscii(out: Uint8Array, off: number, s: string): void {
+	for (let i = 0; i < 4; i++) {
+		const code = s.charCodeAt(i)
+		if (code == null) return
+		out[off + i] = code & 0xff
+	}
+}
+
+/**
+ * 标准 44 字节 RIFF/WAVE 头（PCM16）。dataLen 是 PCM 数据区字节数。
+ * 供应商缝的 wav-base64-json 请求体就以此为准。
+ */
+export function buildWavHeader(dataLen: number, sampleRate: number, channels: number, bitsPerSample: number): Uint8Array {
+	let len = dataLen
+	if (!(len > 0)) len = 0
+	const out = new Uint8Array(44)
+	const byteRate = Math.floor(sampleRate * channels * bitsPerSample / 8)
+	const blockAlign = Math.floor(channels * bitsPerSample / 8)
+	writeAscii(out, 0, 'RIFF')
+	writeLe32(out, 4, 36 + len)
+	writeAscii(out, 8, 'WAVE')
+	writeAscii(out, 12, 'fmt ')
+	writeLe32(out, 16, 16)
+	writeLe16(out, 20, 1)
+	writeLe16(out, 22, channels)
+	writeLe32(out, 24, sampleRate)
+	writeLe32(out, 28, byteRate)
+	writeLe16(out, 32, blockAlign)
+	writeLe16(out, 34, bitsPerSample)
+	writeAscii(out, 36, 'data')
+	writeLe32(out, 40, len)
+	return out
+}
+
+/** 完整 WAV = 头 + PCM 原样拼接 */
+export function buildWavBytes(pcm: Uint8Array, sampleRate: number, channels: number, bitsPerSample: number): Uint8Array {
+	const header = buildWavHeader(pcm.length, sampleRate, channels, bitsPerSample)
+	const out = new Uint8Array(header.length + pcm.length)
+	for (let i = 0; i < header.length; i++) {
+		out[i] = header[i]
+	}
+	for (let j = 0; j < pcm.length; j++) {
+		out[header.length + j] = pcm[j]
+	}
+	return out
+}
+
+/** Uint8Array 区间拷贝（不用 .slice：与 read-embed.uts 同构的显式拷贝循环） */
+function sliceBytes(src: Uint8Array, from: number, to: number): Uint8Array {
+	const len = to - from
+	if (len <= 0) return new Uint8Array(0)
+	const out = new Uint8Array(len)
+	for (let i = 0; i < len; i++) {
+		out[i] = src[from + i]
+	}
+	return out
+}
+
+/**
+ * 定长 PCM 帧组装器：push 任意大小的分片（原生 read 块、服务层收集块），
+ * 攒满 frameBytes 吐出完整帧；不足部分留待下一片。连续 PCM tap / 实时字幕
+ * 都靠它把 AudioRecord 的任意分块变成供应商无关的固定时长的帧。
+ */
+export class PcmFrameAssembler {
+	private frameBytes: number
+	private pending: Uint8Array
+	constructor(frameBytes: number) {
+		if (!(frameBytes > 0)) {
+			throw new Error('PcmFrameAssembler: frameBytes must be positive')
+		}
+		this.frameBytes = Math.floor(frameBytes)
+		this.pending = new Uint8Array(0)
+	}
+	push(chunk: Uint8Array): Uint8Array[] {
+		const out: Uint8Array[] = []
+		if (chunk.length == 0) return out
+		const merged = new Uint8Array(this.pending.length + chunk.length)
+		let p = 0
+		for (let i = 0; i < this.pending.length; i++) {
+			merged[p] = this.pending[i]
+			p = p + 1
+		}
+		for (let j = 0; j < chunk.length; j++) {
+			merged[p] = chunk[j]
+			p = p + 1
+		}
+		this.pending = merged
+		for (;;) {
+			if (this.pending.length < this.frameBytes) break
+			const frame = sliceBytes(this.pending, 0, this.frameBytes)
+			out.push(frame)
+			this.pending = sliceBytes(this.pending, this.frameBytes, this.pending.length)
+		}
+		return out
+	}
+	/** 未攒满一帧的剩余字节数 */
+	pendingBytes(): number {
+		return this.pending.length
+	}
+	/** 把余量作为最后一帧吐出（不足一帧也照吐；停采收尾用） */
+	flush(): Uint8Array[] {
+		const out: Uint8Array[] = []
+		if (this.pending.length > 0) {
+			out.push(this.pending)
+			this.pending = new Uint8Array(0)
+		}
+		return out
+	}
+	reset(): void {
+		this.pending = new Uint8Array(0)
+	}
+}
+
+/**
+ * 供应商端点校验：只认带主机名的 http(s)。
+ * 供应商缝的端点全部来自运行期配置（uni storage），这里只把明显非法的挡掉。
+ */
+export function isHttpUrl(u: string): boolean {
+	if (u.length < 9) return false
+	const lower = u.toLowerCase()
+	const isHttp = lower.indexOf('http://') == 0
+	const isHttps = lower.indexOf('https://') == 0
+	if (!isHttp && !isHttps) return false
+	const rest = isHttp ? lower.substring(7) : lower.substring(8)
+	if (rest.length == 0) return false
+	const first = rest.charCodeAt(0)
+	if (first == null) return false
+	// 主机名必须以字母/数字开头（挡 "https:///path"、"https://.com"）
+	if (!((first >= 97 && first <= 122) || (first >= 48 && first <= 57))) return false
+	if (rest.indexOf('.') < 0 && rest.indexOf('localhost') != 0) return false
+	return true
+}
+
+/** 密钥掩码：短值全掩，长值保首尾 2 位（页面展示用，明文只存 uni storage） */
+export function maskSecret(secret: string): string {
+	if (secret.length < 5) return '****'
+	return secret.substring(0, 2) + '****' + secret.substring(secret.length - 2)
+}
+
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+/** base64 编码（分片 Array + join，避免 UTS string += 在 Kotlin 上的 O(n²) 拼接） */
+export function base64Encode(bytes: Uint8Array): string {
+	const len = bytes.length
+	const pieces: Array<string> = []
+	for (let i = 0; i < len; i += 3) {
+		const b0 = bytes[i] & 0xff
+		const hasB1 = i + 1 < len
+		const hasB2 = i + 2 < len
+		const b1 = hasB1 ? bytes[i + 1] & 0xff : 0
+		const b2 = hasB2 ? bytes[i + 2] & 0xff : 0
+		pieces.push(
+			B64_ALPHABET.charAt(b0 >> 2) +
+				B64_ALPHABET.charAt(((b0 & 0x03) << 4) | (b1 >> 4)) +
+				(hasB1 ? B64_ALPHABET.charAt(((b1 & 0x0f) << 2) | (b2 >> 6)) : '=') +
+				(hasB2 ? B64_ALPHABET.charAt(b2 & 0x3f) : '=')
+		)
+	}
+	return pieces.join('')
+}
+
+function b64Value(c: number): number {
+	if (c >= 65 && c <= 90) return c - 65
+	if (c >= 97 && c <= 122) return c - 97 + 26
+	if (c >= 48 && c <= 57) return c - 48 + 52
+	if (c == 43) return 62
+	if (c == 47) return 63
+	return -1
+}
+
+/** base64 解码：非法输入一律返回 null（服务层据 null 判失败，不抛异常） */
+export function base64Decode(text: string): Uint8Array | null {
+	const len = text.length
+	if (len == 0 || len % 4 != 0) return null
+	let padding = 0
+	if (text.charCodeAt(len - 1) == 61) padding = padding + 1
+	if (text.charCodeAt(len - 2) == 61) padding = padding + 1
+	const outLen = (len / 4) * 3 - padding
+	if (outLen <= 0) return null
+	const out = new Uint8Array(outLen)
+	let p = 0
+	for (let i = 0; i < len; i += 4) {
+		const c0 = text.charCodeAt(i)
+		const c1 = text.charCodeAt(i + 1)
+		if (c0 == null || c1 == null) return null
+		const v0 = b64Value(c0)
+		const v1 = b64Value(c1)
+		let v2 = 0
+		let v3 = 0
+		if (i + 2 < len - padding) {
+			const c2 = text.charCodeAt(i + 2)
+			if (c2 == null) return null
+			v2 = b64Value(c2)
+		}
+		if (i + 3 < len - padding) {
+			const c3 = text.charCodeAt(i + 3)
+			if (c3 == null) return null
+			v3 = b64Value(c3)
+		}
+		if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return null
+		const triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+		if (p < outLen) {
+			out[p] = (triple >> 16) & 0xff
+			p = p + 1
+		}
+		if (p < outLen) {
+			out[p] = (triple >> 8) & 0xff
+			p = p + 1
+		}
+		if (p < outLen) {
+			out[p] = triple & 0xff
+			p = p + 1
+		}
+	}
+	return out
+}
+
+/* ================================================================
+ * 识曲：16k mono 前处理 + Shazam 签名指纹
+ * 移植自 shazamio/shazamio-core（MIT, dotX12），与 qt-pc
+ * src-tauri/src/recognition/{capture.rs,fingerprint.rs,signature_format.rs}
+ * 同源同参：hop=128、frame=2048、HISTORY=256、PEAK_LAG=45、REFERENCE_LAG=48、
+ * 4 个频带、48+8 字节头（实际 14 个 u32）、CRC32 校验、delta 压缩 + 0xff 逃逸。
+ * 纯逻辑，node strip-types 自测覆盖。
+ * ================================================================ */
+
+/** 直流偏置消除 + 自适应动态增益 + 加窗 sinc 重采样到 16k mono（capture.rs 同参）。
+ * 入参 16bit 小端 PCM（任意设备采样率/声道），出参 16bit 小端 mono 16k。 */
+export function preprocessResampleMono16k(pcm: Uint8Array, srcRate: number, srcChannels: number): Uint8Array {
+	const frames = srcChannels >= 2 ? Math.floor(pcm.length / (2 * srcChannels)) : Math.floor(pcm.length / 2)
+	if (frames <= 0 || srcRate <= 0) return new Uint8Array(0)
+	const ch = srcChannels >= 2 ? srcChannels : 1
+	// 1) 声道平均成 mono f64
+	const mono = new Float64Array(frames)
+	let mean = 0.0
+	for (let i = 0; i < frames; i++) {
+		let sum = 0.0
+		for (let c = 0; c < ch; c++) {
+			const off = (i * ch + c) * 2
+			let v = pcm[off] | (pcm[off + 1] << 8)
+			if (v >= 32768) v = v - 65536
+			sum = sum + v
+		}
+		const normalizedSample = sum / ch / 32768.0
+		mono[i] = normalizedSample
+		mean = mean + normalizedSample
+	}
+	mean = mean / frames
+	// 2) 自适应增益：峰值归一到 0.9，最大放大 8 倍
+	let peak = 0.0
+	for (let i = 0; i < frames; i++) {
+		const a = Math.abs(mono[i] - mean)
+		if (a > peak) peak = a
+	}
+	let gain = 1.0
+	if (peak > 0.00001) {
+		gain = 0.9 / peak
+		if (gain > 8.0) gain = 8.0
+	}
+	// 3) 加窗 sinc 重采样（±24 抽头、cutoff 0.94×min(1, 16000/rate)）
+	const outFrames = Math.floor(frames * 16000 / srcRate)
+	const out = new Uint8Array(outFrames * 2)
+	const ratio = srcRate / 16000.0
+	const cutoff = Math.min(1.0, 16000.0 / srcRate) * 0.94
+	for (let i = 0; i < outFrames; i++) {
+		const position = i * ratio
+		const center = Math.floor(position)
+		let sum = 0.0
+		let weight = 0.0
+		for (let j = -24; j <= 24; j++) {
+			const index = center + j
+			if (index < 0 || index >= frames) continue
+			const distance = index - position
+			const x = Math.PI * distance * cutoff
+			const sinc = Math.abs(x) < 1e-10 ? 1.0 : Math.sin(x) / x
+			const win = 0.5 + 0.5 * Math.cos(Math.PI * distance / 25.0)
+			const w = sinc * win * cutoff
+			sum = sum + (mono[index] - mean) * w
+			weight = weight + w
+		}
+		let value = 0.0
+		if (Math.abs(weight) > 1e-10) value = sum / weight * gain
+		if (value > 1.0) value = 1.0
+		if (value < -1.0) value = -1.0
+		const q = Math.round(value * 32767.0)
+		const v = q < -32768 ? -32768 : (q > 32767 ? 32767 : q)
+		const b = v & 0xffff
+		out[i * 2] = b & 0xff
+		out[i * 2 + 1] = (b >> 8) & 0xff
+	}
+	return out
+}
+
+const FP_FRAME_LENGTH = 2048
+const FP_HOP_LENGTH = 128
+const FP_BIN_COUNT = 1025
+const FP_HISTORY = 256
+const FP_PEAK_LAG = 45
+const FP_REFERENCE_LAG = 48
+const FP_MIN_PEAK_POWER = 1.0 / 64.0
+const FP_FIRST_PEAK_BIN = 10
+const FP_LAST_PEAK_BIN = 1014
+
+const CRC32_TABLE: Float64Array = new Float64Array(256)
+
+function crc32Init(): void {
+	for (let i = 0; i < 256; i++) {
+		let c = i
+		for (let k = 0; k < 8; k++) {
+			if ((c & 1) == 1) {
+				c = 0xedb88320 ^ (c >>> 1)
+			} else {
+				c = c >>> 1
+			}
+		}
+		CRC32_TABLE[i] = c >>> 0
+	}
+}
+crc32Init()
+
+function crc32(bytes: Uint8Array, from: number): number {
+	let c = 0xffffffff
+	for (let i = from; i < bytes.length; i++) {
+		c = (c >>> 8) ^ CRC32_TABLE[(c ^ bytes[i]) & 0xff]
+	}
+	return (c ^ 0xffffffff) >>> 0
+}
+
+/** 2048 点实输入 FFT 的功率谱（ radix-2 DIT，含位反转），写入 out[0..1024] */
+function fftPowerSpectrum(samples: Float64Array, window: Float64Array, out: Float64Array): void {
+	const n = FP_FRAME_LENGTH
+	const re = new Float64Array(n)
+	const im = new Float64Array(n)
+	for (let i = 0; i < n; i++) {
+		re[i] = samples[i] * window[i]
+	}
+	// 位反转置换
+	let j = 0
+	for (let i = 1; i < n; i++) {
+		let bit = n >> 1
+		while ((j & bit) != 0) {
+			j = j - bit
+			bit = bit >> 1
+		}
+		j = j | bit
+		if (i < j) {
+			const tr = re[i]
+			re[i] = re[j]
+			re[j] = tr
+			const ti = im[i]
+			im[i] = im[j]
+			im[j] = ti
+		}
+	}
+	// 蝶形
+	for (let len = 2; len <= n; len = len * 2) {
+		const ang = -2.0 * Math.PI / len
+		const wRe = Math.cos(ang)
+		const wIm = Math.sin(ang)
+		const half = len / 2
+		for (let base = 0; base < n; base = base + len) {
+			let curRe = 1.0
+			let curIm = 0.0
+			for (let k = 0; k < half; k++) {
+				const aIdx = base + k
+				const bIdx = aIdx + half
+				const bRe = re[bIdx] * curRe - im[bIdx] * curIm
+				const bIm = re[bIdx] * curIm + im[bIdx] * curRe
+				const uRe = re[aIdx]
+				const uIm = im[aIdx]
+				re[aIdx] = uRe + bRe
+				im[aIdx] = uIm + bIm
+				re[bIdx] = uRe - bRe
+				im[bIdx] = uIm - bIm
+				const nRe = curRe * wRe - curIm * wIm
+				curIm = curRe * wIm + curIm * wRe
+				curRe = nRe
+			}
+		}
+	}
+	for (let bin = 0; bin <= n / 2; bin++) {
+		const p = (re[bin] * re[bin] + im[bin] * im[bin]) / 131072.0
+		out[bin] = p < 1e-10 ? 1e-10 : p
+	}
+}
+
+/** numpy.hanning(2050)[1..2048]：零点落在帧外的汉宁窗 */
+function buildHannWindow(): Float64Array {
+	const w = new Float64Array(FP_FRAME_LENGTH)
+	const period = FP_FRAME_LENGTH + 1
+	for (let i = 1; i <= FP_FRAME_LENGTH; i++) {
+		const s = Math.sin(Math.PI * i / period)
+		w[i - 1] = s * s
+	}
+	return w
+}
+
+const FP_WINDOW: Float64Array = buildHannWindow()
+const FP_SPREAD_BACK_LAGS = [1, 3, 6]
+const FP_FREQ_DISTANCES = [2, 3, 6, 9]
+const FP_TIME_DISTANCES = [4, 7, 14, 21, 28, 35, 42]
+
+/** 一个已生成的 Shazam 签名（可自检/编码/进 Shazam 请求） */
+export class ShazamSignature {
+	private sampleCount: number
+	private band0: Array<number>
+	private band1: Array<number>
+	private band2: Array<number>
+	private band3: Array<number>
+	constructor(sampleCount: number) {
+		this.sampleCount = sampleCount > 0 ? Math.floor(sampleCount) : 0
+		this.band0 = []
+		this.band1 = []
+		this.band2 = []
+		this.band3 = []
+	}
+	private bandOf(band: number): Array<number> {
+		if (band == 0) return this.band0
+		if (band == 1) return this.band1
+		if (band == 2) return this.band2
+		return this.band3
+	}
+	/** peak = [frame, magnitude(u16), refinedBin(u16)]，按 band 分组追加（须按帧序） */
+	addPeak(band: number, frame: number, magnitude: number, refinedBin: number): void {
+		const list = this.bandOf(band)
+		let m = Math.floor(magnitude)
+		if (m < 0) m = 0
+		if (m > 65535) m = 65535
+		let r = Math.floor(refinedBin)
+		if (r < 0) r = 0
+		if (r > 65535) r = 65535
+		list.push(frame)
+		list.push(m)
+		list.push(r)
+	}
+	peakCount(): number {
+		return (this.band0.length + this.band1.length + this.band2.length + this.band3.length) / 3
+	}
+	/** 与 Rust 版一致的时长：f32 运算后截断 */
+	durationMs(): number {
+		return Math.floor((this.sampleCount / 16000.0) * 1000.0)
+	}
+	encode(): Uint8Array {
+		const body: number[] = []
+		for (let band = 0; band <= 3; band++) {
+			const list = this.bandOf(band)
+			if (list.length == 0) continue
+			const peaks = list.length / 3
+			const encoded: number[] = []
+			let previousFrame = 0
+			for (let i = 0; i < peaks; i++) {
+				const frame = list[i * 3]
+				const magnitude = list[i * 3 + 1]
+				const refinedBin = list[i * 3 + 2]
+				let delta = frame - previousFrame
+				if (delta >= 255) {
+					encoded.push(0xff)
+					let f = frame
+					encoded.push(f & 0xff)
+					encoded.push((f >> 8) & 0xff)
+					encoded.push((f >> 16) & 0xff)
+					encoded.push((f >> 24) & 0xff)
+					delta = 0
+				}
+				encoded.push(delta & 0xff)
+				encoded.push(magnitude & 0xff)
+				encoded.push((magnitude >> 8) & 0xff)
+				encoded.push(refinedBin & 0xff)
+				encoded.push((refinedBin >> 8) & 0xff)
+				previousFrame = frame
+			}
+			const marker = 0x60030040 + band
+			body.push(marker & 0xff)
+			body.push((marker >> 8) & 0xff)
+			body.push((marker >> 16) & 0xff)
+			body.push((marker >> 24) & 0xff)
+			const len = encoded.length
+			body.push(len & 0xff)
+			body.push((len >> 8) & 0xff)
+			body.push((len >> 16) & 0xff)
+			body.push((len >> 24) & 0xff)
+			for (let k = 0; k < len; k++) body.push(encoded[k])
+			while (body.length % 4 != 0) body.push(0)
+		}
+		const bodyLength = body.length + 8
+		const paddedSampleCount = this.sampleCount + Math.floor(16000 * 24 / 100)
+		// 与 Rust 版一致的 14 个 u32：头 12 字(48B) + body 前导 magic/length(8B)，band 从 offset 56 起
+		const words = [
+			0xcafe2580, 0, bodyLength, 0x94119c00, 0, 0, 0,
+			3 << 27, 0, 0, paddedSampleCount, 0x007c0000, 0x40000000, bodyLength,
+		]
+		const total = words.length * 4 + body.length
+		const out = new Uint8Array(total)
+		let p = 0
+		for (let w = 0; w < words.length; w++) {
+			const word = words[w] >>> 0
+			out[p] = word & 0xff
+			out[p + 1] = (word >>> 8) & 0xff
+			out[p + 2] = (word >>> 16) & 0xff
+			out[p + 3] = (word >>> 24) & 0xff
+			p = p + 4
+		}
+		// words 已含 body 前导 magic/length(8B)，这里只写 band 数据本体
+		for (let k = 0; k < body.length; k++) {
+			out[p + k] = body[k]
+		}
+		const checksum = crc32(out, 8)
+		out[4] = checksum & 0xff
+		out[5] = (checksum >> 8) & 0xff
+		out[6] = (checksum >> 16) & 0xff
+		out[7] = (checksum >> 24) & 0xff
+		return out
+	}
+	toDataUri(): string {
+		return 'data:audio/vnd.shazam.sig;base64,' + base64Encode(this.encode())
+	}
+}
+
+function fingerprintLogMagnitude(power: number): number {
+	return Math.max(Math.log(power), 1.0 / 64.0) * 1477.3 + 6144.0
+}
+
+function fingerprintRefinedBin(bin: number, below: number, peak: number, above: number): number {
+	const curvature = peak * 2.0 - below - above
+	if (Math.abs(curvature) < 1e-9) return (bin * 64) & 0xffff
+	const vertexOffset = (above - below) * 32.0 / curvature
+	const offset = vertexOffset < 0 ? Math.ceil(vertexOffset) : Math.floor(vertexOffset)
+	return (bin * 64 + offset) & 0xffff
+}
+
+/** 16k mono 16bit PCM（小端字节流）→ Shazam 签名（谱峰指纹，算法与 qt-pc Rust 版同参） */
+export function fingerprintPcm16(pcm: Uint8Array): ShazamSignature {
+	const sig = new ShazamSignature(pcm.length / 2)
+	if (pcm.length < FP_HOP_LENGTH * 2) return sig
+	// 滑动 2048 样本窗，逐 hop 推进
+	const samples = new Float64Array(FP_FRAME_LENGTH)
+	const framesPower: Array<Float64Array> = []
+	const framesSpread: Array<Float64Array> = []
+	for (let i = 0; i < FP_HISTORY; i++) {
+		framesPower.push(new Float64Array(FP_BIN_COUNT))
+		framesSpread.push(new Float64Array(FP_BIN_COUNT))
+	}
+	const power = new Float64Array(FP_BIN_COUNT)
+	const spread = new Float64Array(FP_BIN_COUNT)
+	let count = 0
+	for (let hopStart = 0; hopStart + FP_HOP_LENGTH <= pcm.length / 2; hopStart += FP_HOP_LENGTH) {
+		// 窗体左移 128，追加新 hop
+		for (let i = 0; i < FP_FRAME_LENGTH - FP_HOP_LENGTH; i++) {
+			samples[i] = samples[i + FP_HOP_LENGTH]
+		}
+		for (let k = 0; k < FP_HOP_LENGTH; k++) {
+			const off = (hopStart + k) * 2
+			let v = pcm[off] | (pcm[off + 1] << 8)
+			if (v >= 32768) v = v - 65536
+			samples[FP_FRAME_LENGTH - FP_HOP_LENGTH + k] = v
+		}
+		fftPowerSpectrum(samples, FP_WINDOW, power)
+		for (let bin = 0; bin < FP_BIN_COUNT; bin++) spread[bin] = power[bin]
+		for (let bin = 0; bin + 2 < FP_BIN_COUNT; bin++) {
+			const a = power[bin]
+			const b = power[bin + 1]
+			const c = power[bin + 2]
+			const m = a > b ? a : b
+			spread[bin] = m > c ? m : c
+		}
+		count = count + 1
+		const slot = (count + FP_HISTORY - 1) % FP_HISTORY
+		const pSlot = framesPower[slot]
+		const sSlot = framesSpread[slot]
+		for (let bin = 0; bin < FP_BIN_COUNT; bin++) {
+			pSlot[bin] = power[bin]
+			sSlot[bin] = spread[bin]
+		}
+		for (let li = 0; li < 3; li++) {
+			const lag = FP_SPREAD_BACK_LAGS[li]
+			const earlier = framesSpread[(count + FP_HISTORY - 1 - lag) % FP_HISTORY]
+			for (let bin = 0; bin < FP_BIN_COUNT; bin++) {
+				if (spread[bin] > earlier[bin]) earlier[bin] = spread[bin]
+			}
+		}
+		if (count > FP_PEAK_LAG) {
+			const frameIndex = count - 1 - FP_PEAK_LAG
+			const candidate = framesPower[(count + FP_HISTORY - 1 - FP_PEAK_LAG) % FP_HISTORY]
+			const reference = framesSpread[(count + FP_HISTORY - 1 - FP_REFERENCE_LAG) % FP_HISTORY]
+			const timeFrames: Array<Float64Array> = []
+			for (let di = 0; di < 7; di++) {
+				const dist = FP_TIME_DISTANCES[di]
+				timeFrames.push(framesSpread[(count + FP_HISTORY - 1 - (FP_REFERENCE_LAG - dist)) % FP_HISTORY])
+				timeFrames.push(framesSpread[(count + FP_HISTORY - 1 - (FP_REFERENCE_LAG + dist)) % FP_HISTORY])
+			}
+			for (let bin = FP_FIRST_PEAK_BIN; bin <= FP_LAST_PEAK_BIN; bin++) {
+				const p = candidate[bin]
+				const below = bin - 1
+				if (p < FP_MIN_PEAK_POWER) continue
+				if (p < reference[below]) continue
+				let beatsFreq = true
+				for (let fi = 0; fi < 4; fi++) {
+					const dist = FP_FREQ_DISTANCES[fi]
+					if (!(p > reference[below - dist])) beatsFreq = false
+					if (!(p > reference[below + dist])) beatsFreq = false
+				}
+				if (!beatsFreq) continue
+				let beatsTime = true
+				for (let ti = 0; ti < 14; ti++) {
+					if (!(p > timeFrames[ti][below])) beatsTime = false
+				}
+				if (!beatsTime) continue
+				const magnitude = fingerprintLogMagnitude(p)
+				const magU16 = Math.max(0.0, Math.min(65535.0, Math.floor(magnitude)))
+				const belowLog = fingerprintLogMagnitude(candidate[below])
+				const aboveLog = fingerprintLogMagnitude(candidate[bin + 1])
+				const refined = fingerprintRefinedBin(bin, belowLog, magnitude, aboveLog)
+				const freqHz = Math.floor(refined * 125 / 1024)
+				let band = -1
+				if (freqHz >= 250 && freqHz <= 519) band = 0
+				else if (freqHz >= 520 && freqHz <= 1449) band = 1
+				else if (freqHz >= 1450 && freqHz <= 3499) band = 2
+				else if (freqHz >= 3500 && freqHz <= 5500) band = 3
+				if (band < 0) continue
+				sig.addPeak(band, frameIndex, magU16, refined)
+			}
+		}
+	}
+	return sig
+}
+
+/* ============ SHA-256（模型文件完整性校验；与 node crypto 互证） ============ */
+
+const SHA256_K: number[] = [
+	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]
+
+export function sha256(bytes: Uint8Array): string {
+	const bitLen = bytes.length * 8
+	const padded = new Uint8Array((((bytes.length + 8) >> 6) + 1) * 64)
+	for (let i = 0; i < bytes.length; i++) padded[i] = bytes[i]
+	padded[bytes.length] = 0x80
+	// 尾部 8 字节大端位长（< 2^53 安全）
+	let hi = Math.floor(bitLen / 4294967296)
+	let lo = bitLen >>> 0
+	for (let i = 0; i < 4; i++) {
+		padded[padded.length - 1 - i] = lo & 0xff
+		lo = Math.floor(lo / 256)
+	}
+	for (let i = 0; i < 4; i++) {
+		padded[padded.length - 5 - i] = hi & 0xff
+		hi = Math.floor(hi / 256)
+	}
+	let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a
+	let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19
+	const w = new Array<number>(64)
+	for (let chunk = 0; chunk < padded.length; chunk += 64) {
+		for (let t = 0; t < 16; t++) {
+			const o = chunk + t * 4
+			w[t] = ((padded[o] << 24) | (padded[o + 1] << 16) | (padded[o + 2] << 8) | padded[o + 3]) >>> 0
+		}
+		for (let t = 16; t < 64; t++) {
+			const s0 = (((w[t - 15] >>> 7) | (w[t - 15] << 25)) ^ ((w[t - 15] >>> 18) | (w[t - 15] << 14)) ^ (w[t - 15] >>> 3)) >>> 0
+			const s1 = (((w[t - 2] >>> 17) | (w[t - 2] << 15)) ^ ((w[t - 2] >>> 19) | (w[t - 2] << 13)) ^ (w[t - 2] >>> 10)) >>> 0
+			w[t] = (w[t - 16] + s0 + w[t - 7] + s1) >>> 0
+		}
+		let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7
+		for (let t = 0; t < 64; t++) {
+			const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))
+			const ch = ((e & f) ^ ((~e) & g)) >>> 0
+			const t1 = (h + S1 + ch + SHA256_K[t] + w[t]) >>> 0
+			const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))
+			const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0
+			const t2 = (S0 + maj) >>> 0
+			h = g
+			g = f
+			f = e
+			e = (d + t1) >>> 0
+			d = c
+			c = b
+			b = a
+			a = (t1 + t2) >>> 0
+		}
+		h0 = (h0 + a) >>> 0
+		h1 = (h1 + b) >>> 0
+		h2 = (h2 + c) >>> 0
+		h3 = (h3 + d) >>> 0
+		h4 = (h4 + e) >>> 0
+		h5 = (h5 + f) >>> 0
+		h6 = (h6 + g) >>> 0
+		h7 = (h7 + h) >>> 0
+	}
+	const hex = (v: number): string => {
+		let s = ''
+		for (let i = 7; i >= 0; i--) {
+			const nib = (v >> (i * 4)) & 0xf
+			s = s + (nib < 10 ? String.fromCharCode(48 + nib) : String.fromCharCode(87 + nib))
+		}
+		return s
+	}
+	return hex(h0) + hex(h1) + hex(h2) + hex(h3) + hex(h4) + hex(h5) + hex(h6) + hex(h7)
+}

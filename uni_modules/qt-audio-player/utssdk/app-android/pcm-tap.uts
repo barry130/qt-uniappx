@@ -1,0 +1,221 @@
+import Context from 'android.content.Context'
+import C from 'androidx.media3.common.C'
+import Format from 'androidx.media3.common.Format'
+import DefaultRenderersFactory from 'androidx.media3.exoplayer.DefaultRenderersFactory'
+import AudioSink from 'androidx.media3.exoplayer.audio.AudioSink'
+import AudioOffloadSupport from 'androidx.media3.exoplayer.audio.AudioOffloadSupport'
+import ForwardingAudioSink from 'androidx.media3.exoplayer.audio.ForwardingAudioSink'
+import AudioSinkConfig from 'androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig'
+import ByteBuffer from 'java.nio.ByteBuffer'
+import ByteOrder from 'java.nio.ByteOrder'
+import Base64 from 'android.util.Base64'
+import Handler from 'android.os.Handler'
+import Looper from 'android.os.Looper'
+import Runnable from 'java.lang.Runnable'
+import AtomicInteger from 'java.util.concurrent.atomic.AtomicInteger'
+import PlaybackPcmSource from 'uts.sdk.modules.qtAudioPlayer.PlaybackPcmSource'
+
+export type PlayerPcmTapCallback = (data: Uint8Array, sampleRate: number, channels: number) => void
+
+let gPlayerTapCb: PlayerPcmTapCallback | null = null
+const gPlayerTapGeneration = new AtomicInteger(0)
+const gPlayerTapPending = new AtomicInteger(0)
+const gPlayerTapHandler = new Handler(Looper.getMainLooper())
+let gPlayerTapFailedGeneration = -1
+
+function playerBase64Decode(s: string): Uint8Array | null {
+  const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  const clean = s.replace(/\s/g, '')
+  let padding = 0
+  if (clean.endsWith('==')) padding = 2
+  else if (clean.endsWith('=')) padding = 1
+  if (clean.length % 4 != 0) return null
+  const groups = clean.length / 4
+  const outLen = groups * 3 - padding
+  if (outLen < 0) return null
+  const out = new Uint8Array(outLen)
+  let p = 0
+  for (let g = 0; g < groups; g++) {
+    let acc = 0
+    for (let k = 0; k < 4; k++) {
+      const c = clean.charAt(g * 4 + k)
+      let v = table.indexOf(c)
+      if (v < 0) {
+        if (k >= 4 - padding) v = 0
+        else return null
+      }
+      acc = acc * 64 + v
+    }
+    if (p < outLen) out[p++] = (acc >> 16) & 0xff
+    if (p < outLen) out[p++] = (acc >> 8) & 0xff
+    if (p < outLen) out[p++] = acc & 0xff
+  }
+  return out
+}
+
+function playerPcm16Bytes(bytes: ByteArray, encoding: Int): Uint8Array | null {
+  const duplicate = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+  const byteCount = duplicate.remaining()
+  let output: ByteArray
+  if (encoding == C.ENCODING_PCM_FLOAT) {
+    const floatBuffer = duplicate.asFloatBuffer()
+    output = new ByteArray(byteCount / 2)
+    for (let sampleIndex = 0; sampleIndex < byteCount / 4; sampleIndex++) {
+      let sample = floatBuffer.get().toDouble()
+      if (sample > 1.0) sample = 1.0
+      if (sample < -1.0) sample = -1.0
+      const value = (sample * 32767.0).toInt()
+      output[(sampleIndex * 2).toInt()] = (value & 0xff).toByte()
+      output[(sampleIndex * 2 + 1).toInt()] = ((value >> 8) & 0xff).toByte()
+    }
+  } else if (encoding == C.ENCODING_PCM_16BIT) {
+    output = bytes
+  } else if (encoding == C.ENCODING_PCM_24BIT) {
+    output = new ByteArray(byteCount / 3 * 2)
+    for (let sampleIndex = 0; sampleIndex < byteCount / 3; sampleIndex++) {
+      duplicate.get()
+      output[(sampleIndex * 2).toInt()] = duplicate.get()
+      output[(sampleIndex * 2 + 1).toInt()] = duplicate.get()
+    }
+  } else {
+    output = new ByteArray(byteCount / 4 * 2)
+    for (let sampleIndex = 0; sampleIndex < byteCount / 4; sampleIndex++) {
+      duplicate.get()
+      duplicate.get()
+      output[(sampleIndex * 2).toInt()] = duplicate.get()
+      output[(sampleIndex * 2 + 1).toInt()] = duplicate.get()
+    }
+  }
+  return playerBase64Decode(Base64.encodeToString(output, Base64.NO_WRAP))
+}
+
+class PlayerPcmDelivery implements Runnable {
+  private bytes: ByteArray
+  private sampleRate: number
+  private channels: number
+  private encoding: Int
+  private generation: Int
+  constructor(bytes: ByteArray, sampleRate: number, channels: number, encoding: Int, generation: Int) {
+    this.bytes = bytes
+    this.sampleRate = sampleRate
+    this.channels = channels
+    this.encoding = encoding
+    this.generation = generation
+  }
+  override run(): void {
+    try {
+      if (this.generation != gPlayerTapGeneration.get()) return
+      const callback = gPlayerTapCb
+      if (callback == null) return
+      const piece = playerPcm16Bytes(this.bytes, this.encoding)
+      if (piece != null && piece.length > 0) callback(piece, this.sampleRate, this.channels)
+    } catch (error) {
+      if (gPlayerTapFailedGeneration != this.generation) {
+        gPlayerTapFailedGeneration = this.generation
+        console.log('[QT PCM] Audio frame delivery failed', error)
+      }
+    } finally {
+      gPlayerTapPending.decrementAndGet()
+    }
+  }
+}
+
+class QtTapAudioSink extends ForwardingAudioSink {
+  private sampleRate: number = 0
+  private channels: number = 0
+  private encoding: Int = C.ENCODING_INVALID
+  private requirePcm: boolean
+  constructor(sink: AudioSink, requirePcm: boolean) {
+    super(sink)
+    this.requirePcm = requirePcm
+  }
+
+  override supportsFormat(format: Format): boolean {
+    if (this.requirePcm && format.sampleMimeType != 'audio/raw') return false
+    return super.supportsFormat(format)
+  }
+
+  override getFormatSupport(format: Format): Int {
+    if (this.requirePcm && format.sampleMimeType != 'audio/raw') return AudioSink.SINK_FORMAT_UNSUPPORTED
+    return super.getFormatSupport(format)
+  }
+
+  override getFormatOffloadSupport(format: Format): AudioOffloadSupport {
+    if (this.requirePcm) return AudioOffloadSupport.DEFAULT_UNSUPPORTED
+    return super.getFormatOffloadSupport(format)
+  }
+
+  override configure(config: AudioSinkConfig): void {
+    super.configure(config)
+    const f = config.format
+    if (f == null) {
+      this.encoding = C.ENCODING_INVALID
+      this.sampleRate = 0
+      this.channels = 0
+      return
+    }
+    this.sampleRate = f.sampleRate > 0 ? f.sampleRate : 0
+    this.channels = f.channelCount > 0 ? f.channelCount : 0
+    if (f.sampleMimeType == 'audio/raw' && (f.pcmEncoding == C.ENCODING_PCM_FLOAT || f.pcmEncoding == C.ENCODING_PCM_16BIT || f.pcmEncoding == C.ENCODING_PCM_24BIT || f.pcmEncoding == C.ENCODING_PCM_32BIT)) {
+      this.encoding = f.pcmEncoding
+    } else {
+      this.encoding = C.ENCODING_INVALID
+    }
+  }
+
+  override handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): boolean {
+    const generation = gPlayerTapGeneration.get()
+    const entryPos = buffer.position()
+    const result = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+    const exitPos = buffer.position()
+    const byteCount = exitPos - entryPos
+    PlaybackPcmSource.emit(buffer, entryPos, exitPos, this.sampleRate.toInt(), this.channels.toInt(), this.encoding)
+    if (generation != gPlayerTapGeneration.get() || byteCount <= 0 || gPlayerTapCb == null || this.sampleRate <= 0 || this.channels <= 0) return result
+    const encoding = this.encoding
+    let bytesPerSample = 0
+    if (encoding == C.ENCODING_PCM_FLOAT || encoding == C.ENCODING_PCM_32BIT) bytesPerSample = 4
+    else if (encoding == C.ENCODING_PCM_16BIT) bytesPerSample = 2
+    else if (encoding == C.ENCODING_PCM_24BIT) bytesPerSample = 3
+    if (bytesPerSample <= 0 || byteCount % bytesPerSample != 0) return result
+    if (gPlayerTapPending.incrementAndGet() > 8) {
+      gPlayerTapPending.decrementAndGet()
+      return result
+    }
+    try {
+      const duplicate = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+      duplicate.position(entryPos)
+      duplicate.limit(exitPos)
+      const output = new ByteArray(byteCount)
+      duplicate.get(output)
+      if (!gPlayerTapHandler.post(new PlayerPcmDelivery(output, this.sampleRate, this.channels, encoding, generation))) gPlayerTapPending.decrementAndGet()
+    } catch (error) {
+      gPlayerTapPending.decrementAndGet()
+      return result
+    }
+    return result
+  }
+}
+
+export class QtTapRenderersFactory extends DefaultRenderersFactory {
+  private requirePcm: boolean
+  constructor(ctx: Context, requirePcm: boolean = false) {
+    super(ctx)
+    this.requirePcm = requirePcm
+  }
+
+  override buildAudioSink(context: Context, enableFloatOutput: boolean, enableAudioTrackPlaybackPitch: boolean): AudioSink | null {
+    const inner = super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackPitch)
+    if (inner == null) return null
+    return new QtTapAudioSink(inner, this.requirePcm)
+  }
+}
+
+export function isPlayerPcmTapAvailable(): boolean {
+  return true
+}
+
+export function subscribePlayerPcm(callback: PlayerPcmTapCallback | null): boolean {
+  gPlayerTapCb = callback
+  gPlayerTapGeneration.incrementAndGet()
+  return true
+}

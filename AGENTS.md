@@ -16,6 +16,7 @@ This directory is a UniAppX music application only.
   Contract owner: astral `astral-common` → `com.astral.common.util.ClientHeaders`
   (documented in astral `COMPONENTS_GUIDE.md`).
 - Put Android, iOS, and Harmony native behavior in UTS services with `#ifdef` comments where platform branches are required.
+- Android audio playback must use AndroidX Media3 for every source and format, including music, cloud/public radio, and CCTV HLS. Do not route Android audio through `uni.createInnerAudioContext` or `android.media.MediaPlayer`; compile any non-Android fallback out of the Android build.
 - HarmonyOS template restriction: `<sticky-section>` must contain exactly one direct `<sticky-header>` and one direct `<list-item v-for>` child. The app-harmony compile fails with `error: <sticky-section> must contain exactly one direct <sticky-header> and one direct <list-item v-for>.` on any extra direct `list-item` (empty state, skeleton, load-more) even though Android accepts it; keep those items as siblings of the section inside the same `<list-view>` (see `pages/daily/index.uvue`).
 - Do not edit sibling projects while working in this directory.
 

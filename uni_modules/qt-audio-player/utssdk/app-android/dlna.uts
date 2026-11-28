@@ -23,6 +23,7 @@ import File from 'java.io.File'
 import Handler from 'android.os.Handler'
 import Looper from 'android.os.Looper'
 import SystemClock from 'android.os.SystemClock'
+import Log from 'android.util.Log'
 import Build from 'android.os.Build'
 import PowerManager from 'android.os.PowerManager'
 import WifiManager from 'android.net.wifi.WifiManager'
@@ -69,6 +70,7 @@ let wakeLock: PowerManager.WakeLock | null = null
 let wifiLock: WifiManager.WifiLock | null = null
 let anchorAt = 0
 let pollRunning = false
+let playStartDeadlineMs = 0
 let observedPlaying = false
 let playingPositionMs = 0
 let playingAt = 0
@@ -78,8 +80,12 @@ let playingSession = -1
 let playingGeneration = -1
 let playingUri = ''
 let previousTransport = ''
+let endStallMs = -1
+let endStallPolls = 0
 let manualStop = false
 let currentResourceUri = ''
+let retiringResourceUri = ''
+let mediaSwitchDeadlineMs = 0
 let requestedStartMs = 0
 let pollFailures = 0
 let resolveTimeout: Work | null = null
@@ -245,6 +251,17 @@ function parseRenderer(location: string, ip: string): Renderer {
 	if (r.avUrl.length == 0) throw new Error('设备没有 AVTransport')
 	return r
 }
+function checkSoapResponse(action: string, code: number, result: XmlNode): XmlNode {
+	if ((code < 200 || code >= 300) && code != 500) throw new Error('设备控制失败 HTTP ' + code.toString())
+	const fault = result.find('Fault')
+	if (fault != null) {
+		const faultCode = fault.find('errorCode')?.text.trim() ?? ''
+		if (action == 'GetPositionInfo' && (faultCode == '701' || faultCode == '702')) return result
+		throw new Error('DLNA ' + faultCode + ' ' + (fault.find('errorDescription')?.text ?? '控制失败'))
+	}
+	if (code < 200 || code >= 300) throw new Error('设备控制失败 HTTP ' + code.toString())
+	return result
+}
 function soap(r: Renderer, action: string, args: string, rendering: boolean = false, connection: boolean = false): XmlNode {
 	const address = connection ? r.connectionUrl : rendering ? r.renderUrl : r.avUrl
 	const type = connection ? r.connectionType : rendering ? r.renderType : r.avType
@@ -266,10 +283,7 @@ function soap(r: Renderer, action: string, args: string, rendering: boolean = fa
 		if (input == null) throw new Error('设备控制失败 HTTP ' + code.toString())
 		let result: XmlNode
 		try { result = parseXml(readText(input)) } finally { input.close() }
-		const fault = result.find('Fault')
-		if (fault != null) throw new Error('DLNA ' + (fault.find('errorCode')?.text ?? '') + ' ' + (fault.find('errorDescription')?.text ?? '控制失败'))
-		if (code < 200 || code >= 300) throw new Error('设备控制失败 HTTP ' + code.toString())
-		return result
+		return checkSoapResponse(action, code.toDouble(), result)
 	} finally { conn.disconnect() }
 }
 const INSTANCE = '<InstanceID>0</InstanceID>'
@@ -584,6 +598,7 @@ export function dlnaConnect(id: string): boolean {
 	const previous = currentDevice
 	const session = sessionEpoch.incrementAndGet().toDouble(), generation = mediaEpoch.incrementAndGet().toDouble()
 	closeMediaServer(); currentDevice = r; currentItem = null; clearEndEvidence(); manualStop = false
+	currentResourceUri = ''; retiringResourceUri = ''; mediaSwitchDeadlineMs = 0; playStartDeadlineMs = 0
 	publicState = { target: 'dlna', sessionId: session, generation, deviceId: r.id, deviceName: r.name,
 		phase: 'connected', mediaId: '', positionMs: 0, durationMs: 0, volume: 1, canSeek: false, canSetVolume: r.canVolume, error: '' }
 	notify()
@@ -610,6 +625,36 @@ export function dlnaConnect(id: string): boolean {
 function clearEndEvidence(): void {
 	observedPlaying = false; playingPositionMs = 0; playingAt = 0; playingUri = ''; previousTransport = ''
 	playingPlayRevision = 0; playingSeekRevision = 0; playingSession = -1; playingGeneration = -1
+	endStallMs = -1; endStallPolls = 0
+}
+function expectRendererPlayback(): void {
+	publicState.phase = 'buffering'
+	playStartDeadlineMs = SystemClock.elapsedRealtime().toDouble() + 8000
+	Log.i('QtDLNA', 'generation=' + publicState.generation + ' decision=play-accepted')
+}
+function availableField(response: XmlNode, name: string): string {
+	const value = response.find(name)?.text.trim() ?? ''
+	return value == 'NOT_IMPLEMENTED' ? '' : value
+}
+/** Some televisions acknowledge Stop before releasing their previous decoder. */
+function stopBeforeLoad(r: Renderer, session: number, generation: number): void {
+	if (!active(session, generation)) return
+	try { soap(r, 'Stop', INSTANCE) }
+	catch (e) {
+		// Empty renderers may reject Stop; SetAVTransportURI remains the authority.
+		Log.i('QtDLNA', 'generation=' + generation + ' decision=stop-before-load-rejected')
+		return
+	}
+	const deadline = SystemClock.elapsedRealtime().toDouble() + 3000
+	for (let attempt = 0; attempt < 12; attempt++) {
+		if (!active(session, generation)) return
+		const phase = availableField(soap(r, 'GetTransportInfo', INSTANCE), 'CurrentTransportState').toUpperCase()
+		if (!active(session, generation)) return
+		if (phase == 'STOPPED' || phase == 'NO_MEDIA_PRESENT') return
+		if (SystemClock.elapsedRealtime().toDouble() >= deadline) break
+		Thread.sleep(250)
+	}
+	throw new Error('接收设备尚未停止旧曲，请重试')
 }
 function clearResolveTimeout(): void { if (resolveTimeout != null) main.removeCallbacks(resolveTimeout!!); resolveTimeout = null }
 export function dlnaLoad(item: AudioPlaylistItem, startMs: number, autoplay: boolean, refresh: boolean = false): void {
@@ -617,9 +662,11 @@ export function dlnaLoad(item: AudioPlaylistItem, startMs: number, autoplay: boo
 	clearResolveTimeout()
 	const generation = mediaEpoch.incrementAndGet().toDouble(), session = sessionEpoch.get().toDouble()
 	if (currentItem == null || currentItem!!.mediaId != item.mediaId) refreshUsed = false
+	if (currentResourceUri.length > 0) retiringResourceUri = currentResourceUri
+	mediaSwitchDeadlineMs = 0
 	currentItem = item; resources.clear(); currentResourceUri = ''; requestedStartMs = Math.max(0, startMs)
 	playIntent.set(autoplay); playIntentEpoch.incrementAndGet()
-	manualStop = false; clearEndEvidence(); pollFailures = 0
+	manualStop = false; clearEndEvidence(); pollFailures = 0; playStartDeadlineMs = 0
 	publicState.generation = generation; publicState.mediaId = item.mediaId; publicState.positionMs = requestedStartMs
 	publicState.durationMs = Math.max(0, (item.duration ?? 0) * 1000); publicState.phase = 'loading'; publicState.error = ''; publicState.canSeek = false
 	if (autoplay) acquireLocks()
@@ -658,6 +705,8 @@ export function dlnaResolveDone(mediaId: string, uri: string, referer: string, g
 			}
 			if (!active(session, generation)) return
 			const didl = dlnaDidl(item.mediaId, item.title, item.artist, item.album, cover, url, resource.mime, resource.size, (item.duration ?? 0) * 1000)
+			stopBeforeLoad(r, session, generation)
+			if (!active(session, generation)) return
 			soap(r, 'SetAVTransportURI', INSTANCE + '<CurrentURI>' + dlnaXmlEscape(url) + '</CurrentURI><CurrentURIMetaData>' + dlnaXmlEscape(didl) + '</CurrentURIMetaData>')
 			if (!active(session, generation)) return
 			let remotePlaying = false
@@ -673,10 +722,11 @@ export function dlnaResolveDone(mediaId: string, uri: string, referer: string, g
 			post(() => {
 				if (!active(session, generation)) return
 				currentResourceUri = url; publicState.canSeek = seekable
+				mediaSwitchDeadlineMs = SystemClock.elapsedRealtime().toDouble() + 8000
 				publicState.positionMs = start > 0 && !seekable ? 0 : start
 				if (remotePlaying && !playIntent.get()) control('Pause', '')
-				publicState.phase = playIntent.get() ? 'buffering' : 'paused'
-				if (playIntent.get()) acquireLocks(); else releaseLocks()
+				if (playIntent.get()) { expectRendererPlayback(); acquireLocks() }
+				else { publicState.phase = 'paused'; releaseLocks() }
 				notify(); schedulePoll()
 			})
 		} catch (e) {
@@ -695,49 +745,97 @@ function schedulePoll(): void {
 		pollRunning = false
 		const session = sessionEpoch.get().toDouble(), generation = mediaEpoch.get().toDouble(), r = currentDevice, expected = currentResourceUri
 		if (r == null || expected.length == 0 || publicState.phase == 'error' || publicState.phase == 'loading') return
-		const playRevision = playIntentEpoch.get().toDouble(), seekRevision = seekEpoch.get().toDouble()
+		const playRevision = playIntentEpoch.get().toDouble(), seekRevision = seekEpoch.get().toDouble(), knownDuration = publicState.durationMs
 		network.execute(new Work(() => {
 			try {
 				if (!active(session, generation)) return
-				const transport = soap(r, 'GetTransportInfo', INSTANCE).find('CurrentTransportState')?.text.trim() ?? ''
 				const positions = soap(r, 'GetPositionInfo', INSTANCE)
-				const duration = dlnaTimeMs(positions.find('TrackDuration')?.text ?? '')
-				const position = dlnaTimeMs(positions.find('RelTime')?.text ?? '')
-				const trackUri = positions.find('TrackURI')?.text.trim() ?? ''
+				const positionAt = SystemClock.elapsedRealtime().toDouble()
+				const positionFault = positions.find('Fault')
+				const duration = dlnaTimeMs(availableField(positions, 'TrackDuration'))
+				const limit = duration > 0 ? duration : knownDuration
+				const relative = availableField(positions, 'RelTime')
+				let position = dlnaTimeMs(relative == '' ? availableField(positions, 'AbsTime') : relative)
+				if (relative == '' && limit > 0 && position > limit) position = 0
+				let trackUri = availableField(positions, 'TrackURI')
+				if (position > 0 && trackUri == '') {
+					try { trackUri = availableField(soap(r, 'GetMediaInfo', INSTANCE), 'CurrentURI') }
+					catch (e) { trackUri = '' }
+				}
+				const transport = availableField(soap(r, 'GetTransportInfo', INSTANCE), 'CurrentTransportState').toUpperCase()
+				const terminal = transport == 'STOPPED' || transport == 'NO_MEDIA_PRESENT'
+				if (positionFault != null && !terminal) throw new Error('接收设备未提供播放位置')
 				const sampledAt = SystemClock.elapsedRealtime().toDouble()
 				post(() => {
 					if (!active(session, generation) || currentResourceUri != expected) return
 					if (playIntentEpoch.get().toDouble() != playRevision || seekEpoch.get().toDouble() != seekRevision) { schedulePoll(); return }
 					pollFailures = 0
 					const sameUri = trackUri == expected
-					if (trackUri.length > 0 && !sameUri) { fail(session, generation, '电视已切换到其他媒体，轻听投屏已暂停'); return }
-					const ended = dlnaNaturalEnd(previousTransport, transport, playingPositionMs,
-						duration > 0 ? duration : publicState.durationMs,
+					const starting = playStartDeadlineMs > 0 && playIntent.get()
+					// A late sample from our previous URI is neither takeover nor evidence for this song.
+					if (!sameUri && retiringResourceUri.length > 0 && trackUri == retiringResourceUri) {
+						if (sampledAt >= mediaSwitchDeadlineMs) { fail(session, generation, '接收设备未切换到新曲，请重试'); return }
+						Log.i('QtDLNA', 'generation=' + generation + ' decision=wait-previous-media')
+						schedulePoll(); return
+					}
+					if (trackUri.length > 0 && !sameUri) {
+						Log.i('QtDLNA', 'generation=' + generation + ' decision=foreign-media')
+						fail(session, generation, '电视已切换到其他媒体，轻听投屏已暂停'); return
+					}
+					if (starting && transport != 'PLAYING' && transport != 'PAUSED_PLAYBACK' && sampledAt >= playStartDeadlineMs) {
+						fail(session, generation, '接收设备未开始播放，请重试'); return
+					}
+					if (sameUri) { retiringResourceUri = ''; mediaSwitchDeadlineMs = 0 }
+					// Missing identity may display transport state, but never qualifies EOF.
+					if (transport == 'PLAYING' || transport == 'PAUSED_PLAYBACK') playStartDeadlineMs = 0
+					const awaitingStart = terminal && playStartDeadlineMs > 0 && playIntent.get()
+					const endLimit = duration > 0 ? duration : publicState.durationMs
+					const frozenAtEnd = (transport == 'PLAYING' || transport == 'PAUSED_PLAYBACK') && sameUri && playIntent.get() && !manualStop &&
+						endLimit > 2000 && position > 0 && endLimit - position <= 1500
+					const stallPolls = frozenAtEnd && endStallMs >= 0 && Math.abs(position - endStallMs) <= 500 ? endStallPolls + 1 : 0
+					const stalledEnd = stallPolls >= 3
+					const ended = stalledEnd || dlnaNaturalEnd(previousTransport, transport, playingPositionMs, endLimit,
 						observedPlaying && playingSession == session && playingGeneration == generation && playingUri == expected &&
 						playingPlayRevision == playRevision && playingSeekRevision == seekRevision, manualStop,
 						sameUri || trackUri.length == 0, sampledAt - playingAt, position, playIntent.get())
+					if (terminal) {
+						const decision = awaitingStart ? (sampledAt < playStartDeadlineMs ? 'wait-start' : 'start-timeout') : ended ? 'ended' : 'stopped'
+						if (decision != 'wait-start' || previousTransport != transport) {
+							Log.i('QtDLNA', 'generation=' + generation + ' state=' + transport + ' decision=' + decision +
+								' matchedPlaying=' + observedPlaying + ' lastMs=' + playingPositionMs + ' ageMs=' + (observedPlaying ? sampledAt - playingAt : -1) +
+								' posMs=' + position + ' durationMs=' + (duration > 0 ? duration : publicState.durationMs) +
+								' uri=' + (sameUri ? 'match' : 'empty') + ' positionFault=' + (positionFault != null))
+						}
+						if (awaitingStart) {
+							if (sampledAt >= playStartDeadlineMs) { fail(session, generation, '接收设备未开始播放，请重试'); return }
+							previousTransport = transport; schedulePoll(); return
+						}
+					}
+					const keepEvidence = transport == 'TRANSITIONING' && observedPlaying && (sameUri || trackUri.length == 0) && playIntent.get() && !manualStop
 					const hadPlaying = observedPlaying
-					clearEndEvidence()
+					if (!keepEvidence) clearEndEvidence()
+					endStallMs = frozenAtEnd ? position : -1; endStallPolls = stallPolls
 					if (transport == 'PLAYING' && sameUri && position > 0 && playIntent.get() && !manualStop) {
-						observedPlaying = true; playingPositionMs = position; playingAt = sampledAt; playingUri = expected
+						observedPlaying = true; playingPositionMs = position; playingAt = positionAt; playingUri = expected
 						playingSession = session; playingGeneration = generation; playingPlayRevision = playRevision; playingSeekRevision = seekRevision
 					}
 					if (duration > 0) publicState.durationMs = duration
 					if (ended) {
+						if (stalledEnd) Log.i('QtDLNA', 'generation=' + generation + ' state=' + transport + ' decision=ended-stalled posMs=' + position + ' durationMs=' + endLimit)
 						manualStop = true; previousTransport = transport; publicState.phase = 'stopped'
 						publicState.positionMs = publicState.durationMs; publicState.error = ''; releaseLocks(); notify()
 						if (active(session, generation) && playIntentEpoch.get().toDouble() == playRevision && seekEpoch.get().toDouble() == seekRevision) endListener?.invoke()
 						return
 					}
 					// A terminal zero may preserve the display, but never supplies PLAYING evidence.
-					if ((transport != 'STOPPED' && transport != 'NO_MEDIA_PRESENT') || position > 0) publicState.positionMs = position
+					if (!terminal || position > 0) publicState.positionMs = position
 					if (transport == 'PLAYING') { publicState.phase = 'playing'; acquireLocks(); if (position > requestedStartMs + 2000) refreshUsed = false }
 					else if (transport == 'PAUSED_PLAYBACK') { publicState.phase = 'paused'; releaseLocks() }
 					else if (transport == 'TRANSITIONING') publicState.phase = 'buffering'
 					else if (transport == 'STOPPED') { publicState.phase = 'stopped'; releaseLocks() }
 					else if (transport == 'NO_MEDIA_PRESENT') { fail(session, generation, '电视没有正在播放的媒体'); return }
 					else publicState.phase = 'buffering'
-					previousTransport = transport; notify()
+					previousTransport = keepEvidence ? 'PLAYING' : transport; notify()
 					if (transport == 'STOPPED' && !manualStop && hadPlaying) {
 						publicState.error = '设备停止播放；未确认自然结束，已停止自动切歌'; notify(false)
 					}
@@ -749,6 +847,7 @@ function schedulePoll(): void {
 					if (currentResourceUri != expected || playIntentEpoch.get().toDouble() != playRevision || seekEpoch.get().toDouble() != seekRevision) { schedulePoll(); return }
 					clearEndEvidence()
 					pollFailures++
+					Log.w('QtDLNA', 'generation=' + generation + ' pollFailure=' + pollFailures)
 					if (pollFailures >= 3) fail(session, generation, '投屏设备失去连接，请检查电视和局域网')
 					else schedulePoll()
 				})
@@ -772,7 +871,7 @@ function control(action: string, args: string, rendering: boolean = false): void
 			soap(r, action, INSTANCE + args, rendering)
 			post(() => {
 				if (!active(session, generation) || controlRevision(action) != revision) return
-				if (action == 'Play') { publicState.phase = 'buffering'; manualStop = false; acquireLocks() }
+				if (action == 'Play') { expectRendererPlayback(); manualStop = false; acquireLocks() }
 				else if (action == 'Pause') { publicState.positionMs = dlnaPositionMs(); publicState.phase = 'paused'; releaseLocks() }
 				else if (action == 'Stop') { publicState.positionMs = dlnaPositionMs(); publicState.phase = 'stopped'; releaseLocks() }
 				else if (action == 'Seek') publicState.positionMs = dlnaTimeMs(parseXml('<args>' + args + '</args>').find('Target')?.text ?? '')
@@ -810,7 +909,7 @@ export function dlnaPlay(): void {
 export function dlnaPause(): void {
 	if (!dlnaActive()) return
 	publicState.positionMs = dlnaPositionMs()
-	playIntent.set(false); playIntentEpoch.incrementAndGet(); clearEndEvidence()
+	playIntent.set(false); playIntentEpoch.incrementAndGet(); clearEndEvidence(); playStartDeadlineMs = 0
 	publicState.phase = 'paused'; releaseLocks(); notify()
 	if (currentResourceUri.length > 0) control('Pause', '')
 }
@@ -820,6 +919,7 @@ export function dlnaStop(): void {
 	playIntent.set(false); playIntentEpoch.incrementAndGet(); manualStop = true
 	publicState.generation = mediaEpoch.incrementAndGet().toDouble()
 	clearResolveTimeout(); resources.clear(); currentResourceUri = ''; clearEndEvidence()
+	retiringResourceUri = ''; mediaSwitchDeadlineMs = 0; playStartDeadlineMs = 0
 	publicState.phase = 'stopped'; releaseLocks(); notify()
 	control('Stop', '')
 }
@@ -841,6 +941,7 @@ export function dlnaDisconnect(onStopped: ((success: boolean) => void) | null = 
 	sessionEpoch.incrementAndGet(); mediaEpoch.incrementAndGet(); clearResolveTimeout(); manualStop = true; clearEndEvidence()
 	const retiredSession = sessionEpoch.get().toDouble(), retiredGeneration = mediaEpoch.get().toDouble()
 	closeMediaServer(); releaseLocks(); currentDevice = null; currentItem = null; currentResourceUri = ''; playIntent.set(false); playIntentEpoch.incrementAndGet()
+	retiringResourceUri = ''; mediaSwitchDeadlineMs = 0; playStartDeadlineMs = 0
 	publicState.target = 'local'; publicState.phase = 'disconnected'; publicState.deviceId = ''; publicState.deviceName = ''
 	publicState.canSeek = false; publicState.canSetVolume = false; publicState.error = ''; notify()
 	network.execute(new Work(() => {

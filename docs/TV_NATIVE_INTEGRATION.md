@@ -30,11 +30,14 @@ Android 实现针对 HBuilderX **5.34 / UniAppX Vapor DOM2**；独立 native bas
 1. `UniActivityWindowCallback.dispatchPreKeyEvent(params,event)` 通过 `UTSAndroid.onActivityCallback(callback,null)` 注册，第二参数是 **pageRoute**；`null` 覆盖本应用 Activity 路由，不是类名。
 2. `params.returnResult=true` 在原生预分发中同步设置。JS handler 返回值与消费无关，避免 JS→native 往返造成系统默认焦点或返回先执行。
 3. 捕获 DPAD `19–23`、ENTER `66`、NUMPAD_ENTER `160`；Back `4`/Escape `111`、Menu `82` 由独立状态控制。回调为 `{ key,code,action:"down",repeat }`。
-4. 所有权键为 `deviceId:keyCode:downTime`。已消费 DOWN 的匹配 UP 同样消费，无第二次业务动作；方向 repeat 持续下发，OK/Back/Menu 重复 DOWN 保留消费但不重复执行；孤立 repeat 不新建所有权。
+4. 所有权键为 `deviceId:keyCode:downTime`。已消费 DOWN 的匹配 UP 同样消费，无第二次业务动作；方向 repeat 持续下发，OK/Back/Menu 重复 DOWN 保留消费但不重复执行；孤立 repeat 不新建所有权。有实际 longpress 事件且允许 Menu 的焦点项，短按 OK 在 UP 时执行一次，长按按 Android `ViewConfiguration.getLongPressTimeout()` 触发一次原 Menu/更多入口，松手不再播放。普通按钮仍在 DOWN 立即执行。
 5. HOME、音量和全部 `KEYCODE_MEDIA_*` 原样进入 Android / 已有 Media3 会话。
 6. native `EditText` 与 IME 状态补充应用 `editing`。IME 可见时 DPAD/Enter/第一次 Back 放给原生；IME 关闭的 global-layout 转换清除旧 editor 焦点并恢复 TV 导航。硬件键盘/已隐藏 IME 时第一次 Back 只退出编辑，随后 Back 交应用。`editorDismissed` 防止晚到的 JS 编辑状态/原生 autofocus 再次锁住 DPAD；仅候选 input 的 OK 再入编辑。
 7. Android 30+ 使用 `WindowInsets.Type.ime()`；26–29 用可见窗口高度差识别键盘。原生编辑观察只在 TV 生命周期存在，停用/离页释放。
 8. 焦点 View 或其祖先为嵌入 `WebView` 时，新 DOWN 放给浏览器；已拥有的 repeat/UP 仍保持消费，且不向页面 JS 重投 repeat。系统 picker/Dialog 的独立 Window 沿用其原生处理。
+9. 待处理 OK 绑定 handler 代次和完整焦点 ID；换焦点/弹层 scope、方向或 Back/Menu、取消 UP、退后台、关闭 TV 模式和重注册都会取消。仅刷新同一个焦点描边不取消长按；离开后返回原焦点不能复活旧按键。排队投递前再次核对目标，避免更多菜单落到新焦点。
+
+长按确认参考 [Jellyfin Android TV LiveTvGuideFragment](https://github.com/jellyfin/jellyfin-androidtv/blob/dbfbfa4b6b6cdc8bbe1086ebeca7fba0ead3f882/app/src/main/java/org/jellyfin/androidtv/ui/livetv/LiveTvGuideFragment.java) 的确认键长短按互斥思路，自行实现现有 Vapor 事件接线，没有复制其源码。这样没有 Menu 键的遥控器也能打开歌曲更多操作。
 
 ## Vapor 候选与动作桥的依据
 
@@ -71,13 +74,13 @@ UniElement.dispatchEvent(new UniTouchEvent("longpress", [], []))
 
 ## 验证分层与设备清单
 
-已完成：安装 SDK/runtime 签名核实；本插件独立 UTS→Kotlin 转译；实际 Vapor/Android/UTS 与缓存 AndroidX classpath 的 Kotlin 编译 exit0（未改 SDK、未使用合成 API stubs）；横幅 320×180 RGB 检查。编译产物 38773B、SHA256 `000c4f932c0af0d703f5cc485f4f958486a2419652d8bc7b8a0dee1942ad7df1`。合并 APK、自定义基座更新与真实遥控尚待匹配设备验收，不从编译/旧基座推出新插件已装载。
+初版已完成安装 SDK/runtime 签名核实、独立 UTS→Kotlin→JAR 编译与横幅320×180 RGB检查。2026-11-26 的长按确认版本重新编译，证据与本轮源码 SHA256 在 `_tmp/dlna-tv-native-20261126/tv/`；旧初版 JAR 哈希不再代表当前实现。`npm run check:tv` 通过；`check:tv-native-collector` 额外执行完整生产 Android 桥的16组按键回归，覆盖长短按互斥、焦点变化、背景/编辑取消、重复和系统键所有权，SDK/时钟/布局使用替身。合并 APK、自定义基座更新与真实遥控尚待匹配设备验收，不从编译/旧基座推出新插件已装载。
 
 最终验证使用实际匹配 APK/设备：
 
 1. 检查合并 Manifest 的 TV alias 目标 Activity 确实存在，Leanback 分类、optional features 与 banner 资源解析正常；手机桌面入口仍为原入口。
 2. TV 桌面启动，`readTvDevice()` 与模式一致；进入/离开/关闭 TV 方向恢复原值，phone manual mode 不强制更改原生方向。
-3. DPAD 四向含长按 repeat；OK 短按一次，Back/Menu 含重复与 UP 无双执行，page→sheet→nested sheet→page 焦点记忆保持。
+3. DPAD 四向含长按 repeat；歌曲短按 OK 仅播放一次、长按 OK 仅打开更多且松手不播放；普通按钮仍即时确认。Back/Menu 含重复与 UP 无双执行，page→sheet→nested sheet→page 焦点记忆保持；按住 OK 时换焦点/退后台不误触。
 4. 半屏/全屏 opaque modal 打开立即切 scope；背景元素无 ring/激活/跨 scope 滚动；同 scope 多次收集同 ID ring 不闪退。
 5. 输入 OK 打开 IME；第一次 Back 关闭键盘并清旧焦点，下一次方向恢复导航；输入硬件键盘、重新编辑、原生 autofocus、快速模式切换各复核；嵌入 WebView 与系统 picker 接收自身方向/返回。
 6. 靠近 scroll 边缘四向续滚约 70%；边界返回 false，rail/dock 与列表末端可达；只读 `qt-tv-scroll` 长正文四向可翻阅且 OK 无动作；slider 用应用 ± 按钮，原生不制造拖动事件。

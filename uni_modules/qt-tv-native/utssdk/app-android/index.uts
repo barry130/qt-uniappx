@@ -13,6 +13,7 @@ import View from "android.view.View";
 import ViewGroup from "android.view.ViewGroup";
 import ViewTreeObserver from "android.view.ViewTreeObserver";
 import KeyEvent from "android.view.KeyEvent";
+import ViewConfiguration from "android.view.ViewConfiguration";
 import WindowInsets from "android.view.WindowInsets";
 import InputMethodManager from "android.view.inputmethod.InputMethodManager";
 import EditText from "android.widget.EditText";
@@ -48,6 +49,12 @@ let editorDecor: View | null = null;
 let editorObserver: ViewTreeObserver | null = null;
 let editorWasVisible = false;
 let editorDismissed = false;
+let confirmToken = "";
+let confirmCode = 0;
+let confirmId = "";
+let confirmGeneration = 0;
+let confirmLong = false;
+let confirmTask: QtTvUiTask | null = null;
 
 class QtTvUiTask implements Runnable {
   action: () => void = () => {};
@@ -155,16 +162,48 @@ function ownership(event: KeyEvent): string {
 class QtTvRemoteDelivery implements Runnable {
   event: QtTvRemoteEvent = { key: "", code: 0, action: "down", repeat: 0 };
   generation: number = 0;
-  constructor(event: QtTvRemoteEvent, generation: number) { this.event = event; this.generation = generation; }
+  targetId: string = "";
+  constructor(event: QtTvRemoteEvent, generation: number, targetId: string) { this.event = event; this.generation = generation; this.targetId = targetId; }
   override run(): void {
     const sink = remoteHandler;
     if (sink == null || this.generation != remoteGeneration || !remoteState.enabled) return;
+    if (this.targetId.length > 0) {
+      const activity = currentActivity();
+      if (this.targetId != highlightedId || activity == null || focusedWebView(activity) || nativeEditing(activity, false)) return;
+      if (this.event.key == "menu" && !remoteState.captureMenu) return;
+    }
     try { sink(this.event); } catch (error) { report("remote-handler", error); }
   }
 }
-function deliverRemote(key: string, code: number, repeat: number): void {
+function deliverRemote(key: string, code: number, repeat: number, targetId: string = ""): void {
   const event: QtTvRemoteEvent = { key: key, code: code, action: "down", repeat: repeat };
-  mainHandler.post(new QtTvRemoteDelivery(event, remoteGeneration));
+  mainHandler.post(new QtTvRemoteDelivery(event, remoteGeneration, targetId));
+}
+function cancelConfirm(): void {
+  if (confirmTask != null) mainHandler.removeCallbacks(confirmTask!);
+  confirmTask = null; confirmToken = ""; confirmId = ""; confirmLong = false;
+}
+function confirmIsCurrent(): boolean {
+  const activity = currentActivity();
+  return confirmGeneration == remoteGeneration && remoteState.enabled && highlightedId == confirmId
+    && activity != null && !focusedWebView(activity) && !nativeEditing(activity, false);
+}
+/** Delay only actions offering a context menu: short OK and long OK are exclusive. */
+function beginConfirm(token: string, code: number): boolean {
+  if (!remoteState.captureMenu) return false;
+  const element = candidateElements.get(highlightedId);
+  if (element == null || !canLongPress(element)) return false;
+  cancelConfirm();
+  confirmToken = token; confirmCode = code; confirmId = highlightedId;
+  confirmGeneration = remoteGeneration;
+  const task = new QtTvUiTask(() => {
+    if (confirmToken != token || !confirmIsCurrent()) return;
+    confirmLong = true;
+    deliverRemote("menu", code, 0, confirmId);
+  });
+  confirmTask = task;
+  mainHandler.postDelayed(task, ViewConfiguration.getLongPressTimeout().toLong());
+  return true;
 }
 function focusedWebView(activity: Activity): boolean {
   let view = activity.getCurrentFocus();
@@ -184,6 +223,10 @@ class QtTvWindowCallback extends UniActivityWindowCallback {
     const token = ownership(event);
     const action = event.getAction();
     if (action == KeyEvent.ACTION_UP) {
+      if (confirmToken == token) {
+        if (!event.isCanceled() && !confirmLong && confirmIsCurrent()) deliverRemote("ok", confirmCode, 0, confirmId);
+        cancelConfirm();
+      }
       if (ownedKeys.has(token)) { ownedKeys.delete(token); params.returnResult = true; }
       return;
     }
@@ -213,6 +256,8 @@ class QtTvWindowCallback extends UniActivityWindowCallback {
     if (ownedKeys.size >= 64) ownedKeys.clear();
     ownedKeys.add(token);
     params.returnResult = true; // Synchronous native consumption, independent of the JS callback return.
+    if (key != "ok") cancelConfirm();
+    if (key == "ok" && beginConfirm(token, code)) return;
     deliverRemote(key, code, 0);
   }
 }
@@ -233,6 +278,7 @@ class QtTvLifeCallback extends UniActivityLifeCycleCallback {
     if (activity != null) applyPresentation(activity);
   }
   override onPause(params: UniActivityParams): void {
+    cancelConfirm();
     const activity = params.activity;
     if (activity == null) return;
     if (ringDecor == activity.getWindow().getDecorView()) clearRing();
@@ -347,7 +393,8 @@ function clippedRect(element: UniElement, scope: UniElement): DOMRect | null {
   if (right <= left || bottom <= top) return null;
   return new DOMRect(left, top, right - left, bottom - top);
 }
-function clearRing(): void {
+function clearRing(preserveConfirm: boolean = false): void {
+  if (!preserveConfirm) cancelConfirm();
   const observer = ringObserver;
   if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(ringPreDraw);
   const decor = ringDecor;
@@ -412,6 +459,7 @@ function focusEditor(element: UniElement): void {
 export function readTvDevice(): QtTvDevice { return deviceFor(UTSAndroid.getAppContext()); }
 @UTSJS.keepAlive
 export function startTvRemote(handler: QtTvRemoteHandler): void {
+  cancelConfirm();
   remoteGeneration++; remoteHandler = handler;
   if (!keyRegistered) { UTSAndroid.onActivityCallback(windowCallback, null); keyRegistered = true; }
   syncLifecycle();
@@ -420,9 +468,11 @@ export function setTvRemoteState(state: QtTvRemoteState): void {
   if (remoteState.enabled && !state.enabled) remoteGeneration++;
   const nextState: QtTvRemoteState = { enabled: state.enabled, captureBack: state.captureBack, captureMenu: state.captureMenu, editing: state.editing };
   remoteState = nextState;
-  if (!state.enabled) onUi(() => { clearRing(); detachEditorWatch(); editorDismissed = false; });
+  if (!state.enabled || !state.captureMenu || state.editing) onUi(() => cancelConfirm());
+  if (!state.enabled) onUi(() => { cancelConfirm(); clearRing(); detachEditorWatch(); editorDismissed = false; });
 }
 export function stopTvRemote(): void {
+  cancelConfirm();
   remoteGeneration++; remoteHandler = null;
   const nextState: QtTvRemoteState = { enabled: false, captureBack: false, captureMenu: false, editing: false };
   remoteState = nextState;
@@ -540,7 +590,7 @@ export function collectTvCandidates(root: UniElement | null): QtTvCandidate[] {
 }
 export function highlightTvElement(id: string, color: string): void {
   onUi(() => {
-    clearRing();
+    clearRing(id == highlightedId);
     const scope = candidateScope; const element = candidateElements.get(id);
     if (id.length == 0 || scope == null || element == null || clippedRect(element, scope) == null) return;
     const activity = scope.getAndroidActivity();

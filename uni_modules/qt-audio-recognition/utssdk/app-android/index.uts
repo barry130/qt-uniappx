@@ -1,0 +1,748 @@
+/**
+ * qt-audio-recognition 安卓端实现
+ *
+ * 功能：AudioRecord 阻塞读线程 + RECORD_AUDIO 运行时权限 + 定长 PCM 帧流。
+ *   - 帧时长由 frameMs 决定；原生层把 AudioRecord 的任意分块经 PcmFrameAssembler
+ *     组成定长帧，从主线程 Handler 回调给 JS（与 qt-audio-player 的 Handler 派发同构）。
+ *   - ByteArray → Uint8Array：UTS 对 kotlin ByteArray 的元素级写入没有可靠先例
+ *     （既有代码只把 ByteArray 当整块流缓冲），走 android.util.Base64.encodeToString
+ *     + 纯逻辑 base64Decode 的已验证桥（与 qt-app-native readFileBytes 同构）。
+ *   - 停止：AtomicBoolean 置 false + record.stop() 让阻塞中的 read 立即返回，
+ *     采集线程在下一轮退出并自行 release（单端释放，避免 double-release）。
+ *   - 不内置任何识别供应商端点/密钥；供应商缝在 services/audio-recognition.ts。
+ *
+ * 注意：只经模块级函数与 JS 交互，不导出类（导出类会生成 JS 实例桥并触发
+ * INVISIBLE_REFERENCE 编译警告，见 qt-audio-player utssdk/index.uts 的说明）。
+ */
+
+import { UTSAndroid } from 'io.dcloud.uts'
+
+import Build from 'android.os.Build'
+import SystemClock from 'android.os.SystemClock'
+import Handler from 'android.os.Handler'
+import Looper from 'android.os.Looper'
+import Runnable from 'java.lang.Runnable'
+import Thread from 'java.lang.Thread'
+import Base64 from 'android.util.Base64'
+import Arrays from 'java.util.Arrays'
+import AtomicBoolean from 'java.util.concurrent.atomic.AtomicBoolean'
+import AudioRecord from 'android.media.AudioRecord'
+import AudioFormat from 'android.media.AudioFormat'
+import MediaRecorder from 'android.media.MediaRecorder'
+import System from 'java.lang.System'
+import File from 'java.io.File'
+import FileInputStream from 'java.io.FileInputStream'
+import MessageDigest from 'java.security.MessageDigest'
+import ArrayBlockingQueue from 'java.util.concurrent.ArrayBlockingQueue'
+
+// sherpa-onnx Kotlin 绑定（AAR 依赖在 app-android/config.json，LX-FM 实证 Maven 可解析）
+import OnlineRecognizer from 'com.k2fsa.sherpa.onnx.OnlineRecognizer'
+import OnlineRecognizerConfig from 'com.k2fsa.sherpa.onnx.OnlineRecognizerConfig'
+import OnlineModelConfig from 'com.k2fsa.sherpa.onnx.OnlineModelConfig'
+import OnlineTransducerModelConfig from 'com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig'
+import OnlineStream from 'com.k2fsa.sherpa.onnx.OnlineStream'
+import FeatureConfig from 'com.k2fsa.sherpa.onnx.FeatureConfig'
+import EndpointConfig from 'com.k2fsa.sherpa.onnx.EndpointConfig'
+import EndpointRule from 'com.k2fsa.sherpa.onnx.EndpointRule'
+
+import type { MicTapOptions, MicPcmFrame, MicFrameCallback, MicErrorCallback, MicPermissionCallback, AsrTextCallback } from '../interface.uts'
+import { PcmFrameAssembler, normalizeTapOptions, base64Decode, base64Encode, buildWavBytes } from '../audio-recognition-core.uts'
+import { generateSongFingerprint, cancelSongFingerprint } from './song-fingerprint.uts'
+import PlaybackCaptionEngine from 'uts.sdk.modules.qtAudioRecognition.PlaybackCaptionEngine'
+export { MicTapOptions, MicPcmFrame, MicFrameCallback, MicErrorCallback, MicPermissionCallback, AsrTextCallback } from '../interface.uts'
+export { buildWavHeader, buildWavBytes, PcmFrameAssembler, normalizeTapOptions, isHttpUrl, maskSecret, base64Encode, base64Decode, preprocessResampleMono16k, ShazamSignature, fingerprintPcm16 } from '../audio-recognition-core.uts'
+
+const MIC_PERMISSION = 'android.permission.RECORD_AUDIO'
+
+/** 帧派发与错误派发都走主线程（JS 回调不在采集线程直调） */
+let gMainHandler: Handler = new Handler(Looper.getMainLooper())
+let gRecord: AudioRecord | null = null
+let gRunning: AtomicBoolean | null = null
+let gFrameCb: MicFrameCallback | null = null
+let gErrorCb: MicErrorCallback | null = null
+let gAssembler: PcmFrameAssembler | null = null
+let gOptions: MicTapOptions = normalizeTapOptions(16000, 1, 16, 100)
+let gSequence = 0
+/** mic tap 会话代次：新 tap 递增；旧采集线程迟到事件按代次丢弃，防清新会话 */
+let gMicGen = 0
+
+class MicFrameDelivery implements Runnable {
+	private frame: MicPcmFrame
+	private cb: MicFrameCallback
+	private gen: number
+	constructor(frame: MicPcmFrame, cb: MicFrameCallback, gen: number) {
+		this.frame = frame
+		this.cb = cb
+		this.gen = gen
+	}
+	run(): void {
+		// 送达时再验代次：post 排队期间发生 stop/重启，迟到帧不得落进新会话回调
+		if (this.gen == gMicGen) this.cb(this.frame)
+	}
+}
+
+class MicErrorDelivery implements Runnable {
+	private message: string
+	private cb: MicErrorCallback
+	private gen: number
+	constructor(message: string, cb: MicErrorCallback, gen: number) {
+		this.message = message
+		this.cb = cb
+		this.gen = gen
+	}
+	run(): void {
+		if (this.gen == gMicGen) this.cb(this.message)
+	}
+}
+
+function deliverError(code: string): void {
+	if (gErrorCb == null) return
+	gMainHandler.post(new MicErrorDelivery(code, gErrorCb!, gMicGen))
+}
+
+function channelMask(channels: number): number {
+	return channels == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO
+}
+
+/**
+ * 检查/申请麦克风运行时权限（RECORD_AUDIO）。
+ * Android 6-（API < 23）安装即授予；Android 6+ 未授权时弹系统授权框，
+ * 结果经 onGranted 回调（与 qt-audio-player ensureNotificationPermission 同构）。
+ */
+export function micEnsurePermission(onGranted: MicPermissionCallback): void {
+	if (onGranted == null) return
+	if (Build.VERSION.SDK_INT < 23) {
+		onGranted(true)
+		return
+	}
+	const activity = UTSAndroid.getUniActivity()
+	if (activity == null) {
+		onGranted(false)
+		return
+	}
+	if (UTSAndroid.checkSystemPermissionGranted(activity!, [MIC_PERMISSION])) {
+		onGranted(true)
+		return
+	}
+	UTSAndroid.requestSystemPermission(
+		activity!,
+		[MIC_PERMISSION],
+		(allRight: boolean, granted: string[]) => {
+			onGranted(allRight)
+		},
+		(doNotAskAgain: boolean, granted: string[]) => {
+			console.log('[qt-audio-recognition] 麦克风权限被拒绝 doNotAskAgain=' + doNotAskAgain)
+			onGranted(false)
+		}
+	)
+}
+
+/** 本平台是否支持原生麦克风 PCM 采集（安卓端 = true） */
+export function micCaptureSupported(): boolean { return true }
+
+export function micTapActive(): boolean {
+	return gRunning != null && gRunning!.get()
+}
+
+/**
+ * 开始连续 PCM tap：启动 AudioRecord 后台线程，按 frameMs 定长回调帧。
+ * 参数先过 normalizeTapOptions 归一；未授权 / 已在采集 / 初始化失败分别回调
+ * 'permission' / 'busy' / 'start-failed'，采集期读失败回调 'read-failed'。
+ */
+@UTSJS.keepAlive
+export function micStartPcmTap(options: MicTapOptions, onFrame: MicFrameCallback, onError: MicErrorCallback): void {
+	micStartPcmTapInternal(options, onFrame, onError)
+}
+
+@UTSJS.keepAlive
+export function micStartSongPcmTap(options: MicTapOptions, onFrame: MicFrameCallback, onError: MicErrorCallback): void {
+	micStartPcmTapInternal(options, onFrame, onError, true)
+}
+
+/**
+ * 内部同步成败版：busy/权限/初始化失败在启动点即知（具体错误码仍经 onError 回调上报）。
+ * 公开 micStartPcmTap 跨端签名保持 void；ASR 启动改用本 helper 同步判失败。
+ * 旧写法 const started = <void 调用> 在 Vapor 下 undefined 取反恒真，每次启动都误走失败分支——已修。
+ */
+function micStartPcmTapInternal(options: MicTapOptions, onFrame: MicFrameCallback, onError: MicErrorCallback, forSong: boolean = false): boolean {
+	if (gRunning != null && gRunning!.get()) {
+		gMainHandler.post(new MicErrorDelivery('busy', onError, gMicGen))
+		return false
+	}
+	gErrorCb = onError
+	const opt = normalizeTapOptions(options.sampleRate, options.channels, options.bitsPerSample, options.frameMs)
+	gOptions = opt
+	const frameBytes = Math.floor(opt.sampleRate * opt.channels * 2 * opt.frameMs / 1000)
+	// android API 边界显式 toInt：UTS number=Kotlin Number，不依赖 dcloud 桥隐式收窄
+	const minBuffer = AudioRecord.getMinBufferSize(opt.sampleRate.toInt(), channelMask(opt.channels).toInt(), AudioFormat.ENCODING_PCM_16BIT)
+	if (minBuffer <= 0) {
+		deliverError('start-failed')
+		return false
+	}
+	const bufferBytes = minBuffer > frameBytes * 2 ? minBuffer : frameBytes * 2
+	const activity = UTSAndroid.getUniActivity()
+	if (activity == null) {
+		deliverError('start-failed')
+		return false
+	}
+	if (!UTSAndroid.checkSystemPermissionGranted(activity!, [MIC_PERMISSION])) {
+		deliverError('permission')
+		return false
+	}
+	let record: AudioRecord | null = null
+	const sources: number[] = forSong
+		? [MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC]
+		: [MediaRecorder.AudioSource.MIC]
+	for (const source of sources) {
+		try {
+			const candidate = new AudioRecord(source.toInt(), opt.sampleRate.toInt(), channelMask(opt.channels).toInt(), AudioFormat.ENCODING_PCM_16BIT, bufferBytes.toInt())
+			if (candidate.getState() == AudioRecord.STATE_INITIALIZED) {
+				record = candidate
+				console.log('[qt-audio-recognition] 录音来源=' + source + ' rate=' + opt.sampleRate)
+				break
+			}
+			candidate.release()
+		} catch (error) {
+			console.log('[qt-audio-recognition] AudioRecord 构造失败: ' + (error != null ? error.toString() : 'unknown'))
+		}
+	}
+	if (record == null) {
+		deliverError('start-failed')
+		return false
+	}
+	if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+		try { record.release() } catch (e2) { /* 静默：初始化失败的 record 释放即可 */ }
+		deliverError('start-failed')
+		return false
+	}
+	try {
+		record.startRecording()
+	} catch (error) {
+		console.log('[qt-audio-recognition] 启动录音失败: ' + (error != null ? error.toString() : 'unknown'))
+		try { record.release() } catch (releaseError) {}
+		deliverError('start-failed')
+		return false
+	}
+	if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+		try { record.stop() } catch (e3) { /* 静默：未进入 RECORDING 时 stop 可能抛 IllegalStateException */ }
+		try { record.release() } catch (e4) { /* 静默：同上，release 幂等 */ }
+		deliverError('start-failed')
+		return false
+	}
+	gMicGen = gMicGen + 1
+	gRecord = record
+	gFrameCb = onFrame
+	gSequence = 0
+	gAssembler = new PcmFrameAssembler(frameBytes)
+	const running = new AtomicBoolean(true)
+	gRunning = running
+	const t = new Thread(new MicCaptureTask(gMicGen))
+	t.start()
+	return true
+}
+
+/**
+ * 停止连续 PCM tap：置停标志 + record.stop() 解除阻塞读，采集线程自行收尾。
+ * 重复调用安全；未启动时是空操作。
+ */
+export function micStopPcmTap(): void {
+	const running = gRunning
+	if (running != null) running.set(false)
+	const record = gRecord
+	if (record != null) {
+		try { record.stop() } catch (e) { /* 静默：采集线程可能已先行 release */ }
+	}
+	gFrameCb = null
+	gErrorCb = null
+}
+
+/** 采集线程：阻塞读 AudioRecord → Base64 桥 → 定长帧 → 主线程回调（按代次隔离迟到事件） */
+class MicCaptureTask implements Runnable {
+	private gen: number
+	// 会话资源在构造时定格：快速 stop→start 后，迟到的旧任务若在 run() 里
+	// 重读全局，会拿到新会话的 record/assembler/running/opt 并误用/误释放它。
+	private record: AudioRecord | null
+	private assembler: PcmFrameAssembler | null
+	private running: AtomicBoolean | null
+	private opt: MicTapOptions | null
+	constructor(gen: number) {
+		this.gen = gen
+		this.record = gRecord
+		this.assembler = gAssembler
+		this.running = gRunning
+		this.opt = gOptions
+	}
+	run(): void {
+		const record = this.record
+		const assembler = this.assembler
+		const running = this.running
+		const opt = this.opt
+		if (record == null || assembler == null || running == null || opt == null) return
+		const frameBytes = Math.floor(opt.sampleRate * opt.channels * 2 * opt.frameMs / 1000)
+		const chunkInt = (frameBytes < 16384 ? frameBytes : 16384).toInt()
+		const buffer = new ByteArray(chunkInt)
+		try {
+			for (;;) {
+				if (!running.get()) break
+				const n = record.read(buffer, 0, chunkInt)
+				if (n <= 0) {
+					if (this.gen == gMicGen) deliverError('read-failed')
+					break
+				}
+				// ByteArray → Uint8Array：整块经 Base64 桥（分片大小 ≤16KB，无巨型中间串）
+				const encoded = n == chunkInt
+					? Base64.encodeToString(buffer, Base64.NO_WRAP)
+					: Base64.encodeToString(Arrays.copyOfRange(buffer, 0, n), Base64.NO_WRAP)
+				const piece = base64Decode(encoded)
+				if (piece == null) {
+					if (this.gen == gMicGen) deliverError('read-failed')
+					break
+				}
+				const frames = assembler.push(piece!)
+				for (let i = 0; i < frames.length; i++) {
+					if (!running.get()) break
+					gSequence = gSequence + 1
+					const frame: MicPcmFrame = {
+						data: frames[i],
+						sampleRate: opt.sampleRate,
+						channels: opt.channels,
+						bitsPerSample: opt.bitsPerSample,
+						sequence: gSequence,
+						timestampMs: SystemClock.elapsedRealtime().toInt(),
+					}
+					if (this.gen == gMicGen && gFrameCb != null) {
+						gMainHandler.post(new MicFrameDelivery(frame, gFrameCb!, this.gen))
+					}
+				}
+			}
+		} catch (e) {
+			if (this.gen == gMicGen) deliverError('read-failed')
+		} finally {
+			try { record.stop() } catch (e2) { /* 静默：外部已先行 stop */ }
+			try { record.release() } catch (e3) { /* 静默：release 幂等 */ }
+			// 旧代次不碰全局：新 tap 会话的 gRecord 不能被迟到收尾清掉
+			if (this.gen == gMicGen) gRecord = null
+			running.set(false)
+		}
+	}
+}
+
+/* ================================================================
+ * 端侧流式 ASR：sherpa-onnx OnlineRecognizer（LX-FM 已验证参数集）
+ *   - zipformer-zh-14M int8 模型，磁盘绝对路径加载（assetManager=null，
+ *     走 newFromFile，防 newFromAsset native abort）。
+ *   - 解码跑在独立单线程（LinkedBlockingQueue + take 阻塞），
+ *     防止 native mutex 并发崩溃；文本/错误经主线程 Handler 回调。
+ *   - modelType 留空：由 ONNX 元数据自适应架构（防写死缺 attention_dims
+ *     抛异常 SIGABRT）。
+ *   - 端点断句：0.45s 换气断句 + 6s 强制断句（LX-FM 敏捷逐行同参）。
+ *   - 模型完整性由服务层下载时按固定 SHA256 校验（本层只认磁盘文件）。
+ * ================================================================ */
+
+let gAsrRecognizer: OnlineRecognizer | null = null
+let gAsrStream: OnlineStream | null = null
+let gAsrQueue: ArrayBlockingQueue<MicPcmFrame> | null = null
+let gAsrRunning: AtomicBoolean | null = null
+let gAsrThread: Thread | null = null
+/** 会话代次：start/stop 各自递增，worker 迟到事件按代次丢弃，防跨会话串音 */
+let gAsrGen = 0
+/** 本 ASR 会话是否拥有当前 mic tap（只停自己启动的采集） */
+let gAsrOwnsMicTap = false
+let gAsrTextCb: AsrTextCallback | null = null
+let gAsrErrorCb: MicErrorCallback | null = null
+let gAsrLibTried = false
+
+/** UTS number → kotlin Float（EndpointRule 需要 Float 参数） */
+function f32(v: number) {
+	return v.toFloat()
+}
+
+class AsrTextDelivery implements Runnable {
+	private line: string
+	private isFinal: boolean
+	private cb: AsrTextCallback
+	private gen: number
+	constructor(line: string, isFinal: boolean, cb: AsrTextCallback, gen: number) {
+		this.line = line
+		this.isFinal = isFinal
+		this.cb = cb
+		this.gen = gen
+	}
+	run(): void {
+		if (this.gen == gAsrGen) this.cb(this.line, this.isFinal)
+	}
+}
+
+class AsrErrorDelivery implements Runnable {
+	private message: string
+	private cb: MicErrorCallback
+	private gen: number
+	// 终局标记：本次会话自身失败（如 mic 读失败→自停）的错误必须送达调用方；
+	// 非终局错误仍按代次过滤，旧会话迟到错误不串扰新会话回调。
+	private terminal: boolean
+	constructor(message: string, cb: MicErrorCallback, gen: number, terminal: boolean) {
+		this.message = message
+		this.cb = cb
+		this.gen = gen
+		this.terminal = terminal
+	}
+	run(): void {
+		// terminal 携带构造时捕获的本会话 cb，迟到也不会投给新会话回调；
+		// 代次门只拦非终局的旧会话残留（decode 迟到 asr-failed 等）。
+		if (this.terminal || this.gen == gAsrGen) this.cb(this.message)
+	}
+}
+
+class AsrDecodeTask implements Runnable {
+	private gen: number
+	// 会话资源构造时定格（同 MicCaptureTask）：防快速 stop→start 时旧任务
+	// 在 run() 里读到新会话的 recognizer/stream/queue 并误用/误释放（UAF），
+	// 也防旧任务错误地把新会话 running 置 false。
+	private recognizer: OnlineRecognizer | null
+	private stream: OnlineStream | null
+	private queue: ArrayBlockingQueue<MicPcmFrame> | null
+	private running: AtomicBoolean | null
+	constructor(gen: number) {
+		this.gen = gen
+		this.recognizer = gAsrRecognizer
+		this.stream = gAsrStream
+		this.queue = gAsrQueue
+		this.running = gAsrRunning
+	}
+	run(): void {
+		const recognizer = this.recognizer
+		const stream = this.stream
+		const queue = this.queue
+		const running = this.running
+		if (recognizer == null || stream == null || queue == null || running == null) return
+		let lastText = ''
+		try {
+			for (;;) {
+				const frame = queue.take()
+				if (!running.get()) break
+				if (frame.data.length == 0) break
+				// sherpa JNI 真实签名 acceptWaveform(float[], int)：用原生 FloatArray 直连，
+				// 不经 dcloud 桥的 Float32Array 视图转换（元素写/索引显式 toInt/toFloat）。
+				const sampleCount = frame.data.length / 2
+				const samples = new FloatArray(sampleCount.toInt())
+				for (let i = 0; i < sampleCount; i++) {
+					let v = frame.data[i * 2] | (frame.data[i * 2 + 1] << 8)
+					if (v >= 32768) v = v - 65536
+					samples[i.toInt()] = (v / 32768.0).toFloat()
+				}
+				stream.acceptWaveform(samples, frame.sampleRate.toInt())
+				while (recognizer.isReady(stream)) {
+					recognizer.decode(stream)
+				}
+				const result = recognizer.getResult(stream)
+				const text = result.text.trim()
+				if (text.length > 0 && text != lastText) {
+					lastText = text
+					if (gAsrTextCb != null && this.gen == gAsrGen) gMainHandler.post(new AsrTextDelivery(text, false, gAsrTextCb!, this.gen))
+				}
+				if (recognizer.isEndpoint(stream)) {
+					const finalResult = recognizer.getResult(stream)
+					const raw = finalResult.text.trim()
+					if (raw.length > 0 && gAsrTextCb != null && this.gen == gAsrGen) {
+						gMainHandler.post(new AsrTextDelivery(raw, true, gAsrTextCb!, this.gen))
+					}
+					recognizer.reset(stream)
+					lastText = ''
+				}
+			}
+		} catch (e) {
+			// 运行中被打断属正常停流；仍在运行且代次未变才算真实引擎故障
+			if (running.get()) {
+				running.set(false)
+				// 非终局：用户并发停流时按代次静默丢弃
+				if (this.gen == gAsrGen && gAsrErrorCb != null) gMainHandler.post(new AsrErrorDelivery('asr-failed', gAsrErrorCb!, this.gen, false))
+			}
+		} finally {
+			// worker 独占单次释放：stop 只置位+打断+清引用，native release 全部在本线程完成，
+			// 防止调用线程在 JNI 解码进行中 release 造成 use-after-free；release 幂等容错重复。
+			try { stream.release() } catch (e2) { /* 静默：release 幂等 */ }
+			try { recognizer.release() } catch (e3) { /* 静默：同上 */ }
+		}
+	}
+}
+
+/** 端侧 ASR 引擎在本平台已编译可用（模型是否已安装由服务层负责） */
+export function asrEngineSupported(): boolean {
+	return true
+}
+
+/**
+ * 用 16 kHz 单声道 PCM 启动流式字幕解码。
+ * modelDir 须含 4 个模型文件（encoder/decoder/joiner/tokens，文件名与 LX-FM 一致）。
+ * 麦克风输入在加载模型前检查录音权限。播放器输入使用应用内部的 PCM。
+ */
+function asrEngineStart(modelDir: string, onText: AsrTextCallback, onError: MicErrorCallback, usesMicrophone: boolean): boolean {
+	if (PlaybackCaptionEngine.active()) {
+		onError('asr-busy')
+		return false
+	}
+	if (gAsrRunning != null && gAsrRunning!.get()) return false
+	if (modelDir.length == 0) {
+		onError('asr-model-unconfigured')
+		return false
+	}
+	if (usesMicrophone) {
+		const activity = UTSAndroid.getUniActivity()
+		if (activity == null) {
+			onError('start-failed')
+			return false
+		}
+		if (Build.VERSION.SDK_INT >= 23 && !UTSAndroid.checkSystemPermissionGranted(activity, [MIC_PERMISSION])) {
+			onError('permission')
+			return false
+		}
+	}
+	try {
+		const resolvedDir = nativeFilePath(modelDir)
+		const dir = resolvedDir.endsWith('/') ? resolvedDir.substring(0, resolvedDir.length - 1) : resolvedDir
+		if (!gAsrLibTried) {
+			// AAR 自带 libsherpa-onnx-jni.so；显式 load 一次，失败由下方构造兜底报错
+			try { System.loadLibrary('sherpa-onnx-jni') } catch (e2) { /* 静默：已加载或由绑定类自加载 */ }
+			gAsrLibTried = true
+		}
+		const feat = new FeatureConfig()
+		feat.sampleRate = 16000
+		feat.featureDim = 80
+		const trans = new OnlineTransducerModelConfig()
+		trans.encoder = dir + '/encoder-epoch-99-avg-1.int8.onnx'
+		trans.decoder = dir + '/decoder-epoch-99-avg-1.onnx'
+		trans.joiner = dir + '/joiner-epoch-99-avg-1.int8.onnx'
+		const model = new OnlineModelConfig()
+		model.transducer = trans
+		model.tokens = dir + '/tokens.txt'
+		model.numThreads = 2
+		model.provider = 'cpu'
+		model.modelType = ''
+		model.debug = false
+		const endpoint = new EndpointConfig()
+		endpoint.rule1 = new EndpointRule(false, f32(1.2), f32(0.0))
+		endpoint.rule2 = new EndpointRule(true, f32(0.45), f32(0.0))
+		endpoint.rule3 = new EndpointRule(false, f32(0.0), f32(6.0))
+		const config = new OnlineRecognizerConfig()
+		config.featConfig = feat
+		config.modelConfig = model
+		config.endpointConfig = endpoint
+		config.enableEndpoint = true
+		config.decodingMethod = 'greedy_search'
+		const recognizer = new OnlineRecognizer(null, config)
+		const stream = recognizer.createStream()
+		// 有界队列（64 帧 ≈ 6.4s）：解码落后时丢帧保延迟，绝不回压 main/PCM 回调线程
+		const queue = new ArrayBlockingQueue<MicPcmFrame>(64)
+		const running = new AtomicBoolean(true)
+		gAsrRecognizer = recognizer
+		gAsrStream = stream
+		gAsrQueue = queue
+		gAsrRunning = running
+		gAsrTextCb = onText
+		gAsrErrorCb = onError
+		gAsrGen = gAsrGen + 1
+		const thread = new Thread(new AsrDecodeTask(gAsrGen))
+		gAsrThread = thread
+		thread.start()
+		return true
+	} catch (e) {
+		gAsrRecognizer = null
+		gAsrStream = null
+		gAsrQueue = null
+		gAsrRunning = null
+		gAsrTextCb = null
+		gAsrErrorCb = null
+		onError('asr-init-failed')
+		return false
+	}
+}
+
+/** 流式实时字幕（麦克风源）：引擎 + 内部 16k mono mic tap（帧直接入解码队列） */
+@UTSJS.keepAlive
+export function asrStartStream(modelDir: string, onText: AsrTextCallback, onError: MicErrorCallback): boolean {
+	if (!asrEngineStart(modelDir, onText, onError, true)) return false
+	// 内部同步成败版：busy/权限/初始化失败在启动点同步可知；
+	// 具体错误码已由 tap 的 onError 回调（上方 wrapper）上报，这里只补收尾，不重复报错。
+	const started = micStartPcmTapInternal(
+		normalizeTapOptions(16000, 1, 16, 100),
+		(frame: MicPcmFrame) => {
+			if (frame.sampleRate == 16000 && frame.channels == 1) {
+				asrAcceptPcmFrame(frame)
+			}
+		},
+		(message: string) => {
+			// 终局错误：本会话因 mic 失败终止，必须送达；紧随的自停会递增代次，
+			// 若无 terminal 逃逸门该错误会被自己的代次门吞掉（静默停流，调用方不知情）。
+			if (gAsrErrorCb != null) gMainHandler.post(new AsrErrorDelivery(message, gAsrErrorCb!, gAsrGen, true))
+			asrStopStream()
+		}
+	)
+	if (!started) {
+		asrStopStream()
+		return false
+	}
+	gAsrOwnsMicTap = true
+	return true
+}
+
+/** 流式实时字幕（播放源）：只起引擎，PCM 由外部经 asrAcceptPcmFrame 喂入（与 mic 解耦） */
+@UTSJS.keepAlive
+export function asrStartPlaybackStream(modelDir: string, onText: AsrTextCallback, onError: MicErrorCallback): boolean {
+	return asrEngineStart(modelDir, onText, onError, false)
+}
+
+@UTSJS.keepAlive
+export function asrStartNativePlaybackStream(modelDir: string, onText: AsrTextCallback, onError: MicErrorCallback, onStatus: (status: string) => void): boolean {
+	if (asrStreamActive()) {
+		onError('asr-busy')
+		return false
+	}
+	if (modelDir.length == 0) {
+		onError('asr-model-unconfigured')
+		return false
+	}
+	return PlaybackCaptionEngine.start(nativeFilePath(modelDir), onText, onError, onStatus)
+}
+
+/** 喂入一帧 16k mono 16bit PCM（播放 tap 经服务层重采样后调用）；非活跃返回 false */
+export function asrAcceptPcmFrame(frame: MicPcmFrame): boolean {
+	const running = gAsrRunning
+	const queue = gAsrQueue
+	if (running == null || queue == null || !running.get()) return false
+	if (frame.data.length == 0) return false
+	// offer 非阻塞：满时丢最旧帧再试，绝不阻塞 main/PCM 回调线程
+	let ok = queue.offer(frame)
+	if (!ok) {
+		queue.poll()
+		ok = queue.offer(frame)
+	}
+	return ok
+}
+
+/* ============ 文件工具（模型下载/校验用；java.io 原生实现，元素级不碰 ByteArray） ============ */
+
+// uni.env 与 downloadFile 返回的 unifile:// 路径须先转换，不能原样交给 java.io/Sherpa。
+function nativeFilePath(path: string): string {
+	return path.startsWith('/') ? path : UTSAndroid.convert2AbsFullPath(path)
+}
+
+export function ensureDir(path: string): boolean {
+	try {
+		const f = new File(nativeFilePath(path))
+		return f.isDirectory() || f.mkdirs()
+	} catch (e) {
+		return false
+	}
+}
+
+export function renameFile(from: string, to: string): boolean {
+	try {
+		return new File(nativeFilePath(from)).renameTo(new File(nativeFilePath(to)))
+	} catch (e) {
+		return false
+	}
+}
+
+/** 文件 SHA-256（base64 输出，避免 ByteArray 元素访问；与 core sha256 互证口径在服务层） */
+export function fileSha256B64(path: string): string {
+	try {
+		const md = MessageDigest.getInstance('SHA-256')
+		const input = new FileInputStream(nativeFilePath(path))
+		const buf = new ByteArray(65536)
+		for (;;) {
+			const n = input.read(buf)
+			if (n < 0) break
+			md.update(buf, 0, n)
+		}
+		try { input.close() } catch (e2) { /* 静默：close 失败不影响摘要 */ }
+		return Base64.encodeToString(md.digest(), Base64.NO_WRAP)
+	} catch (e) {
+		return ''
+	}
+}
+
+/**
+ * 停止流式识别：置位 + 代次递增 + 断采集 + 哨兵/打断唤醒解码线程。
+ * native stream/recognizer 的 release 由解码线程 finally 单次完成——
+ * 调用线程（main/页面）绝不触碰可能正被 JNI 使用的 native 对象。
+ */
+export function asrStopStream(): void {
+	PlaybackCaptionEngine.stop()
+	const running = gAsrRunning
+	if (running == null) return
+	running.set(false)
+	gAsrGen = gAsrGen + 1
+	// ASR 只停止自己拥有的 mic 输入；识曲等其它 tap 消费者不受影响
+	if (gAsrOwnsMicTap) {
+		gAsrOwnsMicTap = false
+		micStopPcmTap()
+	}
+	const queue = gAsrQueue
+	if (queue != null) {
+		const sentinel: MicPcmFrame = {
+			data: new Uint8Array(0),
+			sampleRate: 16000,
+			channels: 1,
+			bitsPerSample: 16,
+			sequence: 0,
+			timestampMs: 0,
+		}
+		try { queue.offer(sentinel) } catch (e) { /* 静默：worker 已退出或正被打断 */ }
+	}
+	const t = gAsrThread
+	if (t != null) {
+		try { t.interrupt() } catch (e2) { /* 静默：线程已自然结束 */ }
+	}
+	// 清引用交给 GC；旧 worker 手里是自己的局部引用 + 旧代次，迟到文本按 gen 隔离
+	gAsrRecognizer = null
+	gAsrStream = null
+	gAsrQueue = null
+	gAsrRunning = null
+	gAsrThread = null
+	gAsrTextCb = null
+	gAsrErrorCb = null
+}
+
+export function asrStreamActive(): boolean {
+	return PlaybackCaptionEngine.active() || (gAsrRunning != null && gAsrRunning!.get())
+}
+
+/** 模型目录四文件是否齐备（服务层下载完成后的落点检查；不做内容校验，SHA256 在下载时验） */
+export function asrModelFilesReady(modelDir: string): boolean {
+	if (modelDir.length == 0) return false
+	try {
+		const resolvedDir = nativeFilePath(modelDir)
+		const dir = resolvedDir.endsWith('/') ? resolvedDir.substring(0, resolvedDir.length - 1) : resolvedDir
+		const names = ['encoder-epoch-99-avg-1.int8.onnx', 'decoder-epoch-99-avg-1.onnx', 'joiner-epoch-99-avg-1.int8.onnx', 'tokens.txt']
+		for (let i = 0; i < names.length; i++) {
+			const f = new File(dir + '/' + names[i])
+			if (!f.exists() || f.length().toInt() == 0) return false
+		}
+		return true
+	} catch (e) {
+		return false
+	}
+}
+
+@UTSJS.keepAlive
+export function fingerprintSongBase64Async(
+	pcmBase64: string,
+	sampleRate: number,
+	channels: number,
+	onReady: (uri: string, sampleMs: number, peakCount: number) => void,
+	onError: (message: string) => void
+): void {
+	generateSongFingerprint(pcmBase64, sampleRate, channels, onReady, onError)
+}
+
+export function cancelSongFingerprintTask(): void {
+	cancelSongFingerprint()
+}
+
+export function buildSongWavBase64(pcmBase64: string, sampleRate: number, channels: number): string {
+	if (sampleRate < 8000 || sampleRate > 192000 || Math.floor(sampleRate) != sampleRate ||
+		channels < 1 || channels > 8 || Math.floor(channels) != channels) return ''
+	const pcm = base64Decode(pcmBase64)
+	if (pcm == null || pcm.length % (channels * 2) != 0) return ''
+	return base64Encode(buildWavBytes(pcm, sampleRate, channels, 16))
+}

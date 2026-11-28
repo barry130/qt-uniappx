@@ -1,0 +1,153 @@
+/**
+ * qt-audio-recognition iOS 端实现。
+ * 麦克风连续 PCM tap（AVAudioEngine）+ 端侧流式字幕（SFSpeechRecognizer
+ * requiresOnDeviceRecognition）的原生细节在 QtIOSRecognition.swift，由
+ * HBuilderX 的 Swift 混编机制随插件编译；本文件只做契约换算：
+ * base64 帧字节 ↔ MicPcmFrame（与 embed-bytes 同一条已验证字节通道）。
+ * 系统 locale 不支持端侧识别时 asrEngineSupported() 恒 false，
+ * 不用云转写顶替。核心纯逻辑经本文件重导出保持三端同构。
+ */
+
+import type { MicTapOptions, MicPcmFrame, MicFrameCallback, MicErrorCallback, MicPermissionCallback, AsrTextCallback } from '../interface.uts'
+export { MicTapOptions, MicPcmFrame, MicFrameCallback, MicErrorCallback, MicPermissionCallback, AsrTextCallback } from '../interface.uts'
+export { buildWavHeader, PcmFrameAssembler, ShazamSignature, sha256 } from '../audio-recognition-core.uts'
+import { base64Decode as base64DecodeImpl } from '../audio-recognition-core.uts'
+import { isHttpUrl as isHttpUrlImpl, maskSecret as maskSecretImpl, base64Encode as base64EncodeImpl, fingerprintPcm16 as fingerprintPcm16Impl, preprocessResampleMono16k as preprocessResampleMono16kImpl, buildWavBytes as buildWavBytesImpl, normalizeTapOptions as normalizeTapOptionsImpl } from '../audio-recognition-core.uts'
+import type { ShazamSignature } from '../audio-recognition-core.uts'
+/** iOS JS 代理只导出门面显式函数（export…from 整行被丢弃），运行时消费符号一律显式包装转发共享 core */
+export function isHttpUrl(u: string): boolean { return isHttpUrlImpl(u) }
+export function maskSecret(secret: string): string { return maskSecretImpl(secret) }
+export function base64Encode(bytes: Uint8Array): string { return base64EncodeImpl(bytes) }
+export function base64Decode(text: string): Uint8Array { return base64DecodeImpl(text) }
+export function fingerprintPcm16(pcm: Uint8Array): ShazamSignature { return fingerprintPcm16Impl(pcm) }
+export function preprocessResampleMono16k(pcm: Uint8Array, srcRate: number, srcChannels: number): Uint8Array { return preprocessResampleMono16kImpl(pcm, srcRate, srcChannels) }
+export function buildWavBytes(pcm: Uint8Array, sampleRate: number, channels: number, bitsPerSample: number): Uint8Array { return buildWavBytesImpl(pcm, sampleRate, channels, bitsPerSample) }
+export function normalizeTapOptions(sampleRate: number, channels: number, bitsPerSample: number, frameMs: number): MicTapOptions { return normalizeTapOptionsImpl(sampleRate, channels, bitsPerSample, frameMs) }
+
+let micFrameCb: MicFrameCallback | null = null
+let micErrorCb: MicErrorCallback | null = null
+let micChannels = 1
+let micBits = 16
+
+/** iOS 13+ AVAudioEngine 恒可用；真实失败发生在 start（权限/busy）时经 onError 上报 */
+export function micCaptureSupported(): boolean {
+	return QtIOSRecognition.shared.micCaptureSupported()
+}
+
+export function micEnsurePermission(onGranted: MicPermissionCallback): void {
+	if (onGranted == null) return
+	QtIOSRecognition.shared.micEnsurePermission((granted: boolean) => {
+		onGranted(granted)
+	})
+}
+
+export function micTapActive(): boolean {
+	return QtIOSRecognition.shared.micTapActive()
+}
+
+export function micStartPcmTap(options: MicTapOptions, onFrame: MicFrameCallback, onError: MicErrorCallback): void {
+	if (onFrame == null || onError == null) return
+	if (micTapActive()) {
+		onError('busy')
+		return
+	}
+	const norm = normalizeTapOptions(options.sampleRate, options.channels, options.bitsPerSample, options.frameMs)
+	micFrameCb = onFrame
+	micErrorCb = onError
+	micChannels = norm.channels
+	micBits = norm.bitsPerSample
+	let failed = false
+	const ok = QtIOSRecognition.shared.micStartPcmTap(norm.sampleRate, norm.channels, norm.bitsPerSample, norm.frameMs, (payload: string, sampleRate: number, sequence: number, timestampMs: number) => {
+		// Swift 侧帧字节经 base64 过桥；core 的 base64Decode 与 embed-bytes 同源实现
+		const bytes = base64Decode(payload)
+		const frame: MicPcmFrame = {
+			data: bytes,
+			sampleRate: sampleRate,
+			channels: micChannels,
+			bitsPerSample: micBits,
+			sequence: sequence,
+			timestampMs: timestampMs,
+		}
+		const cb = micFrameCb
+		if (cb != null) cb!(frame)
+	}, (message: string) => {
+		failed = true
+		const cb = micErrorCb
+		if (cb != null) cb!(message)
+	})
+	if (!ok) {
+		micFrameCb = null
+		micErrorCb = null
+		if (!failed) onError('start-failed')
+	}
+}
+
+export function micStopPcmTap(): void {
+	QtIOSRecognition.shared.micStopPcmTap()
+	micFrameCb = null
+	micErrorCb = null
+}
+
+/** 系统 locale 的端侧能力位（supportsOnDeviceRecognition）：不满足即 false，不用云转写顶替 */
+export function asrEngineSupported(): boolean {
+	return QtIOSRecognition.shared.asrEngineSupported()
+}
+
+/** mic 源流式字幕：iOS 走系统端侧模型（modelDir 参数不适用），内部 16k/mono/100ms tap 直喂识别 */
+export function asrStartStream(modelDir: string, onText: AsrTextCallback, onError: MicErrorCallback): boolean {
+	if (onText == null || onError == null) return false
+	if (!asrEngineSupported()) {
+		onError('asr-unsupported')
+		return false
+	}
+	return QtIOSRecognition.shared.asrStart((line: string, isFinal: boolean) => {
+		onText(line, isFinal)
+	}, (message: string) => {
+		onError(message)
+	}, true)
+}
+
+/** 播放源：只起引擎，PCM 由外部经 asrAcceptPcmFrame 喂入（与 mic 解耦） */
+export function asrStartPlaybackStream(modelDir: string, onText: AsrTextCallback, onError: MicErrorCallback): boolean {
+	if (onText == null || onError == null) return false
+	if (!asrEngineSupported()) {
+		onError('asr-unsupported')
+		return false
+	}
+	return QtIOSRecognition.shared.asrStart((line: string, isFinal: boolean) => {
+		onText(line, isFinal)
+	}, (message: string) => {
+		onError(message)
+	}, false)
+}
+
+/** 喂入一帧 16k/mono/16bit PCM（服务层重采样后调用）；非活跃返回 false */
+export function asrAcceptPcmFrame(frame: MicPcmFrame): boolean {
+	if (frame.data.length == 0) return false
+	return QtIOSRecognition.shared.asrAcceptPcmFrame(base64Encode(frame.data), frame.sampleRate)
+}
+
+export function asrStopStream(): void {
+	QtIOSRecognition.shared.asrStop()
+}
+
+export function asrStreamActive(): boolean {
+	return QtIOSRecognition.shared.asrStreamActive()
+}
+
+/** iOS 走系统端侧模型：目录为空（未设置下载目录）即就绪；下载式模型目录不适用，恒 false */
+export function asrModelFilesReady(modelDir: string): boolean {
+	return QtIOSRecognition.shared.asrModelFilesReady(modelDir)
+}
+
+export function ensureDir(path: string): boolean {
+	return QtIOSRecognition.shared.ensureDir(path)
+}
+
+export function renameFile(from: string, to: string): boolean {
+	return QtIOSRecognition.shared.renameFile(from, to)
+}
+
+export function fileSha256B64(path: string): string {
+	return QtIOSRecognition.shared.fileSha256B64(path)
+}

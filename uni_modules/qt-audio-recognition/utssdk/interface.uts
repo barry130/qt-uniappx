@@ -1,0 +1,47 @@
+/**
+ * qt-audio-recognition 接口类型定义
+ * 供各平台 index.uts 与前端页面（services/audio-recognition.ts）共同引用
+ *
+ * 契约：本模块负责三端原生音频三件事——
+ *   - 连续 PCM tap（麦克风采集，固定时长帧流，供应商无关：歌曲识曲、实时语音字幕都消费它）
+ *   - 端侧流式 ASR：Android 走 sherpa-onnx 下载式 Zipformer 中文模型；iOS 走 SFSpeechRecognizer 系统端侧（目录口径为空串）；HarmonyOS 走系统离线模型。播放源经 asrStartPlaybackStream + asrAcceptPcmFrame 喂入，与麦克风采集解耦。
+ *   - 运行时权限检查/申请与平台能力位（Android/iOS/Harmony 真实现；Web/其余平台显式 false 存根，服务层门控降级）。
+ * 识曲供应商缝仍在服务层（可选 profile/密钥）；未配置时服务层用内置 Shazam 指纹默认链（amp.shazam.com，无密钥）。错误码以 mic- / asr- 前缀区分采集与识别。
+ */
+
+/**
+ * 连续 PCM tap 的采集参数（原生层调用 normalizeTapOptions 归一后再使用）。
+ * bitsPerSample 目前固定 16（PCM16）；frameMs 决定每帧时长（20..1000ms）。
+ */
+export type MicTapOptions = {
+	sampleRate: number,
+	channels: number,
+	bitsPerSample: number,
+	frameMs: number,
+}
+
+/**
+ * 一帧采集好的 16bit 小端 PCM：
+ *   - data        : 帧字节（frameMs 毫秒的音频，长度 = sampleRate*channels*2*frameMs/1000）
+ *   - sequence    : 帧序号（同一次 tap 会话内从 1 递增，便于丢帧检测）
+ *   - timestampMs : 采集时刻（SystemClock.elapsedRealtime()，单调时钟）
+ */
+export type MicPcmFrame = {
+	data: Uint8Array,
+	sampleRate: number,
+	channels: number,
+	bitsPerSample: number,
+	sequence: number,
+	timestampMs: number,
+}
+
+/** 帧回调（主线程回调；实时字幕/识别采集方在服务层注册） */
+export type MicFrameCallback = (frame: MicPcmFrame) => void
+
+/** 采集错误回调（message 为机器可读的错误码：permission / busy / start-failed / read-failed / platform-unsupported） */
+export type MicErrorCallback = (message: string) => void
+
+/** 权限申请结果回调（true 已授权） */
+export type AsrTextCallback = (line: string, isFinal: boolean) => void
+
+export type MicPermissionCallback = (granted: boolean) => void

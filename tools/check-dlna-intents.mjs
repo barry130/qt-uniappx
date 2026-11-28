@@ -35,11 +35,12 @@ function setup() {
     }
   }
   const context = vm.createContext({
-    console, Work, MediaResource,
+    console, Work, MediaResource, SystemClock: { elapsedRealtime: () => ({ toDouble: () => 100000 }) }, Thread: { sleep() {} },
+    Log: { i() {} }, playStartDeadlineMs: 0,
     sessionEpoch: new Epoch(), mediaEpoch: new Epoch(),
     playIntentEpoch: new Epoch(), seekEpoch: new Epoch(), volumeEpoch: new Epoch(),
     currentDevice: { id: "test", ip: "192.168.1.2", canSeek: true, canVolume: true, minVolume: 0, maxVolume: 100, protocols: "http-get:*:audio/mpeg:*" },
-    currentItem: null, currentResourceUri: "", requestedStartMs: 0,
+    currentItem: null, currentResourceUri: "", retiringResourceUri: "", mediaSwitchDeadlineMs: 0, requestedStartMs: 0,
     resolveTimeout: null, refreshUsed: false, playIntent: new AtomicBoolean(false), manualStop: false,
     observedPlaying: false, previousTransport: "", pollFailures: 0, pollRunning: false,
     playingPositionMs: 0, playingAt: 0, playingUri: '', playingSession: -1, playingGeneration: -1,
@@ -57,7 +58,7 @@ function setup() {
     notify() {}, acquireLocks() {}, releaseLocks() {}, closeMediaServer() {},
     mediaBase: () => "http://192.168.1.1:1234",
     probe: () => context.probeHook?.(),
-    soap: (_renderer, action) => { effects.push(action); context.soapHook?.(action); return { find: () => null }; },
+    soap: (_renderer, action) => { effects.push(action); context.soapHook?.(action); return { find: name => name === 'CurrentTransportState' ? { text: 'STOPPED' } : null }; },
     fail: (_session, _generation, error) => { context.publicState.phase = "error"; context.publicState.error = error; },
   });
   vm.runInContext(compile(protocol) + "\n" + compile(footer) + "\nschedulePoll = () => {};\nglobalThis.api = { dlnaLoad, dlnaResolveDone, dlnaStop, dlnaPause, dlnaPlay, dlnaSetVolume, dlnaDisconnect };", context);

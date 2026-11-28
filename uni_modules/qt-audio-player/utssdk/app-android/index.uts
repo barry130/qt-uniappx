@@ -12,6 +12,8 @@
 import type { AudioPlayerVoidCallback, AudioPlayerTimeCallback, AudioPlayerErrorCallback, AudioPlayerStateCallback, EnsureNotificationPermission, AudioPlaylistItem, AudioResolveRequestCallback, AudioTrackChangedCallback, AudioRatingRequestCallback } from '../interface.uts'
 import { parseCarLyric, carLyricAt, carLyricFields, nextCarLyricDelay } from '../car-lyric.uts'
 import type { CarLyricLine } from '../car-lyric.uts'
+import { radioPlay, radioPause, radioResume, radioDestroy, radioSetVolume, radioPlaybackState } from './broadcast.uts'
+import { QtTapRenderersFactory, isPlayerPcmTapAvailable, subscribePlayerPcm } from './pcm-tap.uts'
 import type { AudioDlnaDevice, AudioDlnaState, AudioDlnaDiscoverCallback, AudioDlnaStateCallback, AudioDlnaResolveCallback } from '../interface.uts'
 import { dlnaActive, dlnaState, dlnaPositionMs, dlnaDiscover, dlnaConnect, dlnaDisconnect, dlnaOnState, dlnaOnResolve, dlnaOnNativeState, dlnaOnEnded, dlnaResolveDone, dlnaResolveFailed, dlnaPlay, dlnaPause, dlnaStop, dlnaSeek, dlnaSetVolume } from './dlna.uts'
 import { DlnaSessionPlayer, dlnaPlayerHooks, dlnaPlayerSetPlaylist, dlnaPlayerPlayIndex, dlnaPlayerSyncTimeline, dlnaPlayerCurrentMediaId, dlnaPlayerTimelineSize, dlnaPlayerIntendingToPlay } from './dlna-player.uts'
@@ -2001,7 +2003,8 @@ let gLoudnessEnhancer: LoudnessEnhancer | null = null
 
 /** 按当前设置构建 RenderersFactory（浮点输出 / 解码器偏好都挂在这里） */
 function buildQtRenderersFactory(appContext: Context): DefaultRenderersFactory {
-  const rf = new DefaultRenderersFactory(appContext)
+  // QtTapRenderersFactory 继承 DefaultRenderersFactory，只是多注入 PCM tap；其余行为不变
+  const rf = new QtTapRenderersFactory(appContext)
   if (gFloatOutput) {
     // float 输出 + 让音频输出自己处理倍速（避免 Sonic 重采样在非 1.0x 时的音染）。
     // 两个开关写的是不同字段，缺一不可（2026-11-02 审阅：只留下面一行会让「32bit 浮点输出」
@@ -2059,6 +2062,26 @@ function releaseLoudnessEnhancer(): void {
     // 静默：释放失败交给 GC
   }
   gLoudnessEnhancer = null
+}
+
+/* ================================================================
+ * 播放 PCM tap：渲染器输出（1x 原始解码 PCM）经 ForwardingAudioSink 透明包装采样。
+ * 用途：端侧播放字幕（qt-audio-recognition ASR）等消费方经 playerPcmSubscribe 订阅。
+ * 帧格式：int16 LE（源为 float32 时在 tap 内夹紧转 int16），采样率/声道随当前曲目；
+ * 非 float/int16 编码（含 offload/encoded）不入 tap。字幕同步沿用既有业务 epoch，不含 UI 物理延迟。
+ * ================================================================ */
+
+type PlayerPcmTapCallback = (data: Uint8Array, sampleRate: number, channels: number) => void
+
+/** 本平台是否支持播放 PCM tap（Media3 解码后帧流） */
+export function playerPcmTapSupported(): boolean {
+	return isPlayerPcmTapAvailable()
+}
+
+/** 订阅播放 PCM 帧（cb 传 null 取消订阅）。同一时刻单订阅者 */
+@UTSJS.keepAlive
+export function playerPcmSubscribe(cb: PlayerPcmTapCallback | null): boolean {
+	return subscribePlayerPcm(cb)
 }
 
 /**
@@ -3908,3 +3931,14 @@ export function audioSetPitch(semitones: number): void {
   const mp = gMediaPlayer
   if (mp != null && !dlnaActive()) applySpeed(mp)
 }
+
+// Broadcasts use a separate Media3 player without changing the music MediaSession.
+@UTSJS.keepAlive
+export function audioBroadcastPlay(url: string, volume: number, onState: (state: string) => void, onError: (detail: string) => void): void {
+  radioPlay(url, volume, onState, onError)
+}
+export function audioBroadcastPause(): void { radioPause() }
+export function audioBroadcastResume(): void { radioResume() }
+export function audioBroadcastDestroy(): void { radioDestroy() }
+export function audioBroadcastSetVolume(volume: number): void { radioSetVolume(volume) }
+export function audioBroadcastState(): string { return radioPlaybackState() }
