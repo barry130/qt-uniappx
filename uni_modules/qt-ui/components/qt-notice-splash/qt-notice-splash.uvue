@@ -1,15 +1,14 @@
 <template>
   <view v-if="notice != null" class="nts-mask qt-tv-skip" :style="maskStyle" @click="onMaskTap">
     <view ref="tvPanel" class="nts-card qt-tv-skip" :class="layout.isWide ? 'nts-card-wide' : ''" :style="cardStyle" @click.stop>
+      <QtPopupScroll :content-key="notice!.title + ':' + notice!.content">
+      <view class="nts-inner" :class="layout.isWide ? 'nts-inner-wide' : ''">
       <view v-if="hasTitle && !tv.enabled" class="nts-title-wrap" :class="layout.isWide ? 'nts-title-wrap-wide' : ''">
         <text class="nts-title" :class="layout.isWide ? 'nts-title-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(34, 20) + tvLine(20)">{{ notice!.title }}</text>
       </view>
-      <scroll-view
+      <view
         v-if="hasContent || (tv.enabled && hasTitle)"
-        class="nts-content qt-tv-scroll"
-        direction="vertical"
-        :show-scrollbar="false"
-        :style="contentStyle"
+        class="nts-content"
       >
         <text v-if="tv.enabled && hasTitle" class="nts-title nts-title-wide" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(34, 20) + tvLine(20) + 'margin-bottom:12px;'">{{ notice!.title }}</text>
         <QtRichText
@@ -19,7 +18,7 @@
           :line-height="1.7"
           align="left"
         />
-      </scroll-view>
+      </view>
       <view class="nts-actions" :style="tvActionsStyle">
         <view class="nts-btn nts-btn-primary" data-qt-tv-id="notice-know" :class="layout.isWide ? 'nts-btn-wide' : ''" :style="'background-color:' + themeStore.skin.accent + ';' + tvPrimaryStyle" @click="onKnow">
           <text class="nts-btn-text-primary" :class="layout.isWide ? 'nts-btn-text-wide' : ''" :style="('color:' + themeStore.skin.onAccent + ';') + qtFontDual(26, 15) + tvLine(15)">我知道了</text>
@@ -32,12 +31,16 @@
           <text class="nts-check-text" :class="layout.isWide ? 'nts-check-text-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(24, 13) + tvLine(13)">今天不显示</text>
         </view>
       </view>
+      </view>
+      </QtPopupScroll>
     </view>
   </view>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
+import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
+import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
 import QtCheckbox from "@/uni_modules/qt-ui/components/qt-checkbox/qt-checkbox.uvue";
 import QtRichText from "@/uni_modules/qt-ui/components/qt-rich-text/qt-rich-text.uvue";
 import type { Notice } from "@/types/notice";
@@ -86,47 +89,18 @@ const tvCheckStyle = computed((): string => {
   return "min-height:" + h + "px;flex-shrink:0;" + (tvInlineActions.value ? "width:" + w + "px;margin-top:" + (tvCheckOwnLine.value ? 12 : 0) + "px;margin-left:" + (tvCheckOwnLine.value ? 0 : 12) + "px;" : "margin-top:12px;");
 });
 
-/**
- * 宽屏宽度走统一浮层契约（QT_SHEET_WIDTH.modal = 560），并夹到窗口内。
- * 改造前写死 560px，在 640×360 之类窄横屏上会横出窗口。
- *
- * 高度同理：`.nts-card-wide` 的 `max-height: 560px` 只防「内容太长撑满大屏」，
- * 但 780×360 这类横屏手机（会落进 isWide 分支）整窗才 360px 高，遮罩又是居中对齐，
- * 560px 的卡片会把标题和按钮同时挤到屏幕外 —— 所以上限必须跟窗口高走。
- */
 const cardStyle = computed((): string => {
-  const bg = "background-color:" + themeStore.skin.sheetSurface + ";";
+  const bg = "background-color:" + themeStore.skin.sheetSurface + ";max-height:" + qtPopupHeightPx() + "px;";
   if (tv.enabled) {
     const width = Math.max(0, Math.min(qtSheetWidth("modal"), layout.paneWidth - 56));
-    const maxH = Math.max(0, layout.paneHeight - 56);
-    return bg + "width:" + width + "px;max-height:" + maxH + "px;padding:24px;border-radius:16px;";
+    return bg + "width:" + width + "px;border-radius:16px;";
   }
   if (!layout.isWide) return bg + "width:" + Math.min(layout.paneWidth - 24, layout.windowWidth * 620 / 750) + "px;";
-  const maxH = Math.max(260, layout.paneHeight - 32); // 32 = 上下各 16 的呼吸位
-  return bg + "width:" + qtSheetWidth("modal") + "px;max-height:" + maxH + "px;";
+  return bg + "width:" + qtSheetWidth("modal") + "px;";
 });
 
 /** 遮罩底色随主题（浅色 0.52 / 深色 0.64 的 scrim，深色下纯黑遮罩太闷） */
 const maskStyle = computed((): string => qtFixedPaneStyle() + "background-color:" + themeStore.skin.scrim + ";" + (tv.enabled ? "z-index:1700;" : ""));
-
-/**
- * 正文区尺寸：宽屏给**确定高度**（scroll-view 在 Vapor 宽屏下 max-height 不保证形成可滚动区块，
- * 内容一长就会把按钮顶出屏幕），但固定 360px 在横屏矮窗里已经超过整窗高度，
- * 所以按窗口高反算并夹到 [120, 360]。
- */
-const contentStyle = computed((): string => {
-  if (tv.enabled) {
-    // Backend titles can wrap arbitrarily; TV title and body share one scroll area.
-    const control = tvControlHeight.value;
-    const actions = tvInlineActions.value ? 16 + control + (tvCheckOwnLine.value ? 12 + control : 0) : 16 + control + (hasJump.value ? 12 + control : 0) + (hasClose.value ? 12 + control : 0);
-    const fixed = 48 + actions;
-    const h = Math.max(0, Math.min(360, layout.paneHeight - 56 - fixed));
-    return "height:" + h + "px;min-height:0px;flex-shrink:1;margin-top:0px;margin-bottom:0px;";
-  }
-  if (!layout.isWide) return "margin-top:24rpx;margin-bottom:4rpx;max-height:760rpx;";
-  const h = Math.max(120, Math.min(360, layout.paneHeight - 220));
-  return "height:" + h + "px;margin-top:14px;margin-bottom:2px;";
-});
 
 const props = defineProps<{
   notice: Notice | null;
@@ -203,12 +177,12 @@ watch(
 }
 .nts-card {
   width: 620rpx;
-  max-height: 1100rpx;
   border-radius: 32rpx;
   /* 底色走 cardStyle（skin.sheetSurface），深色下不再是一块刺眼的纯白 */
-  padding: 40rpx 40rpx 32rpx;
   overflow: hidden;
 }
+.nts-inner { padding: 40rpx 40rpx 32rpx; }
+.nts-inner-wide { padding: 24px 24px 20px; }
 .nts-title-wrap {
   justify-content: center;
   align-items: center;
@@ -261,9 +235,7 @@ watch(
    1600x900 / 2560x1440 上被放大到 800-940dp 占满整屏 */
 .nts-card-wide {
   /* 宽度改由 cardStyle 内联给出（走 qtSheetWidth 契约，窄窗口自动夹紧） */
-  max-height: 560px;
   border-radius: 16px;
-  padding: 24px 24px 20px;
 }
 .nts-title-wrap-wide {
   justify-content: center;

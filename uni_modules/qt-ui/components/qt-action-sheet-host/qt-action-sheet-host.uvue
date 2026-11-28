@@ -5,24 +5,49 @@
   凡代码里调 uni.showActionSheet 都会被 tools/check-toast.mjs 拦下，必须改走本宿主。
 -->
 <template>
-  <qt-action-sheet
-    :key="st.requestId.value"
-    :visible="st.visible.value"
-    :title="st.title.value"
-    :actions="actions"
-    :selected-index="st.selectedIndex.value"
-    @select="onSelect"
-    @close="onCancel"
-  />
+  <view v-if="visible" class="qash-overlay qt-tv-skip" :style="overlayStyle" @click.stop>
+    <qt-action-sheet
+      :key="st.requestId.value"
+      :visible="visible"
+      :title="st.title.value"
+      :actions="actions"
+      :selected-index="st.selectedIndex.value"
+      @select="onSelect"
+      @close="onCancel"
+    />
+  </view>
 </template>
 
 <script lang="ts" setup>
-import { computed } from "vue";
+import { computed, inject, ref, watch, provide, onBeforeUnmount } from "vue";
+import { onShow, onHide } from "@dcloudio/uni-app";
+import type { QtTvOwner } from "@/uni_modules/qt-ui/composables/use-qt-tv";
+import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import QtActionSheet from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
 import type { SheetAction } from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
 import { qtActionSheetState, qtActionSheetPick, qtActionSheetCancel } from "@/services/action-sheet";
 
 const st = qtActionSheetState();
+const layout = useQtLayout();
+const owner = inject<QtTvOwner | null>("qt-tv-owner", null);
+const pageShown = ref(true);
+const visible = computed((): boolean => pageShown.value && st.visible.value && (owner == null || owner.active()));
+const overlayStyle = computed((): string => "width:" + layout.paneWidth + "px;height:" + layout.paneHeight + "px;");
+provide("qt-sheet-in-overlay", true);
+let ownedRequest = 0;
+
+function releaseRequest(): void {
+  const request = ownedRequest;
+  ownedRequest = 0;
+  if (request > 0 && st.requestId.value == request && st.visible.value) qtActionSheetCancel();
+}
+watch((): number => visible.value ? st.requestId.value : 0, (request: number): void => {
+  if (request > 0) ownedRequest = request;
+  else releaseRequest();
+}, { immediate: true, flush: "sync" });
+onShow((): void => { pageShown.value = true; });
+onHide((): void => { pageShown.value = false; releaseRequest(); });
+onBeforeUnmount(releaseRequest);
 
 const actions = computed((): SheetAction[] => {
   const out: SheetAction[] = [];
@@ -36,12 +61,13 @@ const actions = computed((): SheetAction[] => {
 });
 
 function onSelect(_action: SheetAction, index: number): void {
-  qtActionSheetPick(index);
+  if (visible.value) qtActionSheetPick(index);
 }
 function onCancel(): void {
-  qtActionSheetCancel();
+  if (visible.value) qtActionSheetCancel();
 }
 </script>
 
 <style>
+.qash-overlay { position: absolute; left: 0; top: 0; z-index: 999; }
 </style>

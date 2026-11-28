@@ -1,15 +1,11 @@
 <template>
   <view ref="rootRef" class="seg" :class="layout.isWide ? 'seg-wide' : ''" :style="rootStyle">
     <view v-if="!scrollable" class="seg-flex">
-      <view v-for="(item, index) in list" :key="index" class="seg-item" :class="layout.isWide ? 'seg-item-wide' : ''" :data-qt-tv-id="segmentId + index" :style="itemStyle(index)" @click="select(index)">
-        <text class="seg-text" :class="layout.isWide ? 'seg-text-wide' : ''" :style="textStyle(index)">{{ item }}</text>
-      </view>
+      <QtOption v-for="(item, index) in list" :key="index" kind="segment" :label="item" :selected="selectedIndex == index" :disabled="disabled" label-align="center" class="seg-item" :class="layout.isWide ? 'seg-item-wide' : ''" :data-qt-tv-id="segmentId + index" :style="itemStyle()" @select="select(index)" />
     </view>
     <scroll-view v-else class="seg-scrolllist" direction="horizontal" :show-scrollbar="false" :scroll-left="scrollLeftPx" :style="'height:' + rowHeightPx + 'px;'" @scroll="onScroll">
       <view class="seg-auto" :style="'width:' + autoRowWidth + 'px;'">
-        <view v-for="(item, index) in list" :key="index" class="seg-item seg-item-auto" :class="layout.isWide ? 'seg-item-wide seg-item-auto-wide' : ''" :data-qt-tv-id="segmentId + index" :style="itemStyle(index)" @click="select(index)">
-          <text class="seg-text" :class="layout.isWide ? 'seg-text-wide' : ''" :style="textStyle(index)">{{ item }}</text>
-        </view>
+        <QtOption v-for="(item, index) in list" :key="index" kind="segment" :label="item" :selected="selectedIndex == index" :disabled="disabled" :single-line="true" label-align="center" class="seg-item seg-item-auto" :class="layout.isWide ? 'seg-item-wide seg-item-auto-wide' : ''" :data-qt-tv-id="segmentId + index" :style="itemStyle()" @select="select(index)" />
       </view>
     </scroll-view>
   </view>
@@ -18,11 +14,14 @@
 import { computed, ref, watch, nextTick, onMounted, onUnmounted, getCurrentInstance } from "vue";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
-import { qtFontDual, qtFontValuePx, fontScale } from "@/uni_modules/qt-ui/stores/font-scale";
-import { qtSelectionColor, qtSelectionIndex, qtSelectionScrollOffset } from "@/uni_modules/qt-ui/composables/selection";
+import { qtFontValuePx, fontScale } from "@/uni_modules/qt-ui/stores/font-scale";
+import { qtSelectionIndex, qtSelectionScrollOffset } from "@/uni_modules/qt-ui/composables/selection";
+import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
+import { qtControlTrackStyle } from "@/uni_modules/qt-ui/composables/qt-control-styles";
 const props = defineProps<{
   list: string[];
   modelValue: number;
+  disabled?: boolean;
   /** Total horizontal padding in px when positive; replaces the default padding. */
   itemGap?: number;
   /** false keeps equal-width segments; true uses native horizontal scrolling. */
@@ -34,13 +33,15 @@ const theme = useThemeStore();
 const rootRef = ref<UniElement | null>(null);
 const instance = getCurrentInstance();
 const segmentId = "segment:" + (instance != null ? instance.uid : 0) + ":";
-const selectedColor = computed((): string => qtSelectionColor(theme.dark));
 const selectedIndex = computed((): number => qtSelectionIndex(props.modelValue, props.list.length));
 const unit = computed((): number => layout.windowWidth / 750);
 const itemGap = computed((): number => Math.max(0, props.itemGap ?? 0));
 // The inline itemGap padding overrides CSS; never add both in the estimate.
 const autoPadPx = computed((): number => itemGap.value > 0 ? itemGap.value : layout.isWide ? 24 : 48 * unit.value);
-const rowHeightPx = computed((): number => layout.isTv ? 56 : layout.isWide ? 36 : Math.ceil(60 * unit.value));
+const rowHeightPx = computed((): number => Math.max(
+  layout.isTv ? 56 : layout.isWide ? 36 : Math.ceil(60 * unit.value),
+  Math.ceil((layout.isTv ? qtFontValuePx(14) : (layout.isWide ? 14 : 26 * unit.value) * fontScale.scale) * 1.35 + (layout.isWide ? 8 : 12 * unit.value)),
+));
 const viewportPx = ref(0);
 const boxStarts = ref<number[]>([]);
 const boxWidths = ref<number[]>([]);
@@ -80,7 +81,7 @@ const minContentPx = computed((): number => {
 });
 // 根节点样式：滚动模式交给 scroll-view 自己撑，不设下限（否则会顶掉横滑能力）
 const rootStyle = computed((): string => {
-  let style = 'background-color:' + theme.skin.surfaceMuted + ';';
+  let style = qtControlTrackStyle(theme.skin);
   if (!props.scrollable) style += 'min-width:' + minContentPx.value + 'px;';
   return style;
 });
@@ -146,29 +147,27 @@ watch((): string => selectedIndex.value + ':' + selectedOffset.value + ':' + vie
 onMounted(() => { mounted = true; scheduleMeasure(); });
 onUnmounted(() => { mounted = false; cancelMeasure(); });
 function onScroll(e: any): void { if (e.detail != null) currentLeft = Number(e.detail.scrollLeft ?? 0); }
-function textStyle(index: number): string { return 'color:' + (selectedIndex.value == index ? selectedColor.value : theme.skin.textSubtle) + ';' + qtFontDual(26, 14) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(14) * 1.35) + 'px;' : ''); }
-function itemStyle(index: number): string {
-  let style = selectedIndex.value == index ? 'background-color:' + theme.skin.surface + ';' : '';
-  if (layout.isTv) style += 'height:56px;min-width:56px;';
+function itemStyle(): string {
+  let style = 'height:' + rowHeightPx.value + 'px;';
+  if (layout.isTv) style += 'min-width:56px;';
   if (itemGap.value > 0) style += 'padding-left:' + itemGap.value / 2 + 'px;padding-right:' + itemGap.value / 2 + 'px;';
   return style;
 }
 function select(index: number): void {
+  if (props.disabled || qtSelectionIndex(index, props.list.length) < 0) return;
   reveal(index);
   if (index == selectedIndex.value) return;
   emit('update:modelValue', index); emit('change', index);
 }
 </script>
 <style>
-.seg { flex-direction: row; flex-shrink: 0; border-radius: 999rpx; padding: 6rpx; }
+.seg { flex-direction: row; flex-shrink: 0; border-radius: 24rpx; padding: 6rpx; }
 .seg-flex { flex-direction: row; flex: 1; }
 .seg-scrolllist { flex: 1; }
 .seg-auto { flex-direction: row; flex: none; }
-.seg-item { flex: 1; height: 60rpx; justify-content: center; align-items: center; border-radius: 999rpx; }
+.seg-item { flex: 1; height: 60rpx; justify-content: center; align-items: center; border-radius: 18rpx; }
 .seg-item-auto { flex: none; padding-left: 24rpx; padding-right: 24rpx; }
-.seg-text { font-size: 26rpx; font-weight: 500; }
-.seg-wide { padding: 4px; }
-.seg-item-wide { height: 36px; }
+.seg-wide { padding: 4px; border-radius: 12px; }
+.seg-item-wide { height: 36px; border-radius: 8px; }
 .seg-item-auto-wide { padding-left: 12px; padding-right: 12px; }
-.seg-text-wide { font-size: 14px; }
 </style>

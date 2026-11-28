@@ -2,6 +2,12 @@ import { qtLayout } from "./use-qt-layout";
 import { qtSheetWidth } from "./use-qt-widths";
 import { qtFontValuePx } from "../stores/font-scale";
 
+export function qtPopupHeightPx(): number {
+  const layout = qtLayout();
+  const height = Math.max(0, Math.min(layout.paneHeight, layout.windowHeight));
+  return Math.max(0, Math.floor(Math.min(height * 0.6, height - layout.safeBottomPx)));
+}
+
 /** First-frame text estimate; native content measurements remain authoritative. */
 export function qtSheetTextLinesPx(text: string, fontPx: number, widthPx: number): number {
   let lines = 0;
@@ -24,7 +30,6 @@ export type QtTvSheetBodyBudget = {
 
 /** TV native viewport after the actual QtSheet header, fixed body controls and footer. */
 export function qtTvSheetBodyHeightPx(budget: QtTvSheetBodyBudget): number {
-  const layout = qtLayout();
   const width = qtSheetWidth("drawer") - 40 - (budget.dismissible != false ? 68 : 0);
   let header = 0;
   if (budget.title.length > 0) {
@@ -35,6 +40,6 @@ export function qtTvSheetBodyHeightPx(budget: QtTvSheetBodyBudget): number {
     header = 28 + Math.max(budget.dismissible != false ? 56 : 0, title + description) + 1;
   }
   const bottom = budget.footerFlush == true ? 0 : 12;
-  return Math.max(0, Math.floor(layout.paneHeight * 0.86 - layout.safeBottomPx
-    - header - (budget.fixedBodyPx ?? 0) - (budget.footerPx ?? 0) - bottom - 2));
+  return Math.min(qtPopupHeightPx(), Math.max(56, Math.floor(qtPopupHeightPx()
+    - header - (budget.fixedBodyPx ?? 0) - (budget.footerPx ?? 0) - bottom - 2)));
 }

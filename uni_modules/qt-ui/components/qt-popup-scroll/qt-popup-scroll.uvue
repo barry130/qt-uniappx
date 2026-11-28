@@ -1,0 +1,93 @@
+<template>
+  <scroll-view :id="viewportId" class="qps-viewport" :class="scrollable ? 'qt-tv-scroll' : ''" :data-qt-tv-id="tvId" :direction="scrollable ? 'vertical' : 'none'" :show-scrollbar="scrollable" :scroll-into-view="scrollable ? scrollIntoView : ''" :style="'height:' + viewportHeight + 'px;'">
+    <view :id="contentId" class="qps-content"><slot></slot></view>
+  </scroll-view>
+</template>
+<script setup lang="ts">
+import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, onUpdated, ref, watch } from "vue";
+import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
+import { fontScale } from "@/uni_modules/qt-ui/stores/font-scale";
+
+const props = withDefaults(defineProps<{
+  maxHeight?: number;
+  initialHeight?: number;
+  contentKey?: string;
+  tvId?: string;
+  scrollIntoView?: string;
+}>(), { maxHeight: -1, initialHeight: -1, contentKey: "", tvId: "", scrollIntoView: "" });
+const emit = defineEmits<{ resize: [height: number] }>();
+const layout = useQtLayout();
+const instance = getCurrentInstance();
+const contentId = "qt-popup-content-" + (instance != null ? instance.uid : 0);
+const viewportId = contentId + "-viewport";
+const measuredHeight = ref(-1);
+const measuredViewport = ref(-1);
+const measuredKey = ref("");
+const limit = computed((): number => props.maxHeight >= 0 ? Math.min(qtPopupHeightPx(), props.maxHeight) : qtPopupHeightPx());
+const measurementKey = computed((): string => props.contentKey + ":" + props.initialHeight + ":" + limit.value + ":" + layout.sizeEpoch + ":" + fontScale.scale);
+const contentHeight = computed((): number => measuredKey.value == measurementKey.value && measuredHeight.value >= 0
+  ? measuredHeight.value : props.initialHeight >= 0 ? props.initialHeight : limit.value);
+const viewportHeight = computed((): number => Math.max(0, Math.min(limit.value, Math.ceil(contentHeight.value))));
+const scrollable = computed((): boolean => {
+  if (props.initialHeight < 0 && measuredKey.value != measurementKey.value) return true;
+  return contentHeight.value > Math.min(viewportHeight.value,
+    measuredKey.value == measurementKey.value && measuredViewport.value >= 0 ? measuredViewport.value : viewportHeight.value) + 1;
+});
+let mounted = false;
+let generation = 0;
+let timer = 0;
+let pending = false;
+
+function measure(token: number, key: string, attempt: number): void {
+  if (!mounted || token != generation) return;
+  let height = -1;
+  let viewport = -1;
+  uni.createSelectorQuery().select("#" + contentId).boundingClientRect((rect: UniNodeInfo) => {
+    if (rect != null && rect.height >= 0) height = Math.ceil(rect.height);
+  }).select("#" + viewportId).boundingClientRect((rect: UniNodeInfo) => {
+    if (rect != null && rect.height >= 0) viewport = rect.height;
+  }).exec(() => {
+    if (!mounted || token != generation || key != measurementKey.value) return;
+    if ((height > 0 || height == 0 && attempt == 3) && viewport >= 0) {
+      pending = false;
+      const changed = measuredKey.value != key || measuredHeight.value != height || measuredViewport.value != viewport;
+      measuredHeight.value = height;
+      measuredViewport.value = viewport;
+      measuredKey.value = key;
+      if (changed) emit("resize", height);
+    } else if (attempt < 3) {
+      timer = setTimeout(() => { timer = 0; measure(token, key, attempt + 1); }, 80) as number;
+    } else {
+      pending = false;
+    }
+  });
+}
+function refresh(): void {
+  if (!mounted || pending) return;
+  pending = true;
+  const token = ++generation;
+  const key = measurementKey.value;
+  nextTick(() => {
+    if (!mounted || token != generation) return;
+    measure(token, key, 0);
+  });
+}
+function cancelMeasure(): void {
+  generation++;
+  if (timer != 0) clearTimeout(timer);
+  timer = 0;
+  pending = false;
+}
+watch(measurementKey, (): void => { cancelMeasure(); refresh(); });
+onMounted((): void => { mounted = true; refresh(); });
+onUpdated(refresh);
+onUnmounted((): void => {
+  mounted = false;
+  cancelMeasure();
+});
+</script>
+<style>
+.qps-viewport { flex-shrink: 1; min-height: 0; align-self: stretch; }
+.qps-content { flex-shrink: 0; align-self: stretch; }
+</style>

@@ -1,7 +1,7 @@
 <template>
-  <view :id="rootId" class="qrl">
+  <view ref="rootRef" :id="rootId" class="qrl">
     <view v-if="dragId.length > 0 && measured" class="qrl-preview" :style="previewStyle"></view>
-    <view v-for="(item, index) in items" :id="rowId(index)" :key="item.id" class="qrl-row" :style="item.id == dragId ? 'z-index:2;' : 'z-index:0;'">
+    <view v-for="(item, index) in items" :id="rowId(item.id)" :key="item.id" class="qrl-row" :style="item.id == dragId ? 'z-index:2;' : 'z-index:0;'">
       <view class="qrl-body" :style="bodyStyle(index)">
         <slot :item="item" :id="item.id" :index="index" :handle="handleFor(item.id)">
           <view class="qrl-handle" :style="handleFor(item.id).style" @touchstart.stop="handleFor(item.id).start" @touchmove.stop="handleFor(item.id).move" @touchend.stop="handleFor(item.id).end" @touchcancel.stop="handleFor(item.id).cancel" @click.stop="handleFor(item.id).click">
@@ -35,6 +35,7 @@ const layout = useQtLayout();
 const theme = useThemeStore();
 const instance = getCurrentInstance();
 const rootId = "qt-reorder-" + (instance != null ? instance.uid : 0);
+const rootRef = ref<UniElement | null>(null);
 const dragId = ref("");
 const measured = ref(false);
 const deltaY = ref(0);
@@ -50,11 +51,17 @@ let didMove = false;
 let alive = true;
 let visible = true;
 let measureTimer = 0;
+let measureRetryTimer = 0;
 function stopMeasureTimer(): void {
   if (measureTimer != 0) { clearTimeout(measureTimer); measureTimer = 0; }
+  if (measureRetryTimer != 0) { clearTimeout(measureRetryTimer); measureRetryTimer = 0; }
 }
 
-function rowId(index: number): string { return rootId + "-row-" + index; }
+function rowId(id: string): string {
+  let encoded = "";
+  for (let index = 0; index < id.length; index++) encoded += "-" + id.charCodeAt(index);
+  return rootId + "-row" + encoded;
+}
 function clearGesture(): void {
   stopMeasureTimer();
   generation++;
@@ -91,7 +98,7 @@ function targetTops(): number[] {
     const originalIndex = baseIds.indexOf(ids[index]);
     top += rects.value[originalIndex].height;
     if (index + 1 < rects.value.length) {
-      top += rects.value[index + 1].top - rects.value[index].top - rects.value[index].height;
+      top += Math.max(0, rects.value[index + 1].top - rects.value[index].top - rects.value[index].height);
     }
   }
   return tops;
@@ -133,6 +140,39 @@ function bodyStyle(index: number): string {
   }
   return "transform:translateY(" + offset + "px);";
 }
+function scheduleMeasure(token: number, id: string, delay: number): void {
+  if (token != generation || dragId.value != id || !alive || !visible) return;
+  measureRetryTimer = setTimeout((): void => {
+    if (token != generation || dragId.value != id || !alive || !visible) return;
+    measureRetryTimer = 0;
+    measureRows(token, id);
+  }, delay) as unknown as number;
+}
+function measureRows(token: number, id: string): void {
+  if (token != generation || dragId.value != id || !alive || !visible) return;
+  const root = rootRef.value;
+  if (root == null) { scheduleMeasure(token, id, 32); return; }
+  const pending: RowRect[] = [];
+  for (let row = 0; row < baseIds.length; row++) {
+    const element = root.querySelector("#" + rowId(baseIds[row]));
+    if (element == null) { scheduleMeasure(token, id, 32); return; }
+    const rect = element.getBoundingClientRect();
+    if (!Number.isFinite(rect.height) || !Number.isFinite(rect.width) || !Number.isFinite(rect.top)) {
+      cancelGesture();
+      return;
+    }
+    if (rect.height <= 0 || rect.width <= 0) { scheduleMeasure(token, id, 32); return; }
+    if (row > 0 && rect.top < pending[row - 1].top + pending[row - 1].height - 1) {
+      scheduleMeasure(token, id, 32);
+      return;
+    }
+    pending.push({ top: rect.top, height: rect.height, width: rect.width });
+  }
+  stopMeasureTimer();
+  rects.value = pending;
+  measured.value = true;
+  updateDrag(latestY);
+}
 function startGesture(id: string, event: UniTouchEvent): void {
   if (!alive || !visible || props.disabled || event.touches.length != 1 || !Number.isFinite(event.touches[0].clientY)) return;
   const ids = props.items.map((item: ReorderItem): string => item.id);
@@ -151,35 +191,14 @@ function startGesture(id: string, event: UniTouchEvent): void {
   dragId.value = id;
   const token = generation;
   measureTimer = setTimeout((): void => {
+    if (token != generation || dragId.value != id) return;
     measureTimer = 0;
-    if (token == generation && dragId.value == id) cancelGesture();
+    cancelGesture();
   }, 500) as unknown as number;
   // Lock the parent even while its native row measurements are still pending.
   emit("active", true);
   nextTick((): void => {
-    if (token != generation || dragId.value != id) return;
-    const pending: RowRect[] = baseIds.map((): RowRect => ({ top: 0, height: 0, width: 0 }));
-    let remaining = pending.length;
-    const query = uni.createSelectorQuery();
-    for (let row = 0; row < pending.length; row++) {
-      query.select("#" + rowId(row)).boundingClientRect((rect: UniNodeInfo): void => {
-        if (token != generation || dragId.value != id) return;
-        if (rect == null || !Number.isFinite(rect.height) || !Number.isFinite(rect.width) || !Number.isFinite(rect.top)
-          || rect.height <= 0 || rect.width <= 0) { cancelGesture(); return; }
-        pending[row] = { top: rect.top, height: rect.height, width: rect.width };
-        remaining--;
-        if (remaining == 0) {
-          for (let index = 1; index < pending.length; index++) {
-            if (pending[index].top < pending[index - 1].top + pending[index - 1].height) { cancelGesture(); return; }
-          }
-          stopMeasureTimer();
-          rects.value = pending;
-          measured.value = true;
-          updateDrag(latestY);
-        }
-      });
-    }
-    query.exec();
+    scheduleMeasure(token, id, 32);
   });
 }
 function moveGesture(id: string, event: UniTouchEvent): void {

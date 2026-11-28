@@ -135,6 +135,18 @@ class NoticeStore {
         : null;
   }
 
+  /**
+   * 跳过当前开屏弹窗、进入下一条，不记「今日不显示」也不记首次登录已弹。
+   * 电视端首页用它略过可关闭的开屏公告：用户没看到，就不该算作看过。
+   */
+  skipSplash(): void {
+    this.splashIndex++;
+    this.splashNotice =
+      this.splashIndex < this.splashQueue.length
+        ? (this.splashQueue[this.splashIndex] as Notice)
+        : null;
+  }
+
   /** 某条开屏是否已勾选“今日不显示” */
   isHiddenToday(id: number): boolean {
     try {

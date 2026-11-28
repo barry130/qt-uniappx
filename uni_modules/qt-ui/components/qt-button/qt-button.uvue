@@ -6,10 +6,10 @@
     :hover-class="hoverClass"
     @click="onTap"
   >
-    <view v-if="icon.length > 0" class="qt-button-icon">
+    <view v-if="icon.length > 0" class="qt-button-icon" :style="label.length > 0 ? (layout.isWide ? 'margin-right:6px;' : 'margin-right:10rpx;') : ''">
       <QtIcon :name="icon" :size="iconSize" :color="iconColor" />
     </view>
-    <text class="qt-button-label" :class="labelSizeClass" :style="labelStyle">{{ label }}</text>
+    <text v-if="label.length > 0" class="qt-button-label" :class="labelSizeClass" :style="labelStyle">{{ label }}</text>
   </view>
 </template>
 
@@ -18,13 +18,15 @@ import { computed } from "vue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
-import { qtFontDual, qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale";
+import { fontScale, qtFontDual, qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale";
+import { qtControlSurfaceStyle, qtControlTrackStyle } from "@/uni_modules/qt-ui/composables/qt-control-styles";
 
 const props = defineProps<{
   label: string;
   icon?: string;
-  variant?: "primary" | "secondary" | "ghost" | "outline";
+  variant?: "primary" | "secondary" | "ghost" | "outline" | "danger";
   size?: "sm" | "md" | "lg";
+  labelWeight?: "normal" | "medium";
   disabled?: boolean;
   wrap?: boolean;
   fullWidth?: boolean;
@@ -38,21 +40,28 @@ const size = computed((): string => props.size != null ? props.size! : "md");
 const variantClass = computed((): string => "qt-button-" + variant.value);
 const sizeClass = computed((): string => "qt-button-size-" + size.value);
 const labelSizeClass = computed((): string => "qt-button-label-" + size.value);
-const labelColor = computed((): string => variant.value == "primary" ? theme.skin.onAccent : theme.skin.text);
+const labelColor = computed((): string => variant.value == "primary" ? theme.skin.accent : variant.value == "danger" ? theme.skin.danger : variant.value == "ghost" ? theme.skin.textMuted : theme.skin.text);
 const iconColor = computed((): string => labelColor.value);
 const iconSize = computed((): number => {
   if (layout.isWide) return size.value == "sm" ? 14 : 16;
   return size.value == "sm" ? 28 : 32;
 });
+const labelFontPx = computed((): number => layout.isWide ? qtFontValuePx(size.value == "sm" ? 14 : 16) : (size.value == "sm" ? 23 : 26) * layout.windowWidth / 750 * fontScale.scale);
+const targetHeightPx = computed((): number => Math.max(
+  layout.isTv ? 56 : layout.isWide ? (size.value == "sm" ? 44 : 48) : (size.value == "sm" ? 88 : 96) * layout.windowWidth / 750,
+  Math.ceil(labelFontPx.value * 1.35) + (layout.isWide ? 16 : 24 * layout.windowWidth / 750),
+));
 // 横屏（宽屏）下 rpx 随视口宽度放大，组件内部尺寸改用 px 固定，避免按钮巨大
 const buttonStyle = computed((): string => {
   let style = "";
-  if (variant.value == "primary") style += "background-color:" + theme.skin.accent + ";border-color:" + theme.skin.accent + ";";
-  else if (variant.value == "secondary") style += "background-color:" + theme.skin.accentSoft + ";border-color:transparent;";
+  if (variant.value == "primary") style += qtControlSurfaceStyle(theme.skin) + "border-color:" + theme.skin.border + ";";
+  else if (variant.value == "secondary") style += qtControlTrackStyle(theme.skin) + "border-color:transparent;";
   else if (variant.value == "outline") style += "background-color:transparent;border-color:" + theme.skin.border + ";";
+  else if (variant.value == "danger") style += "background-color:" + theme.skin.dangerSoft + ";border-color:transparent;";
   else style += "background-color:transparent;border-color:transparent;";
-  if (layout.isTv) style += (props.wrap == true ? "height:auto;min-height:56px;padding:8px 22px;" : "height:56px;padding:0 22px;") + "min-width:56px;border-radius:12px;";
-  else if (layout.isWide) style += "height:" + (size.value == "sm" ? 44 : 48) + "px;padding:0 18px;border-radius:12px;";
+  if (layout.isTv) style += "min-width:56px;padding:0 22px;border-radius:12px;";
+  else if (layout.isWide) style += "padding:0 18px;border-radius:8px;";
+  style += props.wrap == true ? "height:auto;min-height:" + targetHeightPx.value + "px;" : "height:" + targetHeightPx.value + "px;";
   if (props.fullWidth == true) style += "align-self:stretch;";
   return style;
 });
@@ -64,10 +73,10 @@ const buttonStyle = computed((): string => {
  * 二是宽屏 px 覆盖也必须保留。两档 + 倍率一起在这里算，走 qtFontDual。
  */
 const labelStyle = computed((): string => {
-  let style = "color:" + labelColor.value + ";";
+  let style = "color:" + labelColor.value + ";font-weight:" + (props.labelWeight == "normal" ? "400" : "500") + ";";
   style += qtFontDual(size.value == "sm" ? 23 : 26, size.value == "sm" ? 14 : 16);
   if (layout.isTv) style += "line-height:" + Math.ceil(qtFontValuePx(size.value == "sm" ? 14 : 16) * 1.35) + "px;";
-  if (layout.isTv && props.wrap == true) style += "flex-shrink:1;min-width:0px;white-space:normal;text-align:center;";
+  if (props.wrap == true) style += "flex-shrink:1;min-width:0px;white-space:normal;text-align:center;" + (layout.isWide ? "padding-top:8px;padding-bottom:8px;" : "padding-top:12rpx;padding-bottom:12rpx;");
   return style;
 });
 function onTap(): void {
@@ -100,9 +109,9 @@ const hoverClass = computed((): string => {
 .qt-button-size-sm { height: 88rpx; padding: 0 26rpx; }
 .qt-button-size-md { height: 96rpx; padding: 0 30rpx; }
 .qt-button-size-lg { height: 96rpx; padding: 0 36rpx; }
-.qt-button-label { font-size: 26rpx; font-weight: 600; }
+.qt-button-label { font-size: 26rpx; font-weight: 500; line-height: 1.35; }
 .qt-button-label-sm { font-size: 23rpx; }
-.qt-button-icon { margin-right: 10rpx; flex-shrink: 0; }
+.qt-button-icon { flex-shrink: 0; }
 /* 桌面指针反馈：背景色由内联 buttonStyle 提供，类选择器无法覆盖，只能用不透明度 */
 .qt-button-hover { opacity: 0.82; }
 .qt-button-disabled { opacity: 0.45; }

@@ -2,17 +2,21 @@
   <view class="qo" :class="[kindClass, disabled ? 'qo-disabled qt-tv-skip' : '']" :style="optionStyle" @click.stop="pick">
     <view v-if="preview" class="qo-preview"><slot name="preview"></slot></view>
     <slot name="leading"></slot>
-    <view class="qo-body" :class="[kind == 'row' ? 'qo-body-row' : '', preview ? 'qo-body-visual' : '', kind == 'swatch' ? 'qo-body-swatch' : '', singleLine ? 'qo-body-single-line' : '']" :style="bodyStyle">
+    <view class="qo-body" :class="[kind == 'row' || kind == 'field' || kind == 'menu' ? 'qo-body-row' : '', preview ? 'qo-body-visual' : '', kind == 'swatch' ? 'qo-body-swatch' : '', singleLine ? 'qo-body-single-line' : '']" :style="bodyStyle">
       <view v-if="preview" class="qo-title-row">
         <text class="qo-label qo-label-visual" :class="layout.isWide ? 'qo-label-wide' : ''" :style="labelStyle">{{ label }}</text>
         <QtIcon v-if="indicator && selected" name="check" :size="layout.isWide ? 14 : 26" :color="red" />
       </view>
+      <text v-else-if="kind == 'field' && truncateLabel" class="qo-label qo-label-truncated" :class="layout.isWide ? 'qo-label-wide' : ''" :style="labelStyle" :max-lines="1">{{ label }}</text>
       <text v-else-if="kind != 'swatch'" class="qo-label" :class="layout.isWide ? 'qo-label-wide' : ''" :style="labelStyle">{{ label }}</text>
       <text v-if="description.length > 0" class="qo-description" :class="layout.isWide ? 'qo-description-wide' : ''" :style="descriptionStyle">{{ description }}</text>
       <slot></slot>
     </view>
     <view v-if="kind == 'swatch' && indicator && selected" class="qo-swatch-check" :style="'background-color:' + red + ';'"><QtIcon name="check" :size="layout.isWide ? 12 : 22" color="#ffffff" /></view>
     <slot name="trailing"></slot>
+    <view v-if="kind == 'field'" class="qo-caret" :class="layout.isWide ? 'qo-caret-wide' : ''">
+      <QtIcon name="chevron-down" :size="layout.isWide ? (size == 'sm' ? 14 : 16) : (size == 'sm' ? 24 : 28)" :color="theme.skin.iconMuted" />
+    </view>
   </view>
 </template>
 <script setup lang="ts">
@@ -23,15 +27,18 @@ import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { qtFontDual, qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale";
 import { qtSelectionColor } from "@/uni_modules/qt-ui/composables/selection";
 import { qtOptionChipMinHeightPx } from "@/uni_modules/qt-ui/composables/qt-option-metrics";
+import { qtControlChoiceStyle, qtControlTrackStyle } from "@/uni_modules/qt-ui/composables/qt-control-styles";
 
 const props = withDefaults(defineProps<{
   label: string;
   /** Horizontal source tabs keep the complete label on one line; host budgets their width. */
   singleLine?: boolean;
+  truncateLabel?: boolean;
+  size?: "sm" | "md";
   description?: string;
   selected?: boolean;
   disabled?: boolean;
-  kind?: "row" | "chip" | "card" | "swatch";
+  kind?: "row" | "chip" | "card" | "swatch" | "field" | "menu" | "segment";
   /** Optional explicit check; preview slot turns a card into a vertical visual option. */
   indicator?: boolean;
   preview?: boolean;
@@ -46,37 +53,55 @@ const props = withDefaults(defineProps<{
   rowMinHeightPx?: number;
   /** 标签对齐；双列选择面板等需要整列居中的场景传 center。 */
   labelAlign?: "left" | "center";
-}>(), { description: "", selected: false, disabled: false, kind: "row", color: "", dense: false, indicator: false, preview: false, singleLine: false, rowMinHeightPx: 0, labelAlign: "left" });
+}>(), { description: "", selected: false, disabled: false, kind: "row", color: "", dense: false, indicator: false, preview: false, singleLine: false, truncateLabel: false, size: "md", rowMinHeightPx: 0, labelAlign: "left" });
 const emit = defineEmits<{ select: [] }>();
 const layout = useQtLayout();
 const theme = useThemeStore();
 const red = computed((): string => qtSelectionColor(theme.dark));
 const kindClass = computed((): string => {
   const base = "qo-" + props.kind + (layout.isWide ? " qo-" + props.kind + "-wide" : "") + (props.preview ? " qo-visual" : "");
-  if (!props.dense) return base;
+  if (!props.dense || props.kind != "row") return base;
   // 紧凑行只对 row 有意义（chip/card 自带内边距），宽窄屏用两套单位互不覆盖
   return base + (layout.isWide ? " qo-row-dense qo-row-dense-wide" : " qo-row-dense");
 });
 const optionStyle = computed((): string => {
+  if (props.kind == "segment") return qtControlChoiceStyle(theme.skin, props.selected);
+  if (props.kind == "menu") {
+    return (props.selected ? qtControlTrackStyle(theme.skin) : "background-color:transparent;")
+      + (layout.isTv ? "min-height:76px;" : "");
+  }
+  if (props.kind == "field") {
+    return "background-color:" + theme.skin.surface + ";border-color:" + theme.skin.border + ";"
+      + (layout.isTv ? "min-height:56px;padding:0 16px;" : "");
+  }
   if (props.kind == "row") {
     const floor = layout.isTv ? Math.max(76, props.rowMinHeightPx) : props.rowMinHeightPx;
     return "border-bottom-color:" + theme.skin.divider + ";" + (floor > 0 ? "min-height:" + floor + "px;padding-top:0;padding-bottom:0;" : "");
   }
   const box = props.kind == "chip" ? "min-height:" + qtOptionChipMinHeightPx() + "px;" : layout.isTv && props.kind == "card" ? "min-height:76px;" : layout.isTv && props.kind == "swatch" ? "width:56px;height:56px;" : "";
   const padding = layout.isTv && props.kind == "chip" ? "padding-top:8px;padding-bottom:8px;padding-left:22px;padding-right:22px;" : "";
-  return box + padding + "background-color:" + theme.skin.surfaceMuted + ";border-color:" + (props.selected ? red.value : theme.skin.border) + ";";
+  return box + padding + qtControlChoiceStyle(theme.skin, props.selected) + (!props.selected ? qtControlTrackStyle(theme.skin) : "");
 });
 // Keep breathing room inside the text body. Native min-height otherwise adds
 // the root's vertical padding on top of the requested touch-target floor.
-const bodyStyle = computed((): string => props.kind == "row" && (layout.isTv || props.rowMinHeightPx > 0) ? "padding-top:8px;padding-bottom:8px;" : "");
+const bodyStyle = computed((): string => {
+  if (props.kind == "field" || props.kind == "menu") {
+    const padding = layout.isWide || layout.isTv ? "10px" : props.kind == "field" ? "18rpx" : "20rpx";
+    return "padding-top:" + padding + ";padding-bottom:" + padding + ";";
+  }
+  return props.kind == "row" && (layout.isTv || props.rowMinHeightPx > 0) ? "padding-top:8px;padding-bottom:8px;" : "";
+});
 const labelStyle = computed((): string => {
   const color = props.disabled ? theme.skin.textSubtle : props.selected ? red.value : props.color.length > 0 ? props.color : theme.skin.text;
-  return "color:" + color + ";font-weight:" + (props.selected ? "600" : "400") + ";" + qtFontDual(28, 15)
-    + (layout.isTv ? "line-height:" + Math.ceil(qtFontValuePx(15) * 1.35) + "px;" : "")
+  const segment = props.kind == "segment";
+  const smallField = props.kind == "field" && props.size == "sm";
+  const wideFont = segment || smallField ? 14 : 15;
+  return "color:" + color + ";font-weight:" + (props.selected ? "600" : "400") + ";" + qtFontDual(smallField ? 23 : segment ? 26 : 28, wideFont)
+    + (layout.isTv ? "line-height:" + Math.ceil(qtFontValuePx(wideFont) * 1.35) + "px;" : "")
     + (props.singleLine ? "white-space:nowrap;" : "")
     + (props.labelAlign == "center" ? "align-self:stretch;text-align:center;" : "");
 });
-const descriptionStyle = computed((): string => "color:" + (props.selected && !props.preview ? red.value : theme.skin.textMuted) + ";" + qtFontDual(23, 12) + (layout.isTv ? "line-height:" + Math.ceil(qtFontValuePx(12) * 1.4) + "px;" : ""));
+const descriptionStyle = computed((): string => "color:" + theme.skin.textMuted + ";" + qtFontDual(23, 12) + (layout.isTv ? "line-height:" + Math.ceil(qtFontValuePx(12) * 1.4) + "px;" : ""));
 function pick(): void { if (!props.disabled) emit("select"); }
 </script>
 <style>
@@ -99,12 +124,21 @@ function pick(): void { if (!props.disabled) emit("select"); }
 .qo-row-dense-wide { min-height: 0; padding: 11px 20px; }
 .qo-chip { min-height: 64rpx; padding: 12rpx 24rpx; border-radius: 16rpx; border-width: 1rpx; border-style: solid; }
 .qo-chip-wide { min-height: 36px; padding: 6px 14px; border-radius: 8px; border-width: 1px; }
+.qo-segment { justify-content: center; border-radius: 18rpx; }
+.qo-segment-wide { border-radius: 8px; }
 .qo-card { padding: 24rpx; border-radius: 20rpx; border-width: 2rpx; border-style: solid; }
 .qo-card-wide { padding: 14px; border-radius: 10px; border-width: 1px; }
+.qo-field { min-height: 88rpx; padding: 0 24rpx; border-radius: 20rpx; border-width: 1px; border-style: solid; align-self: stretch; }
+.qo-field-wide { min-height: 44px; padding: 0 14px; border-radius: 10px; }
+.qo-menu { min-height: 88rpx; padding: 0 28rpx; border-radius: 16rpx; align-self: stretch; }
+.qo-menu-wide { min-height: 44px; padding: 0 14px; border-radius: 8px; }
+.qo-caret { margin-left: 20rpx; flex-shrink: 0; }
+.qo-caret-wide { margin-left: 12px; }
 .qo-visual { flex-direction: column; align-items: stretch; padding: 7px; }
 .qo-label-visual { flex-shrink: 1; margin-right: 4px; }
 .qo-label { font-size: 28rpx; line-height: 1.35; }
 .qo-label-wide { font-size: 15px; }
+.qo-label-truncated { align-self: stretch; text-overflow: ellipsis; }
 .qo-description { font-size: 23rpx; line-height: 1.4; margin-top: 6rpx; }
 .qo-description-wide { font-size: 12px; margin-top: 3px; }
 .qo-disabled { opacity: 0.45; }

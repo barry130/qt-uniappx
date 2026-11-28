@@ -17,17 +17,16 @@
 <template>
   <view v-if="active" class="frd-mask qt-tv-skip" :style="maskStyle">
     <view ref="tvPanel" class="frd-card qt-tv-skip" :class="layout.isWide ? 'frd-card-wide' : ''" :style="cardStyle">
+      <QtPopupScroll :content-key="title + ':' + content">
+      <view class="frd-inner" :class="layout.isWide ? 'frd-inner-wide' : ''">
       <text v-if="!tv.enabled" class="frd-title" :class="layout.isWide ? 'frd-title-wide' : ''" :style="titleStyle">{{ title }}</text>
-      <scroll-view
-        class="frd-content qt-tv-scroll"
+      <view
+        class="frd-content"
         :class="layout.isWide ? 'frd-content-wide' : ''"
-        direction="vertical"
-        :show-scrollbar="false"
-        :style="contentStyle"
       >
         <text v-if="tv.enabled" class="frd-title" :class="(tv.enabled || layout.isWide) ? 'frd-title-wide' : ''" :style="titleStyle">{{ title }}</text>
         <QtRichText :html="content" :color="theme.skin.text" :font-size="26" :line-height="1.7" align="left" />
-      </scroll-view>
+      </view>
       <view v-if="hasUrl" data-qt-tv-id="disclaimer-link" class="frd-link" :class="layout.isWide ? 'frd-link-wide' : ''" :style="linkStyle" @click="onOpenUrl">
         <QtIcon name="globe" :size="layout.isWide ? 14 : 26" :color="theme.skin.accent" />
         <text class="frd-link-text" :class="layout.isWide ? 'frd-link-text-wide' : ''" :style="linkTextStyle">查看完整条款</text>
@@ -35,12 +34,16 @@
       <view data-qt-tv-id="disclaimer-confirm" class="frd-btn" :class="[layout.isWide ? 'frd-btn-wide' : '', left > 0 ? 'qt-tv-skip' : '']" :style="buttonStyle" @click="onConfirm">
         <text class="frd-btn-text" :class="layout.isWide ? 'frd-btn-text-wide' : ''" :style="buttonTextStyle">{{ confirmLabel }}</text>
       </view>
+      </view>
+      </QtPopupScroll>
     </view>
   </view>
 </template>
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
+import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
+import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtRichText from "@/uni_modules/qt-ui/components/qt-rich-text/qt-rich-text.uvue";
 import { qtFixedPaneStyle, useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
@@ -75,31 +78,11 @@ const emit = defineEmits<{
  * 深色皮肤下写死 #ffffff 会得到一张白卡片压在暗界面上。
  */
 const cardStyle = computed((): string => {
-  if (tv.enabled) return "width:" + Math.max(0, Math.min(layout.paneWidth - 56, qtSheetWidth("modal"))) + "px;max-height:" + Math.max(0, layout.paneHeight - 56) + "px;padding:24px;border-radius:16px;background-color:" + theme.skin.sheetSurface + ";";
-  let width = "width:" + Math.min(layout.paneWidth - 24, qtSheetWidth("modal")) + "px;";
-  // `.frd-card-wide` 的 max-height:560px 只防「大屏内容太长」，横屏矮窗（如 780×360，
-  // 会落进 isWide）整窗才 360px 高，必须再夹一道，否则标题和按钮被挤出屏幕。
-  if (layout.isWide) width += "max-height:" + Math.max(260, layout.paneHeight - 32) + "px;";
+  if (tv.enabled) return "width:" + Math.max(0, Math.min(layout.paneWidth - 56, qtSheetWidth("modal"))) + "px;max-height:" + qtPopupHeightPx() + "px;border-radius:16px;background-color:" + theme.skin.sheetSurface + ";";
+  const width = "width:" + Math.min(layout.paneWidth - 24, qtSheetWidth("modal")) + "px;max-height:" + qtPopupHeightPx() + "px;";
   return width + "background-color:" + theme.skin.sheetSurface + ";";
 });
 const maskStyle = computed((): string => qtFixedPaneStyle() + "background-color:" + theme.skin.scrim + ";" + (tv.enabled ? "z-index:3200;" : ""));
-
-/**
- * 正文区尺寸：照抄 qt-notice-splash 的口径 —— 窄屏 `max-height`（内容短时卡片自然收窄），
- * 宽屏给**确定高度**（scroll-view 在 Vapor 宽屏下 max-height 不保证形成可滚动区块，
- * 内容一长就会把确认键顶出屏幕）。固定 360px 在横屏矮窗里超过整窗高，按窗口高反算。
- */
-const contentStyle = computed((): string => {
-  if (tv.enabled) {
-    // Full TV title scrolls with the terms; no guessed one-line title reservation.
-    const fixed = 48 + 56 + 16 + (hasUrl.value ? 68 : 0);
-    const h = Math.max(0, Math.min(420, layout.paneHeight - 56 - fixed));
-    return "height:" + h + "px;flex-shrink:1;min-height:0px;margin-top:0px;margin-bottom:0px;";
-  }
-  if (!layout.isWide) return "margin-top:24rpx;margin-bottom:4rpx;max-height:760rpx;";
-  const h = Math.max(120, Math.min(360, layout.paneHeight - 220));
-  return "height:" + h + "px;margin-top:14px;";
-});
 
 const active = computed((): boolean => props.visible && props.notice != null);
 // This dedicated gate consumes Back without accepting or dismissing the notice.
@@ -224,11 +207,11 @@ onUnmounted(() => {
 }
 .frd-card {
   width: 620rpx;
-  max-height: 1100rpx;
   border-radius: 32rpx;
-  padding: 40rpx 40rpx 32rpx;
   overflow: hidden;
 }
+.frd-inner { padding: 40rpx 40rpx 32rpx; }
+.frd-inner-wide { padding: 24px 24px 20px; }
 .frd-title {
   font-size: 34rpx;
   font-weight: 700;
@@ -262,9 +245,7 @@ onUnmounted(() => {
 
 /* Vapor 宽屏：px 覆盖 rpx。弹窗限宽走 qtSheetWidth 内联，避免在 1600x900 上占满整屏 */
 .frd-card-wide {
-  max-height: 560px;
   border-radius: 16px;
-  padding: 24px 24px 20px;
 }
 .frd-title-wide {
   font-size: 20px;

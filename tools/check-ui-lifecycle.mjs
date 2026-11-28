@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import * as Vue from 'vue';
 import { tvScriptFixture } from './tv-script-fixture.mjs';
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
@@ -299,6 +300,7 @@ await check('player teardown cancels sheet/cover entry and rejects pending progr
     'tvSeekEditing', 'tvSeekTrackKey', 'tvSeekPresentationKey', 'tvSeekMoveAt', 'cancelTvSeek', 'onTvSeekRemote', 'disposeTvSeekRemote',
     'tvLyricBrowsing', 'tvLyricSongKey', 'tvLyricDataGeneration', 'tvLyricRevealSeq', 'endTvLyricBrowsing', 'onTvLyricRemote', 'disposeTvLyricRemote',
     'pitchSheetVisible', 'pitchListenersActive', 'stopPitchListeners',
+    'sheetVisible', 'sheetSelectHandler', 'closeActionSheet',
   ], {
     ...tvUi, ...h.scope, tv: tvUi.useQtTv(), player: { current: { id: 'live' } }, refreshProgFallback: noop,
     uni: { createSelectorQuery: () => ({
@@ -309,9 +311,12 @@ await check('player teardown cancels sheet/cover entry and rejects pending progr
     queueMeasureTimer: null, lyricMeasureTimer: null, lyricCenterTimer: null, lyricOpacityTimer: null,
     lyricTimesTimer: null, offsetTrackTimer: null,
     removePlaybackMetadataListeners: noop, stopBitrateSettle: noop, stopDiscSpin: noop, stopKaraokeRaf: noop,
+    // 识曲/实时字幕统一停止口子（真实实现在页面；teardown 行为断言只关心不抛错不重挂）
+    stopAudioSenseForLeave: noop,
     watch: (_read, fn) => fn('next', 'old'),
   }, text => text.startsWith('watch((): string => (player.current == null'));
   api.armSheet();
+  api.sheetVisible.value = true;
   api.measureProgTrackRetry(0);
   const timers = [...h.timers.keys()];
   assert.equal(timers.length, 2);
@@ -321,9 +326,96 @@ await check('player teardown cancels sheet/cover entry and rejects pending progr
   assert.equal(api.pageAlive, false);
   assert.equal(api.coverShown.value, false);
   assert.equal(api.sheetIn.value, false);
+  assert.equal(api.sheetVisible.value, false);
+  assert.equal(api.sheetSelectHandler, null);
   assert.equal(api.queueScrollSeq, 1, 'teardown invalidates delayed queue scroll commands');
   assert.equal(api.queueOpeningIndex, -1, 'teardown discards an unmeasured queue-open intent');
   assert.equal(h.timers.size, 0);
+});
+
+await check('FM menu remains local across repeated taps and ignores cancelled or hidden-page actions', () => {
+  const pageVisible = ref(true), fmMode = ref(true), routes = [], stops = [];
+  const api = load('pages/player/index.uvue', [
+    'sheetVisible', 'sheetTitle', 'sheetActions', 'sheetSelectedIndex', 'sheetSelectHandler',
+    'openActionSheet', 'onSheetSelect', 'closeActionSheet', 'openFmMenu',
+  ], {
+    ref, pageAlive: true, pageVisible, fmMode, fmLabel: ref('私人 FM · 平台推荐'),
+    qtRailNavigate: route => routes.push(route), radio: { stop: restore => stops.push(restore) },
+    onBeforeUnmount: noop, onUnload: noop, disposePlayer: noop, stopPitchListeners: noop,
+  });
+  api.openFmMenu();
+  const firstHandler = api.sheetSelectHandler;
+  api.openFmMenu();
+  assert.equal(api.sheetVisible.value, true);
+  assert.equal(api.sheetSelectHandler, firstHandler);
+  assert.equal(api.sheetActions.value.length, 2);
+  assert.equal(routes.length, 0);
+  api.sheetVisible.value = false;
+  api.onSheetSelect(api.sheetActions.value[0], 0);
+  assert.deepEqual(routes, ['/pages/radio/index']);
+  api.openFmMenu();
+  api.closeActionSheet();
+  api.onSheetSelect({ name: '退出私人 FM' }, 1);
+  assert.equal(stops.length, 0);
+  api.openFmMenu();
+  pageVisible.value = false;
+  api.onSheetSelect(api.sheetActions.value[0], 0);
+  assert.equal(routes.length, 1);
+  api.openFmMenu();
+  assert.equal(api.sheetVisible.value, false);
+  pageVisible.value = true;
+  api.openFmMenu();
+  api.onSheetSelect(api.sheetActions.value[1], 1);
+  assert.deepEqual(stops, [true]);
+  fmMode.value = false;
+  api.openFmMenu();
+  assert.equal(api.sheetVisible.value, false);
+});
+
+await check('foreground action-sheet ownership closes on hide and never settles another host request', () => {
+  const state = { visible: Vue.ref(false), requestId: Vue.ref(0) };
+  let picks = 0, cancels = 0;
+  function host(active) {
+    const foreground = Vue.ref(active), hooks = { show: [], hide: [], before: [] }, stops = [];
+    const api = load('uni_modules/qt-ui/components/qt-action-sheet-host/qt-action-sheet-host.uvue',
+      ['st', 'owner', 'pageShown', 'visible', 'ownedRequest', 'releaseRequest', 'onSelect', 'onCancel'], {
+        ref: Vue.ref, computed: Vue.computed, watch: (...args) => stops.push(Vue.watch(...args)),
+        inject: () => ({ active: () => foreground.value }), qtActionSheetState: () => state,
+        onShow: callback => hooks.show.push(callback), onHide: callback => hooks.hide.push(callback),
+        onBeforeUnmount: callback => hooks.before.push(callback),
+        qtActionSheetPick: () => { picks++; state.visible.value = false; },
+        qtActionSheetCancel: () => { cancels++; state.visible.value = false; },
+      }, text => /^(watch|onShow|onHide)\(/.test(text));
+    return { api, foreground, hooks, dispose() { hooks.before.forEach(callback => callback()); stops.forEach(stop => stop()); } };
+  }
+  function open() { state.requestId.value++; state.visible.value = true; }
+  const retained = host(false), current = host(true);
+  open();
+  assert.equal(retained.api.visible.value, false);
+  assert.equal(current.api.visible.value, true);
+  retained.api.onCancel();
+  retained.api.onSelect({ name: '推荐设置' }, 0);
+  assert.equal(cancels + picks, 0);
+  current.api.onSelect({ name: '推荐设置' }, 0);
+  assert.equal(picks, 1);
+  assert.equal(state.visible.value, false);
+  open();
+  current.hooks.hide.forEach(callback => callback());
+  assert.equal(state.visible.value, false);
+  assert.equal(cancels, 1);
+  current.hooks.show.forEach(callback => callback());
+  open();
+  current.foreground.value = false;
+  assert.equal(state.visible.value, false);
+  assert.equal(cancels, 2);
+  retained.foreground.value = true;
+  open();
+  current.dispose();
+  assert.equal(state.visible.value, true);
+  assert.equal(retained.api.visible.value, true);
+  retained.dispose();
+  assert.equal(state.visible.value, false);
+  assert.equal(cancels, 3);
 });
 
 const formCases = [

@@ -1,6 +1,7 @@
 <template>
   <view v-if="visible && info != null" class="up-mask qt-tv-skip" :style="maskStyle" @click="onMaskTap">
     <view ref="tvPanel" class="up-card qt-tv-skip" :class="layout.isWide ? 'up-card-wide' : ''" :style="cardStyle" @click.stop>
+      <QtPopupScroll :max-height="dialogSpace.height" :content-key="String(info.versionCode) + ':' + progressText">
       <view v-if="!tv.enabled" class="up-header" :class="[layout.isWide ? 'up-header-wide' : '', shortWide ? 'up-header-short' : '']">
         <image class="up-icon" :class="layout.isWide ? 'up-icon-wide' : ''" src="/static/icon/xxxhdpi.png" mode="aspectFill" />
         <view class="up-heading" :class="[layout.isWide ? 'up-heading-wide' : '', shortWide ? 'up-heading-short' : '']">
@@ -14,7 +15,7 @@
           </view>
         </view>
       </view>
-      <scroll-view :key="info.versionCode" class="up-content qt-tv-scroll" :style="'border-top-color:' + themeStore.skin.divider + ';border-bottom-color:' + themeStore.skin.divider + ';' + tvContentStyle" direction="vertical" :show-scrollbar="true">
+      <view :key="info.versionCode" class="up-content" :style="'border-top-color:' + themeStore.skin.divider + ';border-bottom-color:' + themeStore.skin.divider + ';'">
         <view v-if="tv.enabled" class="up-header up-header-wide" :style="layout.isShort ? 'padding:12px 24px;' : ''">
           <image class="up-icon up-icon-wide" src="/static/icon/xxxhdpi.png" mode="aspectFill" />
           <view class="up-heading up-heading-wide">
@@ -37,7 +38,7 @@
             align="left"
           />
         </view>
-      </scroll-view>
+      </view>
       <view class="up-footer" :class="[layout.isWide ? 'up-footer-wide' : '', shortWide ? 'up-footer-short' : '']">
         <view v-if="downloading || probing" class="up-progress" :class="layout.isWide ? 'up-progress-wide' : ''">
           <view class="up-progress-track" :class="layout.isWide ? 'up-progress-track-wide' : ''" :style="'background-color:' + themeStore.skin.surfaceMuted + ';'">
@@ -61,6 +62,7 @@
           <QtButton data-qt-tv-id="upgrade-later" label="以后再说" variant="ghost" size="sm" @click="cancel" />
         </view>
       </view>
+      </QtPopupScroll>
     </view>
   </view>
 </template>
@@ -68,6 +70,8 @@
 <script setup lang="ts">
 import { qtShowToast } from "@/services/toast";
 import { ref, computed, onBeforeUnmount } from "vue";
+import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
+import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import QtRichText from "@/uni_modules/qt-ui/components/qt-rich-text/qt-rich-text.uvue";
 import type { AppUpdateInfo } from "@/services/upgrade";
@@ -125,21 +129,12 @@ function tvActionStyle(key: string): string {
   if (item == null) return "";
   return "width:" + item.width + "px;flex-basis:" + item.width + "px;flex-grow:0;flex-shrink:0;min-width:0px;margin-right:" + item.right + "px;margin-top:" + item.top + "px;";
 }
-const tvContentStyle = computed((): string => {
-  if (!tv.enabled) return "";
-  const footer = (layout.isShort ? 24 : 32) + tvActionLayout.value.height;
-  const progressSpace = downloading.value || probing.value ? Math.ceil(qtFontValuePx(13) * 1.4) + 12 : 0;
-  const h = Math.max(0, dialogSpace.value.height - footer - progressSpace - 2);
-  return "height:" + h + "px;min-height:0px;";
-});
-
-/** 专用升级弹窗保持居中与强制更新契约；正文占据标题和固定操作区之间的剩余空间。 */
 const dialogSpace = computed(() => {
   const gap = tv.enabled ? 28 : (layout.isWide ? 16 : qtRpx(24));
   const top = qtStatusBarPx() + gap;
   const bottom = layout.safeBottomPx + gap;
   const available = Math.max(0, layout.paneHeight - top - bottom);
-  return { top, bottom, height: Math.floor(layout.isShort ? available : Math.min(800, available * 0.9)) };
+  return { top, bottom, height: Math.floor(Math.min(qtPopupHeightPx(), available)) };
 });
 const maskStyle = computed((): string => {
   const space = dialogSpace.value;
@@ -147,7 +142,7 @@ const maskStyle = computed((): string => {
 });
 const cardStyle = computed((): string => {
   const width = tv.enabled ? Math.max(0, Math.min(qtSheetWidth("modal"), layout.paneWidth - 56)) : (layout.isWide ? qtSheetWidth("modal") : Math.max(0, layout.paneWidth - qtRpx(48)));
-  return "width:" + width + "px;height:" + dialogSpace.value.height + "px;background-color:" + themeStore.skin.sheetSurface + ";";
+  return "width:" + width + "px;max-height:" + dialogSpace.value.height + "px;background-color:" + themeStore.skin.sheetSurface + ";";
 });
 import { downloadApk, installApk, openInBrowser } from "@/services/app-native";
 import { saveToPublicMedia, ensurePublicDirPermission } from "@/uni_modules/qt-app-native";
@@ -387,7 +382,7 @@ async function update(): Promise<void> {
   font-size: 22rpx;
 }
 .up-content {
-  flex: 1;
+  flex-shrink: 0;
   min-height: 0;
   border-top-width: 1px;
   border-top-style: solid;

@@ -64,7 +64,20 @@ export function compileReorderSfc(text, filename, scope, platform = 'APP-ANDROID
     .replace('export default', 'const __component =');
   return vm.runInNewContext(stripTypeScriptTypes(program, { mode: 'strip' }) + '\n;__component;', { ...scope }, { filename });
 }
-function node(tag, text = '') { return { tag, text, props: {}, children: [], parent: null }; }
+function node(tag, text = '') {
+  return Vue.markRaw({ tag, text, props: {}, children: [], parent: null,
+    querySelector(selector) {
+      assert.ok(selector.startsWith('#'));
+      return descendants(this).slice(1).find(child => child.props.id === selector.slice(1)) ?? null;
+    },
+    getBoundingClientRect() {
+      let owner = this;
+      while (owner.parent) owner = owner.parent;
+      assert.equal(typeof owner.nativeRect, 'function', 'native measurements belong to the mounted tree');
+      return owner.nativeRect(this);
+    },
+  });
+}
 function detach(child) {
   if (child.parent) child.parent.children.splice(child.parent.children.indexOf(child), 1);
   child.parent = null;
@@ -115,8 +128,8 @@ export async function reorderFixture({ items = [{id:'a'},{id:'b'},{id:'c'}], hei
   consumerSource = consumer, consumerScope = {}, consumerProps = {}, rectangleOverride = null,
   consumerComponentFactory = null } = {}) {
   let time = 0, serial = 0;
-  const timers = new Map(), replies = [], lifecycle = { show: [], hide: [], unload: [] };
-  const records = { active: [], reorder: [], expand: [] }, storage = new Map();
+  const timers = new Map(), lifecycle = { show: [], hide: [], unload: [] };
+  const records = { active: [], reorder: [], expand: [], measurements: [] }, storage = new Map();
   const root = node('fixture-root');
   const viewport = { windowWidth: width, windowHeight: height, screenWidth: width, screenHeight: height,
     screenTop: 0, windowTop: 0, statusBarHeight: 0, safeAreaInsets: { bottom: 0 } };
@@ -141,19 +154,18 @@ export async function reorderFixture({ items = [{id:'a'},{id:'b'},{id:'c'}], hei
       { top, bottom: y - gap, left: 16, right: width - 16, width: width - 32, height: y - top - gap });
     return result;
   }
+  root.nativeRect = element => {
+    const current = boxes(), rows = findClass(root, 'qrl-row');
+    records.measurements.push(element.props.id);
+    const rect = current.get(element.props.id) ?? null;
+    const measured = rectangleOverride ? rectangleOverride(element.props.id, rows.indexOf(element), rect) : rect;
+    return measured ?? { top: 0, height: 0, width: 0 };
+  };
   scope.uni = {
     getWindowInfo: () => viewport,
     getStorageSync: key => storage.get(key) ?? null, setStorageSync: (key,value) => storage.set(key,value),
     createSelectorQuery() {
-      const requests = [];
-      return { selector: '', select(selector) { this.selector = selector; return this; },
-        boundingClientRect(fn) { requests.push({ id: this.selector.slice(1), fn }); return this; },
-        exec(fn) { replies.push(() => {
-          const current = boxes(), values = requests.map((request, index) => rectangleOverride
-            ? rectangleOverride(request.id, index, current.get(request.id) ?? null) : current.get(request.id) ?? null);
-          requests.forEach((request,index) => request.fn(values[index])); if (fn) fn(values);
-        }); },
-      };
+      throw new Error('component rows must be measured through their own native root');
     },
   };
   for (const path of ['uni_modules/qt-ui/composables/fold-geometry.ts',
@@ -190,7 +202,7 @@ export async function reorderFixture({ items = [{id:'a'},{id:'b'},{id:'c'}], hei
     }
     await flush(); return { stopped, prevented };
   }
-  async function reply() { assert.ok(replies.length, 'a real native rectangle request is pending'); replies.shift()(); await flush(); }
+  async function settleLayout() { await advance(32); }
   async function advance(ms) {
     const target = time + ms; await flush();
     for (let i=0;i<100;i++) {
@@ -202,7 +214,7 @@ export async function reorderFixture({ items = [{id:'a'},{id:'b'},{id:'c'}], hei
     }
     throw new Error('owned native clock did not settle');
   }
-  return { props, records, root, scope, lifecycle, heights, timers, replies, flush, handle, dispatch, reply, advance,
+  return { props, records, root, scope, lifecycle, heights, timers, flush, handle, dispatch, settleLayout, advance,
     rows: () => findClass(root, 'qrl-row'), preview: () => findClass(root, 'qrl-preview'),
     row: id => findClass(root, 'qrl-row').find(row => findClass(row, 'fixture-label')[0]?.text === id),
     style: child => css(child?.props.style),
@@ -220,7 +232,7 @@ await test('variable-height cards follow the real handle, preview the drop and e
     await view.dispatch(handle, 'touchstart', {y:80});
     assert.deepEqual(view.records.active, [true], 'pending native measurement locks the actual parent scroll-view');
     assert.equal(descendants(view.root).find(child => child.tag === 'scroll-view').props.direction, 'none');
-    await view.reply();
+    await view.settleLayout();
     const event = await view.dispatch(handle, 'touchmove', {y:335});
     assert.equal(event.stopped, true);
     assert.equal(event.prevented, false, 'native drag uses parent direction none, not Web preventDefault');
@@ -238,6 +250,59 @@ await test('variable-height cards follow the real handle, preview the drop and e
     assert.deepEqual(view.records.expand, [], 'the handle click cannot expand the card');
   } finally { await view.unmount(); }
 });
+await test('successive drops use current card positions and stable native row identities', async () => {
+  const view = await reorderFixture();
+  try {
+    const originalRows = new Map(['a', 'b', 'c'].map(id => [id, view.row(id).props.id]));
+    view.props.receiveReorder = ids => {
+      view.records.reorder.push(Array.from(ids));
+      view.props.items = ids.map(id => view.props.items.find(item => item.id === id));
+    };
+    for (const [id, start, end, expected] of [
+      ['a', 80, 440, ['b', 'c', 'a']],
+      ['c', 280, 80, ['c', 'b', 'a']],
+      ['b', 200, 500, ['c', 'a', 'b']],
+    ]) {
+      const handle = view.handle(id);
+      await view.dispatch(handle, 'touchstart', { y: start }); await view.settleLayout();
+      await view.dispatch(handle, 'touchmove', { y: end }); await view.dispatch(handle, 'touchend', { y: end });
+      assert.deepEqual(Array.from(view.props.items, item => item.id), expected);
+      assert.deepEqual(view.records.reorder.at(-1), expected);
+      assert.equal(view.props.scrollDirection, 'vertical'); assert.equal(view.preview().length, 0);
+      for (const [source, nativeId] of originalRows) assert.equal(view.row(source).props.id, nativeId);
+    }
+    assert.equal(view.records.reorder.length, 3);
+    assert.deepEqual(view.records.active, [true, false, true, false, true, false]);
+  } finally { await view.unmount(); }
+});
+await test('layout not ready on the first frame retries within the same drag and uses the latest finger position', async () => {
+  let ready = false;
+  const view = await reorderFixture({ rectangleOverride: (_id, index, rect) => index === 1 && !ready ? { ...rect, height: 0 } : rect });
+  try {
+    const handle = view.handle('a');
+    await view.dispatch(handle, 'touchstart', { y: 80 }); await view.settleLayout();
+    assert.deepEqual(view.records.active, [true]); assert.equal(view.preview().length, 0);
+    await view.dispatch(handle, 'touchmove', { y: 440 });
+    ready = true; await view.settleLayout();
+    assert.equal(view.preview().length, 1);
+    assert.equal(view.style(view.preview()[0]).top, '324px');
+    await view.dispatch(handle, 'touchend', { y: 440 });
+    assert.deepEqual(view.records.reorder, [['b', 'c', 'a']]);
+    assert.deepEqual(view.records.active, [true, false]);
+  } finally { await view.unmount(); }
+});
+await test('subpixel native row rounding does not cancel a valid drag', async () => {
+  const view = await reorderFixture({ gap: -0.5 });
+  try {
+    const handle = view.handle('a');
+    await view.dispatch(handle, 'touchstart', { y: 80 }); await view.settleLayout();
+    await view.dispatch(handle, 'touchmove', { y: 440 });
+    assert.equal(view.style(view.preview()[0]).top, '300px');
+    await view.dispatch(handle, 'touchend', { y: 440 });
+    assert.deepEqual(view.records.reorder, [['b', 'c', 'a']]);
+    assert.equal(view.props.scrollDirection, 'vertical');
+  } finally { await view.unmount(); }
+});
 await test('external item changes cancel pending measurements and cannot replay an old order', async () => {
   const view = await reorderFixture();
   try {
@@ -247,7 +312,8 @@ await test('external item changes cancel pending measurements and cannot replay 
     view.props.items = [{id:'c'},{id:'a'},{id:'b'}];
     await view.flush();
     assert.deepEqual(view.records.active, [true,false], 'external data owns order and immediately unlocks parent');
-    await view.reply();
+    await view.settleLayout();
+    assert.deepEqual(view.records.measurements, [], 'cancelled layout tasks cannot query the replacement rows');
     await view.dispatch(handle, 'touchmove', {y:500});
     await view.dispatch(handle, 'touchend', {y:500});
     assert.deepEqual(view.records.reorder, [], 'late rectangle response cannot resurrect the old gesture');
@@ -258,17 +324,19 @@ await test('global disable cancels an active drop and disables new handle starts
   const view = await reorderFixture();
   try {
     const handle = view.handle('a');
-    await view.dispatch(handle, 'touchstart', {y:80}); await view.reply();
+    await view.dispatch(handle, 'touchstart', {y:80}); await view.settleLayout();
     await view.dispatch(handle, 'touchmove', {y:335});
     view.props.disabled = true; await view.flush();
     assert.deepEqual(view.records.active, [true,false], 'a saving parent must release and cancel the active gesture');
     await view.dispatch(handle, 'touchend', {y:335});
+    const measured = view.records.measurements.length;
     await view.dispatch(view.handle('a'), 'touchstart', {y:80});
+    await view.settleLayout();
     assert.deepEqual(view.records.reorder, []);
-    assert.equal(view.replies.length, 0, 'disabled handles never query native nodes');
+    assert.equal(view.records.measurements.length, measured, 'disabled handles never query native nodes');
   } finally { await view.unmount(); }
 });
-for (const lifecycle of ['hide', 'unload', 'unmount']) await test(lifecycle + ' cancels pending native queries and never publishes after return', async () => {
+for (const lifecycle of ['hide', 'unload', 'unmount']) await test(lifecycle + ' cancels pending native measurements and never publishes after return', async () => {
   const view = await reorderFixture();
   try {
     const handle = view.handle('a');
@@ -276,26 +344,29 @@ for (const lifecycle of ['hide', 'unload', 'unmount']) await test(lifecycle + ' 
     if (lifecycle === 'unmount') await view.unmount();
     else { view.lifecycle[lifecycle].forEach(callback => callback()); await view.flush(); }
     assert.deepEqual(view.records.active, [true,false], 'leaving the page must release the real parent lock');
-    await view.reply();
+    await view.settleLayout();
+    assert.deepEqual(view.records.measurements, [], 'leaving the page cancels native access as well as publication');
     if (lifecycle !== 'unmount') { await view.dispatch(handle, 'touchend', {y:500}); }
     assert.deepEqual(view.records.reorder, []);
     assert.equal(view.preview().length, 0);
   } finally { if (lifecycle !== 'unmount') await view.unmount(); }
 });
-await test('a missing native measurement receipt releases the parent within a bounded interval', async () => {
-  const view = await reorderFixture();
+await test('unavailable native geometry releases the parent within a bounded interval', async () => {
+  const view = await reorderFixture({ rectangleOverride: () => null });
   try {
     const handle = view.handle('a'); await view.dispatch(handle, 'touchstart', {y:80});
     await view.advance(600);
-    assert.deepEqual(view.records.active, [true,false], 'a silent native query must not leave scrolling locked');
-    await view.reply(); await view.dispatch(handle, 'touchend', {y:500});
+    assert.deepEqual(view.records.active, [true,false], 'unavailable geometry must not leave scrolling locked');
+    const measured = view.records.measurements.length;
+    await view.advance(600); await view.dispatch(handle, 'touchend', {y:500});
+    assert.equal(view.records.measurements.length, measured, 'the deadline also stops native layout retries');
     assert.deepEqual(view.records.reorder, []); assert.equal(view.preview().length, 0);
   } finally { await view.unmount(); }
 });
 for (const change of ['font', 'window', 'item-disable']) await test(change + ' invalidates measured geometry before a drop', async () => {
   const view = await reorderFixture();
   try {
-    const handle = view.handle('a'); await view.dispatch(handle, 'touchstart', {y:80}); await view.reply();
+    const handle = view.handle('a'); await view.dispatch(handle, 'touchstart', {y:80}); await view.settleLayout();
     await view.dispatch(handle, 'touchmove', {y:335});
     if (change === 'font') { view.heights.b = 330; view.scope.fontScale.scale = 1.5; }
     else if (change === 'window') { const layout = view.scope.qtLayout(); layout.windowWidth = 1100; layout.paneWidth = 1100; layout.sizeEpoch++; }
@@ -305,7 +376,7 @@ for (const change of ['font', 'window', 'item-disable']) await test(change + ' i
     await view.dispatch(handle, 'touchend', {y:335});
     assert.deepEqual(view.records.reorder, []); assert.equal(view.preview().length, 0);
     if (change === 'font') {
-      await view.dispatch(view.handle('a'), 'touchstart', {y:80}); await view.reply();
+      await view.dispatch(view.handle('a'), 'touchstart', {y:80}); await view.settleLayout();
       await view.dispatch(view.handle('a'), 'touchmove', {y:335});
       assert.equal(view.style(view.preview()[0]).top, '342px', 'new drag remeasures the actual taller card');
       await view.dispatch(view.handle('a'), 'touchcancel');
@@ -317,7 +388,7 @@ await test('disabled rows remain fixed anchors while an enabled-off platform can
   try {
     await view.dispatch(view.handle('c'), 'touchstart', {y:375});
     assert.deepEqual(view.records.active, [], 'unavailable anchor cannot start a gesture');
-    const handle = view.handle('a'); await view.dispatch(handle, 'touchstart', {y:80}); await view.reply();
+    const handle = view.handle('a'); await view.dispatch(handle, 'touchstart', {y:80}); await view.settleLayout();
     await view.dispatch(handle, 'touchmove', {y:650});
     assert.equal(view.style(view.preview()[0]).top, '202px', 'drop is clamped before the disabled tail');
     await view.dispatch(handle, 'touchend', {y:650});
@@ -327,10 +398,10 @@ await test('disabled rows remain fixed anchors while an enabled-off platform can
 await test('a middle disabled row bounds drag in both directions without crossing it', async () => {
   const view = await reorderFixture({items:[{id:'a'},{id:'x',disabled:true},{id:'b'},{id:'c'}],heights:{a:80,x:60,b:190,c:110}});
   try {
-    const handle = view.handle('c'); await view.dispatch(handle, 'touchstart', {y:460}); await view.reply();
+    const handle = view.handle('c'); await view.dispatch(handle, 'touchstart', {y:460}); await view.settleLayout();
     await view.dispatch(handle, 'touchmove', {y:-200}); await view.dispatch(handle, 'touchend', {y:-200});
     assert.deepEqual(view.records.reorder, [['a','x','c','b']]);
-    const first = view.handle('a'); await view.dispatch(first,'touchstart',{y:80}); await view.reply();
+    const first = view.handle('a'); await view.dispatch(first,'touchstart',{y:80}); await view.settleLayout();
     await view.dispatch(first,'touchmove',{y:900}); await view.dispatch(first,'touchend',{y:900});
     assert.equal(view.records.reorder.length,1, 'a bounded single-row segment emits no unchanged reorder');
   } finally { await view.unmount(); }
@@ -338,7 +409,7 @@ await test('a middle disabled row bounds drag in both directions without crossin
 await test('only the initiating touch can move and end the drop; multi-touch cancels', async () => {
   const view = await reorderFixture();
   try {
-    const handle = view.handle('a'); await view.dispatch(handle,'touchstart',{y:80,identifier:7}); await view.reply();
+    const handle = view.handle('a'); await view.dispatch(handle,'touchstart',{y:80,identifier:7}); await view.settleLayout();
     await view.dispatch(handle,'touchmove',{y:335,identifier:7});
     await view.dispatch(handle,'touchend',{y:500,changedIdentifier:99});
     assert.deepEqual(view.records.reorder, [], 'a different finger release cannot commit the drag');
@@ -359,7 +430,7 @@ for (const invalid of ['null','zero','infinite-height','nan-width','overlap']) a
     return {...rect,top:40};
   }});
   try {
-    const handle=view.handle('a'); await view.dispatch(handle,'touchstart',{y:80}); await view.reply();
+    const handle=view.handle('a'); await view.dispatch(handle,'touchstart',{y:80}); await view.advance(600);
     assert.deepEqual([...view.records.active],[true,false]);
     await view.dispatch(handle,'touchmove',{y:500}); await view.dispatch(handle,'touchend',{y:500});
     assert.deepEqual(view.records.reorder, []); assert.equal(view.preview().length,0);
@@ -371,13 +442,14 @@ for (const mode of ['tap','cancel','release-before-measure','empty-id','duplicat
     const handle = view.handle(mode === 'empty-id' ? '' : 'a');
     await view.dispatch(handle,'touchstart',{y:mode === 'nonfinite-start' ? NaN : 80});
     if (['empty-id','duplicate-id','nonfinite-start'].includes(mode)) {
-      assert.deepEqual(view.records.active, []); assert.equal(view.replies.length,0); return;
+      await view.settleLayout();
+      assert.deepEqual(view.records.active, []); assert.deepEqual(view.records.measurements, []); return;
     }
-    if (mode !== 'release-before-measure') await view.reply();
+    if (mode !== 'release-before-measure') await view.settleLayout();
     if (mode !== 'tap') await view.dispatch(handle,'touchmove',{y:mode === 'nonfinite-move' ? NaN : 335});
     if (mode === 'cancel') await view.dispatch(handle,'touchcancel');
     await view.dispatch(handle,'touchend',{y:335});
-    if (mode === 'release-before-measure') await view.reply();
+    if (mode === 'release-before-measure') await view.settleLayout();
     assert.deepEqual(view.records.reorder, [], 'only an actual valid moved release commits');
     assert.deepEqual([...view.records.active],[true,false]); assert.equal(view.preview().length,0);
   } finally { await view.unmount(); }
