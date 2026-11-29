@@ -18,6 +18,7 @@ import { join, relative, resolve } from "node:path";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse, compileTemplate } from "@vue/compiler-sfc";
+import { scriptIconMetadata, usedIcons } from "./uvue-icons.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -41,22 +42,10 @@ function definedIcons() {
   return names;
 }
 
-/** 提取模板中 QtIcon 使用的图标名（含三元表达式两个分支） */
-function usedIcons(template) {
-  const names = new Set();
-  for (const tag of template.matchAll(/<QtIcon[^>]*>/g)) {
-    const t = tag[0];
-    const literal = t.match(/\sname="([a-z0-9-]+)"/);
-    if (literal) { names.add(literal[1]); continue; }
-    const dynamic = t.match(/:name="([^"]+)"/);
-    if (dynamic) for (const q of dynamic[1].matchAll(/'([a-z0-9-]+)'/g)) names.add(q[1]);
-  }
-  return names;
-}
-
 /** 提取 script 中以 return "xxx" 形式间接提供的图标名（如 modeIconName()） */
 function indirectIcons(script, defined) {
   const names = new Set();
+  for (const name of scriptIconMetadata(script)) if (defined.has(name)) names.add(name);
   for (const m of script.matchAll(/return "([a-z0-9-]+)"/g)) if (defined.has(m[1])) names.add(m[1]);
   // 标题栏动作数组（如 pages/playlists 的 headerActions = ["grid"]）：
   // 图标名只出现在这个数组里，模板经 header-action 事件转发渲染
@@ -254,7 +243,7 @@ for (const file of files) {
       }
     }
 
-    for (const name of usedIcons(tpl)) {
+    for (const name of usedIcons(descriptor.template.ast)) {
       used.add(name);
       if (!defined.has(name)) problems.push('icon "' + name + '" not defined in uni_modules/qt-ui/services/icons.ts');
     }
