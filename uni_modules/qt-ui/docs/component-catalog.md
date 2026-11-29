@@ -123,7 +123,7 @@ TV 继续复用下方全部组件族。共享布局 `isTv` 控制字体/尺寸�
 | [qt-listening-player](<../components/qt-listening-player/qt-listening-player.uvue>) | 广播业务播放舞台；广播页使用 kind=broadcast，复用 QtButton / QtIcon / QtPageFrame 和现有状态机；FM 直接使用完整歌曲播放详情，旧 FM 路由仅重定向 |
 | [qt-broadcast-bar](<../components/qt-broadcast-bar/qt-broadcast-bar.uvue>) | 宽屏固定模式与 TV 的直播控制条，仅台名、短状态、播放/暂停/重试和停止图标，复用 QtIcon / QtLoading；absolute 使用所在 frame/workspace 的局部坐标；弹层打开时隐藏，浮动模式由 qt-mini-player 承载 |
 | [qt-playback-queue](<../components/qt-playback-queue/qt-playback-queue.uvue>) | 底栏就地队列；frame/workspace 响应 player-bar 的 queue 事件按需挂载，close 关闭，宽屏右下抽屉/窄屏底部面板；标题固定，单个虚拟列表滚动，无框三点图标管理下一首/顺序/移除；点歌和外部切歌保持位置，重开或主动定位时才跳转，清理先选择保留当前或停止 |
-| [qt-dlna-sheet](<../components/qt-dlna-sheet/qt-dlna-sheet.uvue>) | Android、HarmonyOS、iOS 普通 DLNA 设备搜索、选择、断开与切回本机；业务适配器复用 qt-sheet / qt-option / qt-button |
+| [qt-dlna-sheet](<../components/qt-dlna-sheet/qt-dlna-sheet.uvue>) | Android、HarmonyOS、iOS 普通 DLNA 设备搜索、选择、断开与切回本机；持续展示播放失败原因及换音质 / 音源建议，错误定位优先于设备选中项；业务适配器复用 qt-sheet / qt-option / qt-button，标题和操作固定、正文限高滚动 |
 | [qt-local-mixes](<../components/qt-local-mixes/qt-local-mixes.uvue>) | 本地合辑与详情，非勾选清单 |
 | [qt-home-discovery](<../components/qt-home-discovery/qt-home-discovery.uvue>) | 首页横向封面入口；收藏卡片随机选取全部已有收藏歌单的真实封面，缺图回退爱心；接收已有歌单/新歌/榜单与能力标志，复用 FM/广播会话；普通入口及空闲广播用斜箭头，媒体控制独立；手机横滑、宽屏翻页、TV 密度 |
 | [qt-notice-bar](<../components/qt-notice-bar/qt-notice-bar.uvue>) | 横向公告展示 |

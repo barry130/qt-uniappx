@@ -1,4 +1,4 @@
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { audioPlayer, PLAYER_VOLUME_CHANGED_EVENT, PLAYER_CAPABILITIES_CHANGED_EVENT } from "@/services/audio-player";
 import { usePlayerStore } from "@/stores/player";
 import type { AudioDlnaDevice, AudioDlnaState } from "@/uni_modules/qt-audio-player";
@@ -11,6 +11,49 @@ const visible = ref(false), searching = ref(false);
 const devices = ref<AudioDlnaDevice[]>([]);
 const error = ref(""), state = ref<AudioDlnaState | null>(null);
 let searchGeneration = 0, lastError = "";
+const failed = computed((): boolean => {
+  const snapshot = state.value;
+  return snapshot != null && snapshot.target == "dlna"
+    && (snapshot.phase == "error" || (snapshot.phase == "stopped" && snapshot.error.length > 0));
+});
+const notice = computed((): string => {
+  const snapshot = state.value;
+  if (snapshot == null) return "";
+  if (snapshot.error.length > 0) return dlnaErrorMessage(snapshot.error);
+  return failed.value ? "投屏未能播放，请检查接收设备和网络，或尝试其他音质、音源。" : "";
+});
+const statusLabel = computed((): string => {
+  const snapshot = state.value;
+  if (snapshot == null || snapshot.target != "dlna") return "投屏";
+  if (failed.value) return "未播放";
+  if (snapshot.phase == "loading" || snapshot.phase == "buffering") return "准备中";
+  if (snapshot.phase == "playing") return "投屏中";
+  if (snapshot.phase == "paused") return "已暂停";
+  if (snapshot.phase == "stopped") return "已停止";
+  return "已连接";
+});
+function dlnaErrorMessage(raw: string): string {
+  let message = raw.trim();
+  const wrapped = message.match(/message=['"]([^'"]+)['"]/);
+  if (wrapped != null && wrapped.length > 1) message = wrapped[1];
+  if (message.indexOf("不支持此音频格式") >= 0) {
+    const mime = message.match(/audio\/[a-z0-9.+-]+/i);
+    let format = "";
+    if (mime != null && mime.length > 0) {
+      const subtype = mime[0].toLowerCase().replace("audio/", "").replace(/^x-/, "");
+      format = subtype == "mpeg" ? "MP3" : subtype.toUpperCase();
+    }
+    return "接收设备不支持" + (format.length > 0 ? " " + format + " " : "当前")
+      + "音频，请在“换源”中尝试" + (format == "MP3" ? "其他音质或音源。" : "MP3 音质或其他音源。");
+  }
+  if (message.indexOf("无法确定音频格式") >= 0 || message.indexOf("无法识别投屏音频格式") >= 0) {
+    return "无法识别当前音频格式，请在“换源”中尝试 MP3 音质或其他音源。";
+  }
+  if (message.length == 0 || message.length > 160 || /https?:\/\/|Exception|UTSError|Error|[\r\n]/.test(message)) {
+    return "投屏未能播放，请检查接收设备和网络，或尝试其他音质、音源。";
+  }
+  return message;
+}
 export function dlnaSupported(): boolean {
   // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
   return true;
@@ -23,17 +66,20 @@ export function dlnaSupported(): boolean {
   // #endif
   // #endif
 }
-export function dlnaUiState() { return { visible, searching, devices, error, state }; }
+export function dlnaUiState() { return { visible, searching, devices, error, state, failed, notice, statusLabel }; }
 export function initDlna(): void {
   // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
   audioDlnaOnState((snapshot: AudioDlnaState): void => {
     state.value = snapshot;
     uni.$emit(PLAYER_VOLUME_CHANGED_EVENT);
     uni.$emit(PLAYER_CAPABILITIES_CHANGED_EVENT);
-    if (snapshot.error.length > 0 && snapshot.error != lastError) {
-      lastError = snapshot.error;
-      qtShowToast({ title: snapshot.error, icon: "none" });
-    } else if (snapshot.error.length == 0) lastError = "";
+    const message = notice.value;
+    const errorKey = message.length == 0 ? "" : snapshot.sessionId + ":" + snapshot.generation
+      + ":" + snapshot.deviceId + ":" + snapshot.mediaId + ":" + message;
+    if (errorKey.length > 0 && errorKey != lastError) {
+      lastError = errorKey;
+      qtShowToast({ title: message, icon: "error" });
+    } else if (errorKey.length == 0) lastError = "";
   });
   // #endif
 }

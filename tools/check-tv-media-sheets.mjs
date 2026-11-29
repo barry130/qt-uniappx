@@ -77,7 +77,11 @@ async function mediaFixture(options = {}) {
   };
 }
 const dlnaDevice = index => ({ id:'udn-' + index, name:'客厅接收器 ' + index, canSeek:true, canSetVolume:true });
-const dlnaSnapshot = (deviceId = 'udn-19', error = '') => ({ target:'dlna', deviceId, deviceName:'客厅接收器', mediaId:'', position:12, duration:180, playing:false, volume:0.5, error });
+const dlnaSnapshot = (deviceId = 'udn-19', error = '') => ({
+  target:'dlna', sessionId:1, generation:1, deviceId, deviceName:'客厅接收器', mediaId:'qq:track-1',
+  phase:error.length > 0 ? 'error' : 'paused', positionMs:12000, durationMs:180000,
+  volume:0.5, canSeek:true, canSetVolume:true, error,
+});
 function tvFonts(b, classNames) {
   for (const name of classNames) for (const node of b.byClass(name)) {
     assert.ok(parseFloat(b.css(node)['font-size']) >= 20, name + ' binds actual TV font floor on the native text');
@@ -107,6 +111,73 @@ async function dlnaCase() {
     assert.ok(hasClass(list, 'qt-tv-scroll'), 'readonly native device scroll is an explicit remote target');
     tvFonts(b, ['cast-status-text', 'qs-title', 'qs-subtitle', 'qo-label', 'qo-description']);
     assert.ok(list.props['scroll-into-view'].endsWith('-19'), 'open and asynchronous device arrival reveal the actual current UDN');
+    const ui = service.dlnaUiState();
+    const rawFailure = "投屏播放失败：UTSError(name='Error', message='接收设备不支持此音频格式：audio/x-ogg', cause='null')";
+    const expectedNotice = '接收设备不支持 OGG 音频，请在“换源”中尝试 MP3 音质或其他音源。';
+    const errorStart = b.toastCalls.length;
+    const transportStart = b.transport.calls.length;
+    const player = b.load('stores/player.ts').usePlayerStore();
+    const playbackStart = player.playbackRevision();
+    b.publishDlna(dlnaSnapshot('udn-19', rawFailure));
+    await b.flush();
+    assert.equal(ui.failed.value, true);
+    assert.equal(ui.statusLabel.value, '未播放');
+    assert.equal(ui.notice.value, expectedNotice);
+    assert.equal(ui.state.value.error, rawFailure, 'presentation does not erase the native diagnostic');
+    assert.ok(b.text().includes(expectedNotice), 'playback failure stays visible independently of device discovery');
+    assert.ok(!b.text().includes('UTSError'), 'the dialog explains the cause without a native exception wrapper');
+    assert.equal(list.props['scroll-into-view'], 'dlna-notice', 'failure is revealed before the selected device deep in the list');
+    assert.equal(b.toastCalls.length, errorStart + 1);
+    assert.equal(b.toastCalls.at(-1).title, expectedNotice);
+    assert.equal(b.toastCalls.at(-1).icon, 'error');
+    for (let repeat = 0; repeat < 3; repeat++) b.publishDlna(dlnaSnapshot('udn-19', rawFailure));
+    assert.equal(b.toastCalls.length, errorStart + 1, 'repeated snapshots do not repeat the error toast');
+    service.closeDlna();
+    service.openDlna();
+    await b.flush();
+    assert.equal(b.toastCalls.length, errorStart + 1, 'reopening the dialog does not repeat the same failure');
+    assert.ok(b.text().includes(expectedNotice), 'searching again keeps the playback failure visible');
+    b.publishDlna({ ...dlnaSnapshot('udn-19', rawFailure), mediaId:'qq:track-2', generation:2 });
+    assert.equal(b.toastCalls.length, errorStart + 2, 'another failed song receives its own reminder');
+    b.publishDlna({ ...dlnaSnapshot('udn-19', rawFailure), sessionId:2 });
+    assert.equal(b.toastCalls.length, errorStart + 3, 'a new receiver session can report the same failure');
+    b.publishDlna({ ...dlnaSnapshot(), phase:'loading' });
+    await b.flush();
+    assert.equal(ui.notice.value, '');
+    assert.equal(ui.failed.value, false);
+    assert.equal(ui.statusLabel.value, '准备中');
+    assert.equal(b.byClass('cast-notice').length, 0, 'a new load removes the previous failure');
+    b.publishDlna({ ...dlnaSnapshot(), phase:'playing' });
+    assert.equal(ui.statusLabel.value, '投屏中');
+    b.publishDlna(dlnaSnapshot('udn-19', rawFailure));
+    assert.equal(b.toastCalls.length, errorStart + 4, 'a failure after recovery can notify again');
+    b.publishDlna({ ...dlnaSnapshot('udn-19', '接收设备不支持音量控制'), phase:'playing' });
+    assert.equal(ui.failed.value, false, 'an unsupported control does not mislabel ongoing audio as failed');
+    assert.equal(ui.statusLabel.value, '投屏中');
+    assert.equal(ui.notice.value, '接收设备不支持音量控制');
+    b.publishDlna({ ...dlnaSnapshot('udn-19', '设备停止播放；未确认自然结束，已停止自动切歌'), phase:'stopped' });
+    assert.equal(ui.failed.value, true, 'an unexpected receiver stop remains an explicit failure');
+    b.publishDlna(dlnaSnapshot('udn-19', '投屏播放失败：java.net.SocketException: http://example.test/private-audio'));
+    assert.ok(!ui.notice.value.includes('http://') && !ui.notice.value.includes('Exception'));
+    b.publishDlna(dlnaSnapshot('udn-19', '接收设备不支持此音频格式：audio/mpeg'));
+    assert.ok(ui.notice.value.includes('不支持 MP3') && ui.notice.value.includes('尝试其他音质'));
+    b.publishDlna({ ...dlnaSnapshot(), phase:'error' });
+    assert.equal(ui.failed.value, true);
+    assert.ok(ui.notice.value.length > 0, 'a failed phase without a native message still explains the failure');
+    b.publishDlna({ ...dlnaSnapshot(), phase:'stopped' });
+    assert.equal(ui.failed.value, false, 'a deliberate stop is not reported as a playback error');
+    assert.equal(ui.notice.value, '');
+    assert.equal(ui.statusLabel.value, '已停止');
+    b.publishDlna({ ...dlnaSnapshot(), target:'local', phase:'disconnected' });
+    await b.flush();
+    assert.equal(ui.notice.value, '');
+    assert.equal(ui.failed.value, false);
+    assert.equal(ui.statusLabel.value, '投屏');
+    assert.equal(player.playbackRevision(), playbackStart, 'feedback never changes the queue or playback intent');
+    assert.ok(b.transport.calls.slice(transportStart).every(call => ['discover', 'state-listener'].includes(call[0])), 'feedback never reconnects, skips or downgrades audio');
+    b.publishDlna(dlnaSnapshot());
+    b.transport.discovery.at(-1)(Array.from({ length:20 }, (_, index) => dlnaDevice(index)), '');
+    await b.flush();
     const current = b.option('客厅接收器 19');
     assert.equal(current.props['data-qt-tv-id'], 'dlna:udn-19', 'native focus identity is the stable device business UDN');
     await b.focus(current); const calls = b.transport.calls.length;
