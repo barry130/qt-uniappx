@@ -519,8 +519,8 @@ async function localCase() {
   const localRows = () => b.byClass('row').filter(n => walk(n).some(child => hasClass(child, 'row-dur')));
   const localGeometry = (px, count) => {
     assert.equal(localRows().length, 3, 'real stored LocalAudioItem input renders all songs');
-    assert.equal(b.byClass('litem').length, count, 'original two-column policy determines native occupancy');
-    for (const host of b.byClass('litem')) assert.equal(b.css(host).height, px + 'px', 'local native host height matches TV row');
+    assert.equal(b.byClass('litem').length, count, 'original two-column policy determines row occupancy');
+    for (const host of b.byClass('litem')) assert.equal(b.css(host).height, px + 'px', 'local host height matches TV row');
     for (const row of localRows()) assert.equal(b.css(row).height, px + 'px');
   };
   const localIdentity = () => {
@@ -543,12 +543,109 @@ async function localCase() {
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); localGeometry(91, 2);
     b.tv.qtSetTvMode('touch'); await b.flush();
     assert.equal(b.byClass('litem').length, 2, 'touch wide keeps original paired native cells');
-    for (const host of b.byClass('litem')) assert.equal(b.css(host).height, undefined);
-    for (const row of localRows()) assert.equal(b.css(row).height, undefined);
+    for (const host of b.byClass('litem')) assert.equal(b.css(host).height, '86px');
+    for (const row of localRows()) assert.equal(b.css(row).height, '86px');
     b.setWindow({ windowWidth:390, windowHeight:844 }); await b.clock.runTimers(1000); await b.flush();
     assert.equal(b.byClass('litem').length, 3, 'same mounted touch native snapshot responds through real layout watcher');
   } finally { await b.close(); }
   await localSortFocusCase();
+}
+async function localTouchGeometryCase() {
+  const localData = ['A', 'B', 'C'].map(title => ({
+    id:'local-' + title, title:title + '本地', singer:'本地歌手', album:'本地专辑',
+    duration:180, uri:'file:///owned/' + title + '.mp3', path:'/owned/' + title + '.mp3',
+  }));
+  const fixture = await listFixture({ width:375, height:812, savedMode:'touch', initialStorage:{ 'qt-local-audio-v1':localData } });
+  const expectGeometry = (height, count) => {
+    const hosts = fixture.byClass('litem');
+    assert.equal(hosts.length, count);
+    for (const [index, host] of hosts.entries()) {
+      assert.equal(fixture.css(host).position, 'absolute');
+      assert.equal(fixture.css(host).top, index * height + 'px', 'each initial local row has a distinct position without measurement');
+      const layers = walk(host).filter(node => ['litem', 'pair', 'cell', 'cell-right', 'row'].some(name => hasClass(node, name)));
+      for (const layer of layers) {
+        assert.equal(fixture.css(layer).height, height + 'px', 'local item and every nested row layer share a first-frame height');
+        assert.equal(String(fixture.css(layer)['flex-shrink']), '0');
+      }
+    }
+  };
+  try {
+    await fixture.mount('pages/local/index.uvue');
+    const list = fixture.byClass('list')[0];
+    assert.equal(list.tag, 'scroll-view');
+    assert.equal(walk(list).filter(node => node.tag === 'list-item').length, 0);
+    expectGeometry(64, 3);
+    await fixture.clock.runTimers(1000);
+    expectGeometry(64, 3);
+    fixture.fonts.useFontScaleStore().setTier('huge'); await fixture.flush();
+    expectGeometry(76, 3);
+    fixture.setWindow({ windowWidth:1280, windowHeight:800 }); await fixture.clock.runTimers(1000);
+    expectGeometry(86, 2);
+    assert.equal(fixture.byClass('cell-right').length, 2, 'odd local tail preserves the paired row layout');
+    await fixture.dispatch(fixture.byClass('head-act')[0]);
+    await fixture.dispatch(fixture.byClass('search-input')[0], 'input', { value:'B本地' });
+    expectGeometry(86, 1);
+    await fixture.dispatch(fixture.byClass('search-input')[0], 'input', { value:'不存在的歌曲' });
+    expectGeometry(86, 0);
+    await fixture.dispatch(fixture.byClass('head-act')[0]);
+    expectGeometry(86, 2);
+    fixture.fonts.useFontScaleStore().setTier('normal'); await fixture.flush();
+    expectGeometry(73, 2);
+    fixture.setWindow({ windowWidth:375, windowHeight:812 }); await fixture.clock.runTimers(1000);
+    expectGeometry(64, 3);
+    assert.equal(fixture.byClass('list')[0], list, 'search and layout changes do not recreate the local scrolling viewport');
+  } finally { await fixture.close(); }
+}
+async function localWindowCase() {
+  const localData = Array.from({ length:5000 }, (_, index) => {
+    const id = String(index).padStart(5, '0');
+    return {
+      id:'local-' + id, title:'本地 ' + id, singer:'歌手', album:'专辑', duration:180,
+      uri:'file:///owned/' + id + '.mp3', path:'/owned/' + id + '.mp3',
+    };
+  });
+  const fixture = await listFixture({ width:375, height:812, savedMode:'touch', initialStorage:{ 'qt-local-audio-v1':localData } });
+  const visibleRow = index => fixture.byClass('litem').find(host =>
+    walk(host).some(node => hasClass(node, 'name') && textOf(node) === '本地 ' + String(index).padStart(5, '0')));
+  try {
+    await fixture.mount('pages/local/index.uvue');
+    const list = fixture.byClass('list')[0];
+    assert.equal(fixture.css(fixture.byClass('virtual-list')[0]).height, '320000px');
+    assert.ok(fixture.byClass('litem').length < 32, 'five thousand local tracks do not create five thousand native row trees');
+    assert.equal(fixture.css(visibleRow(0)).top, '0px');
+    assert.equal(fixture.css(visibleRow(1)).top, '64px');
+    await fixture.dispatch(list, 'scroll', { scrollTop:64000 });
+    assert.equal(fixture.css(visibleRow(1000)).top, '64000px');
+    assert.equal(visibleRow(0), undefined);
+    assert.ok(fixture.byClass('litem').length < 32);
+    fixture.fonts.useFontScaleStore().setTier('huge'); await fixture.flush();
+    assert.equal(list.props['scroll-top'], 76000);
+    assert.equal(fixture.css(visibleRow(1000)).top, '76000px');
+    fixture.setWindow({ windowWidth:1280, windowHeight:800 }); await fixture.clock.runTimers(1000);
+    assert.equal(list.props['scroll-top'], 43000, 'column and row-height changes preserve the same logical track');
+    assert.equal(fixture.css(visibleRow(1000)).top, '43000px');
+    await fixture.dispatch(list, 'scroll', { scrollTop:214500 });
+    assert.ok(visibleRow(4999), 'the final pair is reachable without mounting all preceding songs');
+    fixture.audio.audioPlayer.setGapless(false);
+    const revision = fixture.player.playbackRevision();
+    const last = walk(visibleRow(4999)).find(node => node.props['data-qt-tv-id'] === 'local:local-04999');
+    const command = list.props['scroll-top'];
+    await fixture.dispatch(last);
+    assert.equal(fixture.player.current.id, 'local-04999');
+    assert.equal(fixture.player.playbackRevision(), revision + 1);
+    assert.equal(list.props['scroll-top'], command, 'playing a row does not relocate the browsing window');
+    await fixture.dispatch(fixture.byClass('head-act')[0]);
+    await fixture.dispatch(fixture.byClass('search-input')[0], 'input', { value:'本地 04999' });
+    assert.equal(fixture.byClass('litem').length, 1);
+    assert.equal(fixture.css(visibleRow(4999)).top, '0px');
+    assert.equal(list.props['scroll-top'], 0, 'filtering from the bottom resets the real scrolling viewport');
+    await fixture.dispatch(fixture.byClass('search-input')[0], 'input', { value:'没有这首歌' });
+    assert.equal(fixture.byClass('virtual-list').length, 0);
+    await fixture.dispatch(fixture.byClass('head-act')[0]);
+    assert.equal(fixture.css(visibleRow(0)).top, '0px');
+    assert.ok(fixture.byClass('litem').length < 32);
+    assert.equal(fixture.byClass('list')[0], list);
+  } finally { await fixture.close(); }
 }
 async function recommendFixture(data = [first, second, last], options = {}) {
   const date = new Date(); const day = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
@@ -621,7 +718,7 @@ async function aiCase() {
     const touchBefore = b.player.playbackRevision(); await b.dispatch(b.byClass('lite-row')[0]); assert.equal(b.player.playbackRevision() - touchBefore, 1);
   } finally { await b.close(); }
 }
-const cases = { daily:dailyCase, playlist:playlistCase, search:searchCase, artist:artistCase, local:localCase, recommend:recommendCase, radio:radioCase, ai:aiCase };
+const cases = { daily:dailyCase, playlist:playlistCase, search:searchCase, artist:artistCase, local:localCase, 'local-touch-geometry':localTouchGeometryCase, 'local-window':localWindowCase, recommend:recommendCase, radio:radioCase, ai:aiCase };
 export async function runTvListHostsChecks(selected = 'all') {
   const names = selected === 'all' ? Object.keys(cases) : [selected];
   for (const name of names) { assert.ok(cases[name], 'known host case'); await cases[name](); console.log('PASS tv-list-hosts ' + name); }

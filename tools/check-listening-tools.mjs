@@ -7,7 +7,7 @@ const song = (id, name = id) => ({ id, name, platform: 'podcast', singer: 'Autho
 async function fixture(options = {}) {
   const sdk = { publicDataDir: () => '', queryPermissionStates: () => [], statLocalFile: () => ({ exists: false }), readEmbeddedTags: (_path, reply) => reply?.(null) };
   const b = await tvSettingsFixture({ ...options, sdkOverrides: {
-    getNetworkType: value => value.success?.({ networkType: 'wifi' }), onNetworkStatusChange() {},
+    getNetworkType: value => value.success?.({ networkType: 'wifi' }), onNetworkStatusChange() {}, hideKeyboard() {},
   }, boundaryOverrides: {
     'stores/player': undefined,
     'stores/dislikes': undefined,
@@ -81,15 +81,29 @@ await check('dedup updates a running shuffle timeline without replaying or reshu
   } finally { await b.close(); }
 });
 
-await check('history query matches across metadata and clearing restores all records', async () => {
-  const b = await fixture();
+await check('history toolbar search retains filtered management and closing restores all records', async () => {
+  const b = await fixture({ width: 1000, height: 700 });
   try {
     b.player.history = [song('a', 'LIVE'), { ...song('b', 'Studio'), singer: 'Other' }];
     await b.mount('pages/history/index.uvue');
+    const scrollContainer = b.byClass('scroll')[0];
+    assert.equal(b.byClass('lf-input').length, 0);
+    await b.dispatch(b.byClass('history-search')[0]);
     await b.dispatch(b.byClass('lf-input')[0], 'input', { value: ' live author ' });
     assert.ok(b.text().includes('LIVE')); assert.ok(!b.text().includes('Studio'));
-    await b.dispatch(b.button('清除'));
+    const textOf = node => node.text + node.children.map(textOf).join('');
+    await b.dispatch(b.byClass('act-link').find(node => textOf(node) === '管理'));
+    await b.dispatch(b.byClass('act-link').find(node => textOf(node) === '全选'));
+    assert.ok(b.text().includes('移除（1）'), '全选只选中过滤后的记录');
+    assert.equal(b.byClass('lf-input').length, 1, '管理时仍可输入关键词');
+    await b.dispatch(b.byClass('lf-close')[0]);
     assert.ok(b.text().includes('Studio'));
+    assert.equal(b.byClass('lf-input').length, 0);
+    assert.equal(b.byClass('history-search').length, 1);
+    assert.equal(b.byClass('danger-btn').length, 0, '恢复记录时清除旧选择');
+    assert.ok(b.byClass('scroll')[0] === scrollContainer);
+    await b.dispatch(b.byClass('history-search')[0]);
+    assert.equal(b.byClass('lf-input')[0].props.value, '');
   } finally { await b.close(); }
 });
 
@@ -110,8 +124,13 @@ await check('bookmarks persist, update same-second notes, isolate episodes and k
       const service = b.load('services/listening-bookmarks.ts');
       assert.equal(service.readListeningBookmarks(current.id)[0].label, '更新备注');
       assert.equal(service.readListeningBookmarks('https://audio.test/b.mp3').length, 0);
-      const height = Number.parseFloat(b.css(b.byClass('pb-list')[0]).height);
-      assert.ok(height > 0 && height < options.height - 100);
+      const viewport = b.byClass('qps-viewport')[0], footer = b.byClass('qs-footer')[0];
+      const height = Number.parseFloat(b.css(viewport).height);
+      assert.ok(height > 0 && height <= options.height * 0.6);
+      assert.equal(viewport.props['data-qt-tv-id'], 'podcast-bookmarks');
+      let parent = b.button('记下此刻').parent;
+      while (parent && parent !== footer) parent = parent.parent;
+      assert.equal(parent, footer, 'bookmark creation remains in the fixed footer');
       if (options.width >= 900) assert.ok(String(b.byClass('pb-input')[0].props.class).includes('pb-input-wide'));
       if (options.television) assert.equal(b.css(b.byClass('pb-input')[0]).height, '56px');
       props.visible = false; await b.flush(); props.visible = true; await b.flush();

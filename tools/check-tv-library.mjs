@@ -110,9 +110,9 @@ async function historyCase() {
     b.audio.audioPlayer.setGapless(false);
     await b.mount('pages/history/index.uvue');
     const hosts = b.byClass('row-item');
-    assert.equal(hosts.length, 2, 'wide history retains one native list with one pair per host');
+    assert.equal(hosts.length, 2, 'wide history retains one scrolling window with one pair per host');
     for (const host of hosts) {
-      assert.equal(b.css(host).height, '76px', 'TV history native host reserves the rendered FullSongRow height');
+      assert.equal(b.css(host).height, '76px', 'TV history host reserves the rendered FullSongRow height');
       const rows = walk(host).filter(node => hasClass(node, 'row') && node.props['data-qt-tv-id']);
       for (const row of rows) assert.equal(b.css(row).height, '76px', 'real FullSongRow renders the shared TV geometry');
     }
@@ -124,6 +124,92 @@ async function historyCase() {
     assert.equal(b.player.playbackRevision(), before + 1, 'one real FullSongRow public click plays exactly once');
     assert.ok(b.nativeCalls.some(call => call.name === 'audioSetPlaylist'), 'history play reaches real audio service');
   } finally { await b.close(); }
+}
+
+async function historyTouchGeometryCase() {
+  const fixture = await libraryFixture({ width:375, height:812, savedMode:'touch' });
+  const expectGeometry = (height, padding, count) => {
+    const hosts = fixture.byClass('row-item');
+    assert.equal(hosts.length, count);
+    for (const [index, host] of hosts.entries()) {
+      assert.equal(fixture.css(host).height, (height + padding * 2) + 'px', 'item reserves the row plus both outer gaps');
+      assert.equal(fixture.css(host).padding, padding + 'px 0');
+      assert.equal(String(fixture.css(host)['flex-shrink']), '0');
+      assert.equal(fixture.css(host).position, 'absolute');
+      assert.equal(fixture.css(host).top, index * (height + padding * 2) + 'px', 'each initial row has a distinct position without measurement');
+      const layers = walk(host).filter(node => ['pair', 'cell', 'cell-right', 'row'].some(name => hasClass(node, name)));
+      for (const layer of layers) {
+        assert.equal(fixture.css(layer).height, height + 'px', 'pair, occupied/empty cell and actual song agree before measurement');
+        assert.equal(String(fixture.css(layer)['flex-shrink']), '0');
+      }
+    }
+  };
+  try {
+    fixture.player.history = [song('first', '首行'), song('second', '第二首'), song('last', '末项')];
+    await fixture.mount('pages/history/index.uvue');
+    const list = fixture.byClass('scroll')[0];
+    assert.equal(list.tag, 'scroll-view');
+    assert.equal(walk(list).filter(node => node.tag === 'list-item').length, 0);
+    expectGeometry(64, 2, 3);
+    await fixture.clock.runTimers(1000);
+    expectGeometry(64, 2, 3);
+    fixture.fonts.useFontScaleStore().setTier('huge'); await fixture.flush();
+    expectGeometry(76, 2, 3);
+    fixture.setWindow({ windowWidth:1280, windowHeight:800 }); await fixture.clock.runTimers(1000);
+    expectGeometry(90, 4, 2);
+    assert.equal(fixture.byClass('cell-right').length, 2, 'odd tail keeps an explicitly sized empty right cell');
+    await fixture.dispatch(fixture.byClass('history-search')[0]);
+    await fixture.dispatch(fixture.byClass('lf-input')[0], 'input', { value:'末项' });
+    expectGeometry(90, 4, 1);
+    await fixture.dispatch(fixture.byClass('lf-input')[0], 'input', { value:'不存在的记录' });
+    expectGeometry(90, 4, 0);
+    await fixture.dispatch(fixture.byClass('lf-close')[0]);
+    expectGeometry(90, 4, 2);
+    fixture.fonts.useFontScaleStore().setTier('normal'); await fixture.flush();
+    expectGeometry(82, 4, 2);
+    fixture.setWindow({ windowWidth:375, windowHeight:812 }); await fixture.clock.runTimers(1000);
+    expectGeometry(64, 2, 3);
+    assert.equal(fixture.byClass('scroll')[0], list, 'font, columns and search keep the same scrolling viewport');
+  } finally { await fixture.close(); }
+}
+
+async function historyWindowCase() {
+  const fixture = await libraryFixture({ width:375, height:812, savedMode:'touch' });
+  const visibleRow = index => fixture.byClass('row-item').find(host =>
+    walk(host).some(node => hasClass(node, 'name') && text(node) === '记录 ' + index));
+  try {
+    fixture.player.history = Array.from({ length:200 }, (_, index) => song('track-' + index, '记录 ' + index));
+    await fixture.mount('pages/history/index.uvue');
+    const list = fixture.byClass('scroll')[0];
+    assert.equal(fixture.css(fixture.byClass('virtual-list')[0]).height, '13600px');
+    assert.ok(fixture.byClass('row-item').length < 30, 'history mounts only a bounded window of rows');
+    assert.equal(fixture.css(visibleRow(0)).top, '0px');
+    assert.equal(fixture.css(visibleRow(1)).top, '68px');
+    await fixture.dispatch(list, 'scroll', { scrollTop:6800 });
+    assert.equal(fixture.css(visibleRow(100)).top, '6800px');
+    assert.equal(visibleRow(0), undefined, 'offscreen history rows leave the tree');
+    assert.ok(fixture.byClass('row-item').length < 30);
+    fixture.fonts.useFontScaleStore().setTier('huge'); await fixture.flush();
+    assert.equal(list.props['scroll-top'], 8000, 'font change preserves the first visible song');
+    assert.equal(fixture.css(visibleRow(100)).top, '8000px');
+    fixture.setWindow({ windowWidth:1280, windowHeight:800 }); await fixture.clock.runTimers(1000);
+    assert.equal(list.props['scroll-top'], 4900, 'two-column reflow preserves the song index');
+    assert.equal(fixture.css(visibleRow(100)).top, '4900px');
+    await fixture.dispatch(fixture.byClass('history-search')[0]);
+    await fixture.dispatch(fixture.byClass('lf-input')[0], 'input', { value:'记录 199' });
+    assert.equal(fixture.byClass('row-item').length, 1);
+    assert.equal(list.props['scroll-top'], 0);
+    assert.equal(fixture.css(visibleRow(199)).top, '0px', 'deep search result starts at the visible top');
+    await fixture.dispatch(fixture.byClass('lf-input')[0], 'input', { value:'没有这条记录' });
+    assert.equal(fixture.byClass('virtual-list').length, 0);
+    assert.ok(fixture.text().includes('没有匹配的播放记录'));
+    await fixture.dispatch(fixture.byClass('lf-close')[0]);
+    assert.equal(fixture.css(visibleRow(0)).top, '0px');
+    await fixture.dispatch(list, 'scroll', { scrollTop:9250 });
+    assert.ok(visibleRow(199), 'the final song remains rendered near the bottom');
+    assert.ok(fixture.byClass('row-item').length < 30);
+    assert.equal(fixture.byClass('scroll')[0], list);
+  } finally { await fixture.close(); }
 }
 
 async function historyActionsCase() {
@@ -377,8 +463,8 @@ async function historyRemoteRestoreCase() {
     for (const host of b.byClass('row-item')) assert.equal(b.css(host).height, '91px');
     for (const songRow of visible()) assert.equal(b.css(songRow).height, '91px');
     b.tv.qtSetTvMode('touch'); await b.flush();
-    for (const host of b.byClass('row-item')) assert.equal(b.css(host).height, undefined, 'touch returns native history host to original CSS');
-    for (const songRow of visible()) assert.equal(b.css(songRow).height, undefined);
+    for (const host of b.byClass('row-item')) assert.equal(b.css(host).height, '98px', 'touch history host reserves huge text plus outer spacing');
+    for (const songRow of visible()) assert.equal(b.css(songRow).height, '90px');
     b.setWindow({ windowWidth:390, windowHeight:844 }); await b.clock.runTimers(1000);
     assert.equal(b.byClass('row-item').length, 2, 'actual responsive watcher restores phone single-column host count');
     assert.equal(b.byClass('cell-right').length, 0);
@@ -501,7 +587,7 @@ async function downloadHeaderFilterCase() {
   } finally { await b.close(); }
 }
 
-const cases = { history:historyCase, 'history-actions':historyActionsCase, 'download-density':downloadDensityCase, 'download-more':downloadMoreCase, 'download-remote':downloadRemoteCase, 'download-selection':downloadSelectionCase, 'download-task-actions':downloadTaskActionsCase, 'download-task-geometry':downloadTaskGeometryCase, 'download-item-geometry':downloadItemGeometryCase, 'history-remote-restore':historyRemoteRestoreCase, 'download-delete-policy':downloadDeletePolicyCase, 'download-publish':downloadPublishCase, 'download-header-filter':downloadHeaderFilterCase };
+const cases = { history:historyCase, 'history-touch-geometry':historyTouchGeometryCase, 'history-window':historyWindowCase, 'history-actions':historyActionsCase, 'download-density':downloadDensityCase, 'download-more':downloadMoreCase, 'download-remote':downloadRemoteCase, 'download-selection':downloadSelectionCase, 'download-task-actions':downloadTaskActionsCase, 'download-task-geometry':downloadTaskGeometryCase, 'download-item-geometry':downloadItemGeometryCase, 'history-remote-restore':historyRemoteRestoreCase, 'download-delete-policy':downloadDeletePolicyCase, 'download-publish':downloadPublishCase, 'download-header-filter':downloadHeaderFilterCase };
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const selected = process.argv[2] ? { [process.argv[2]]:cases[process.argv[2]] } : cases;
   let failures = 0;

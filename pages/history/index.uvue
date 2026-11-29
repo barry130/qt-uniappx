@@ -1,9 +1,19 @@
 <template>
-  <qt-page-frame width-kind="list">
+  <qt-page-frame
+    width-kind="list"
+    :header-actions="['search']"
+    :header-searching="searchOpen"
+    :header-search-value="query"
+    header-search-placeholder="搜索歌名、歌手或专辑"
+    @headerAction="onHeaderAction"
+    @headerSearchInput="onSearchInput"
+    @headerSearchClose="closeSearch"
+  >
   <view class="page" :class="layout.isWide ? 'page-wide' : ''">
     <!-- 顶部：概览 + 清空 / 批量管理 -->
     <view class="summary" :class="layout.isWide ? 'summary-wide' : ''" :style="cardStyle">
-      <text class="sub" :class="layout.isWide ? 'sub-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 13)">{{ selecting ? ('已选 ' + selectedKeys.length + ' 首') : ('共 ' + historySongs.length + ' 首播放记录') }}</text>
+      <QtListFilter v-if="layout.isWide && searchOpen" class="summary-search" :model-value="query" placeholder="搜索歌名、歌手或专辑" :autofocus="true" :closable="true" @update:modelValue="onSearchInput" @close="closeSearch" />
+      <text v-else class="sub" :class="layout.isWide ? 'sub-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 13)">{{ selecting ? ('已选 ' + selectedKeys.length + ' 首') : ('共 ' + historySongs.length + ' 首播放记录') }}</text>
       <view class="summary-acts" :class="layout.isWide ? 'summary-acts-wide' : ''">
         <template v-if="!selecting">
           <text
@@ -33,31 +43,29 @@
             @click="confirmBatchRemove"
           ><text class="danger-btn-text" :class="layout.isWide ? 'danger-btn-text-wide' : ''" :style="('color:#ffffff;') + qtFontDual(23, 13)">移除（{{ selectedKeys.length }}）</text></view>
         </template>
+        <QtButton v-if="layout.isWide && !searchOpen" class="history-search" data-qt-tv-id="history:search" label="" icon="search" variant="ghost" size="sm" @click="onHeaderAction('search')" />
       </view>
     </view>
 
-    <QtListFilter v-model="query" placeholder="搜索歌名、歌手或专辑" />
-    <list-view class="scroll" :class="layout.isWide ? 'scroll-wide' : ''" direction="vertical" :scroll-top="scrollTop" @scroll="onListScroll">
-      <list-item
-        v-for="pair in pairs"
-        :key="pair.key"
-        class="row-item" :class="layout.isWide ? 'row-item-wide' : ''"
-        :style="qtTvSongRowStyle() + (layout.isTv ? 'padding:0;' : '')"
-      >
-        <!-- 一行最多两首：宽度全部由脚本算好内联下发（禁 max-width:100%）。 -->
-        <view class="pair" :class="twoColumn ? 'pair-wide' : ''">
-          <view class="cell" :style="cellStyle">
-            <SongRow :song="pair.left" :tv-id="'history:' + pair.key + ':left'" :showBadge="true" :inHistory="true" :selecting="selecting" :selected="selecting && isSel(pair.left)" @play="onRowTap(pair.left)" />
-          </view>
-          <!-- 右格容器恒渲染（两列时），只有内容按 hasRight 决定：
-               保持「一个 list-item = 两个格」的结构签名恒定，复用池不会错配。
-               奇数条数时最后一行的右格是空白位，宽度仍占满，行宽不塌陷。 -->
-          <view v-if="twoColumn" class="cell-right" :style="rightCellStyle">
-            <SongRow v-if="pair.hasRight" :song="pair.right" :tv-id="'history:' + pair.key + ':right'" :showBadge="true" :inHistory="true" :selecting="selecting" :selected="selecting && isSel(pair.right)" @play="onRowTap(pair.right)" />
+    <scroll-view class="scroll" :class="layout.isWide ? 'scroll-wide' : ''" direction="vertical" :scroll-top="scrollTop" :scroll-with-animation="false" @scroll="onListScroll" @touchstart="cancelListScroll">
+      <view v-if="historySongs.length > 0" class="virtual-list" :style="listContentStyle">
+        <view
+          v-for="(pair, offset) in visiblePairs"
+          :key="pair.key"
+          class="row-item"
+          :style="rowItemStyle + rowPositionStyle(listWindow.first + offset)"
+        >
+          <view class="pair" :class="twoColumn ? 'pair-wide' : ''" :style="songRowStyle">
+            <view class="cell" :style="cellStyle + songRowStyle">
+              <SongRow :song="pair.left" :tv-id="'history:' + pair.key + ':left'" :showBadge="true" :inHistory="true" :selecting="selecting" :selected="selecting && isSel(pair.left)" @play="onRowTap(pair.left)" />
+            </view>
+            <view v-if="twoColumn" class="cell-right" :style="rightCellStyle + songRowStyle">
+              <SongRow v-if="pair.hasRight" :song="pair.right" :tv-id="'history:' + pair.key + ':right'" :showBadge="true" :inHistory="true" :selecting="selecting" :selected="selecting && isSel(pair.right)" @play="onRowTap(pair.right)" />
+            </view>
           </view>
         </view>
-      </list-item>
-      <list-item v-if="historySongs.length == 0" class="empty" :class="layout.isWide ? 'empty-wide' : ''">
+      </view>
+      <view v-else class="empty" :class="layout.isWide ? 'empty-wide' : ''">
         <QtEmpty
           icon="clock"
           :title="query.trim().length > 0 ? '没有匹配的播放记录' : '还没有播放过歌曲'"
@@ -66,10 +74,10 @@
           action-icon="compass"
           @action="discover"
         />
-      </list-item>
+      </view>
       <!-- 让位固定悬浮的 MiniPlayer，避免最后一行被遮住 -->
-      <list-item class="foot-space" :class="layout.isWide ? 'foot-space-wide' : ''"></list-item>
-    </list-view>
+      <view class="foot-space" :class="layout.isWide ? 'foot-space-wide' : ''" />
+    </scroll-view>
     <QtBackToTop :visible="showBackToTop" @tap="backToTop" />
   </view>
   </qt-page-frame>
@@ -82,15 +90,17 @@ import QtBackToTop from "@/uni_modules/qt-ui/components/qt-back-to-top/qt-back-t
 import QtEmpty from "@/uni_modules/qt-ui/components/qt-empty/qt-empty.uvue";
 import { ref, computed, watch } from "vue";
 import QtListFilter from "@/uni_modules/qt-ui/components/qt-list-filter/qt-list-filter.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import { matchesListeningQuery } from "@/services/listening-tools";
 import { usePlayerStore } from "@/stores/player";
-import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import type { Song } from "@/types/music";
 import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
 import { useQtSongColumns, qtSongPairs } from "@/uni_modules/qt-ui/composables/use-qt-song-columns";
 import { qtSwitchTab } from "@/uni_modules/qt-ui/composables/qt-nav";
-import { qtTvSongRowStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-metrics";
+import { qtSongRowHeightPx, qtSongRowStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-metrics";
+import { useQtFixedList } from "@/uni_modules/qt-ui/composables/use-qt-fixed-list";
 import { QT_TV_TOKENS } from "@/uni_modules/qt-ui/composables/qt-tv-tokens";
 
 const player = usePlayerStore();
@@ -109,23 +119,43 @@ const cardStyle = computed<string>(() =>
 );
 
 const query = ref("");
+const searchOpen = ref(false);
 const historySongs = computed<Song[]>(() => player.history.filter((song: Song): boolean =>
   matchesListeningQuery(query.value, [song.name, song.singer, song.album])));
 
-/**
- * 两列列切分：宽屏下「一个 list-item = 两首歌」。
- * pagePadPx 传 26，必须与 .page-wide 的左右 padding 一致（否则 cell 宽会比可用宽度
- * 多出几像素，右列被裁掉）。
- */
+function onHeaderAction(name: string): void {
+  if (name == "search") searchOpen.value = true;
+}
+function onSearchInput(value: string): void {
+  backToTop();
+  query.value = value;
+}
+function closeSearch(): void {
+  uni.hideKeyboard();
+  searchOpen.value = false;
+  onSearchInput("");
+}
+
 const { twoColumn, cellStyle, rightCellStyle } = useQtSongColumns(26, "list");
 const pairs = computed(() => qtSongPairs(historySongs.value, twoColumn.value));
+const songRowStyle = computed((): string => qtSongRowStyle());
+const rowPadding = computed((): number => layout.isTv ? 0 : layout.isWide ? 4 : qtRpx(4));
+const rowHeight = computed((): number => qtSongRowHeightPx() + rowPadding.value * 2);
+const rowItemStyle = computed((): string => {
+  return "height:" + rowHeight.value + "px;padding:" + rowPadding.value + "px 0;flex-shrink:0;";
+});
+const {
+  windowRange: listWindow, contentStyle: listContentStyle, rowPositionStyle,
+  scrollTop, scrollValue, onScroll: onListScroll, resetScroll, cancelScroll: cancelListScroll,
+} = useQtFixedList((): number => historySongs.value.length, (): number => rowHeight.value, (): number => twoColumn.value ? 2 : 1);
+const visiblePairs = computed(() => pairs.value.slice(listWindow.value.first, listWindow.value.last + 1));
 
 // ==================== 批量移除 ====================
 // 只移除播放记录，不删本地文件（本地歌曲的记录同样只删记录）
 const selecting = ref<boolean>(false);
 /** 选中的行键（platform:id）：历史记录里同一首歌只会有一条，键足够唯一 */
 const selectedKeys = ref<string[]>([]);
-watch(query, (): void => { selectedKeys.value = []; scrollTop.value = scrollTop.value == 0 ? 1 : 0; });
+watch(query, (): void => { selectedKeys.value = []; });
 
 function rowKey(song: Song): string {
   return song.platform + ":" + song.id;
@@ -185,15 +215,9 @@ function confirmBatchRemove(): void {
 }
 
 // 回到顶部
-const scrollTop = ref(0);
-const showBackToTop = ref(false);
-function onListScroll(e: any) {
-  const st = e.detail != null ? Number(e.detail.scrollTop ?? 0) : 0;
-  showBackToTop.value = st > 600;
-}
+const showBackToTop = computed((): boolean => scrollValue.value > 600);
 function backToTop() {
-  scrollTop.value = scrollTop.value == 0 ? 1 : 0;
-  showBackToTop.value = false;
+  resetScroll();
 }
 
 async function play(song: Song): Promise<void> {
@@ -238,6 +262,7 @@ function discover(): void {
 
 .summary {
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding: 24rpx 28rpx;
@@ -248,6 +273,8 @@ function discover(): void {
   padding: 16px 20px;
   border-radius: 14px;
 }
+.summary-search { flex-grow: 1; flex-basis: 160px; min-width: 0; margin-top: 0; margin-bottom: 0; }
+.history-search { margin-left: 8px; flex-shrink: 0; }
 .sub {
   font-size: 24rpx;
 }
@@ -256,7 +283,9 @@ function discover(): void {
 }
 .summary-acts {
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
+  margin-left: auto;
 }
 .summary-acts-wide {
   flex-direction: row;
@@ -296,12 +325,6 @@ function discover(): void {
 .scroll-wide {
   margin-top: 12px;
 }
-.row-item {
-  padding: 4rpx 0;
-}
-.row-item-wide {
-  padding: 4px 0;
-}
 /* 空态容器只留对齐，留白交给 QtEmpty（2026-10-29 统一空态口径） */
 .empty {
   align-items: center;
@@ -314,6 +337,7 @@ function discover(): void {
 /* 让位固定悬浮的 MiniPlayer（120rpx 高），避免最后一行被遮住 */
 .foot-space {
   height: 140rpx;
+  flex-shrink: 0;
 }
 .foot-space-wide {
   height: 80px;

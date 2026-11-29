@@ -78,7 +78,7 @@
               @click="toggleFolder(folder.path)"
             >
               <view class="cover" :class="layout.isWide ? 'cover-wide' : ''" :style="'background-color:' + theme.skin.accentSoft + ';'">
-                <QtIcon name="folder" :size="layout.isWide ? 16 : 30" :color="theme.skin.accent" />
+                <QtIcon name="folder" :size="layout.isWide ? 16 : 30" />
               </view>
               <view class="info" :class="layout.isWide ? 'info-wide' : ''">
                 <text class="name" :class="layout.isWide ? 'name-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(28, 16)" :max-lines="1">{{ folder.name }}</text>
@@ -145,45 +145,42 @@
           </view>
         </view>
 
-        <!-- 歌曲视图：走 list-view 虚拟滚动（此前是本仓唯一还在用 scroll-view 的重列表，
-             几千条本地歌曲会一次性建出全部行）。行高定死在 list-item 上，虚拟滚动靠它预估总高。
-             宽屏「一行两首」：一个 list-item 承载两格，条目实例数减半。 -->
-        <list-view v-if="listView == 'songs'" class="list" direction="vertical" :show-scrollbar="false">
-          <list-item v-if="filteredItems.length == 0" class="empty-item">
+        <scroll-view v-if="listView == 'songs'" class="list" direction="vertical" :show-scrollbar="false" :scroll-top="listScrollTop" :scroll-with-animation="false" @scroll="onSongListScroll" @touchstart="cancelListScroll">
+          <view v-if="filteredItems.length == 0" class="empty-item">
             <view class="empty">
               <text class="empty-text" :style="('color:' + theme.skin.text + ';') + qtFontDual(30, 16)">没有匹配的歌曲</text>
               <text class="empty-sub" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14)">{{ searchOpen ? "换个关键词试试" : "可在右上菜单重新扫描或调整导入配置" }}</text>
             </view>
-          </list-item>
-          <list-item
-            v-for="pair in pairs"
-            :key="pair.key"
-            class="litem" :class="layout.isWide ? 'litem-wide' : ''" :style="qtTvSongRowStyle()"
-          >
-            <view class="pair" :class="twoColumn ? 'pair-wide' : ''">
-              <view class="cell" :style="cellStyle">
-                <LocalRow
-                  :tv-id="'local:' + pair.left.id"
-                  :title="pair.left.title" :meta="rowMeta(pair.left)" :durationText="formatDuration(pair.left.duration)"
-                  :selecting="selecting" :selected="isSel(pair.left.id)" :current="currentId == pair.left.id"
-                  @tap="onRowTap(pair.left)" @more="onRowMore(pair.left)"
-                />
-              </view>
-              <!-- 右格容器恒渲染（两列时），只有内容按 hasRight 决定：保持「一个 list-item =
-                   两个格」的结构签名恒定，复用池不会错配；奇数条数时右格留空但宽度仍占满。 -->
-              <view v-if="twoColumn" class="cell-right" :style="rightCellStyle">
-                <LocalRow
-                  v-if="pair.hasRight"
-                  :tv-id="'local:' + pair.right.id"
-                  :title="pair.right.title" :meta="rowMeta(pair.right)" :durationText="formatDuration(pair.right.duration)"
-                  :selecting="selecting" :selected="isSel(pair.right.id)" :current="currentId == pair.right.id"
-                  @tap="onRowTap(pair.right)" @more="onRowMore(pair.right)"
-                />
+          </view>
+          <view v-else class="virtual-list" :style="listContentStyle">
+            <view
+              v-for="(pair, offset) in visiblePairs"
+              :key="pair.key"
+              class="litem" :style="songRowStyle + rowPositionStyle(listWindow.first + offset)"
+            >
+              <view class="pair" :class="twoColumn ? 'pair-wide' : ''" :style="songRowStyle">
+                <view class="cell" :style="cellStyle + songRowStyle">
+                  <LocalRow
+                    :tv-id="'local:' + pair.left.id"
+                    :title="pair.left.title" :meta="rowMeta(pair.left)" :durationText="formatDuration(pair.left.duration)"
+                    :selecting="selecting" :selected="isSel(pair.left.id)" :current="currentId == pair.left.id"
+                    @tap="onRowTap(pair.left)" @more="onRowMore(pair.left)"
+                  />
+                </view>
+                <view v-if="twoColumn" class="cell-right" :style="rightCellStyle + songRowStyle">
+                  <LocalRow
+                    v-if="pair.hasRight"
+                    :tv-id="'local:' + pair.right.id"
+                    :title="pair.right.title" :meta="rowMeta(pair.right)" :durationText="formatDuration(pair.right.duration)"
+                    :selecting="selecting" :selected="isSel(pair.right.id)" :current="currentId == pair.right.id"
+                    @tap="onRowTap(pair.right)" @more="onRowMore(pair.right)"
+                  />
+                </view>
               </view>
             </view>
-          </list-item>
-          <list-item class="foot-space" :class="layout.isWide ? 'foot-space-wide' : ''"></list-item>
-        </list-view>
+          </view>
+          <view class="foot-space" :class="layout.isWide ? 'foot-space-wide' : ''" />
+        </scroll-view>
 
         <!-- 分组视图（歌手/专辑/文件夹）：组头是变高的分隔行，虚拟滚动的等高行无法承载，
              仍用 scroll-view。分组视图不做两列切分——组一旦被列切断就失去阅读意义。 -->
@@ -194,7 +191,7 @@
           </view>
           <view v-for="group in groups" :key="group.name">
             <view class="group-head" :class="layout.isWide ? 'group-head-wide' : ''" :style="'color:' + theme.skin.textMuted + ';'">{{ group.name }} · {{ group.list.length }} 首</view>
-            <view v-for="item in group.list" :key="item.id" :style="qtTvSongRowStyle()">
+            <view v-for="item in group.list" :key="item.id" :style="songRowStyle">
               <LocalRow
                 :tv-id="'local:' + item.id"
                 :title="item.title" :meta="rowMeta(item)" :durationText="formatDuration(item.duration)"
@@ -259,10 +256,11 @@ import QtSkeletonList from "@/uni_modules/qt-ui/components/qt-skeleton-list/qt-s
 import QtCheckbox from "@/uni_modules/qt-ui/components/qt-checkbox/qt-checkbox.uvue";
 import QtSegmented from "@/uni_modules/qt-ui/components/qt-segmented/qt-segmented.uvue";
 import LocalRow from "@/uni_modules/qt-ui/components/qt-local-row/qt-local-row.uvue";
-import { qtTvSongRowStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-metrics";
+import { qtLocalRowHeightPx, qtLocalRowStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-metrics";
+import { useQtFixedList } from "@/uni_modules/qt-ui/composables/use-qt-fixed-list";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
-import { ref, computed, onUnmounted } from "vue";
+import { ref, computed, watch, onUnmounted } from "vue";
 import { scanLocalAudio, deleteLocalMedia } from "@/uni_modules/qt-app-native";
 import { supportsLocalAudioImport, importLocalAudio } from "@/services/app-native";
 import type { LocalAudioItem } from "@/uni_modules/qt-app-native";
@@ -612,6 +610,7 @@ const filteredItems = computed<LocalAudioItem[]>(() => {
  * platform 字段（本地文件本来就不属于任何平台）。本地列表的 id 已是稳定唯一键。
  */
 const { twoColumn, cellStyle, rightCellStyle } = useQtSongColumns(26, "list");
+const songRowStyle = computed((): string => qtLocalRowStyle());
 
 type LocalPair = { key: string; left: LocalAudioItem; right: LocalAudioItem; hasRight: boolean };
 
@@ -633,6 +632,12 @@ const pairs = computed<LocalPair[]>(() => {
   }
   return out;
 });
+const {
+  windowRange: listWindow, contentStyle: listContentStyle, rowPositionStyle,
+  scrollTop: listScrollTop, onScroll: onSongListScroll, resetScroll: resetListScroll, cancelScroll: cancelListScroll,
+} = useQtFixedList((): number => filteredItems.value.length, qtLocalRowHeightPx, (): number => twoColumn.value ? 2 : 1);
+const visiblePairs = computed((): LocalPair[] => pairs.value.slice(listWindow.value.first, listWindow.value.last + 1));
+watch([query, sortKey, sortAsc, listView, scanning, viewMode], (): void => { resetListScroll(); });
 
 type LocalGroup = { name: string; list: LocalAudioItem[] };
 
@@ -1314,21 +1319,12 @@ onUnmounted(retirePage);
 }
 .foot-space {
   height: 210rpx;
+  flex-shrink: 0;
 }
 .foot-space-wide {
   height: 120px;
 }
 
-/* ===== 虚拟滚动列表（歌曲视图） ===== */
-/* 行高必须定死在 list-item 上：list-view 的虚拟滚动靠它预估总高，写 min-height 会抖。
-   两列时行内放两个 48px 封面行，行高 = 12+48+12 + 1px 分隔线 = 73px。 */
-.litem {
-  height: 124rpx;
-}
-.litem-wide {
-  height: 73px;
-}
-/* 空态放在 list-item 里时不受固定行高约束（自身撑开即可） */
 .empty-item {
   height: auto;
 }

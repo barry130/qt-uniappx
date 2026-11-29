@@ -123,7 +123,7 @@ cases['local-row'] = async () => {
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
     assert.equal(px(b, row, 'height'), 91, 'large TV fonts expand the shared virtual-row budget');
     b.tv.qtSetTvMode('touch'); await b.flush();
-    assert.equal(px(b, row, 'height'), 0, 'normal local rows retain their original content-driven height');
+    assert.equal(px(b, row, 'height'), 86, 'touch local rows retain explicit space for the huge title and subtitle');
     assert.equal(px(b, more, 'width'), 0);
   } finally { await b.close(); }
 };
@@ -151,7 +151,7 @@ cases['song-row'] = async () => {
     b.action.qtActionSheetCancel(); await b.flush();
     await b.dispatch(row); assert.deepEqual(events, ['picker', 'play']);
     b.tv.qtSetTvMode('touch'); await b.flush();
-    assert.equal(px(b, row, 'height'), 0);
+    assert.equal(px(b, row, 'height'), 82, 'touch song rows reserve their height before native text layout');
     assert.equal(px(b, targets[0], 'width'), 0);
   } finally { await b.close(); }
 };
