@@ -209,10 +209,11 @@ await check("iOS source Referer is installed before local resolution and preserv
     audioDlnaResolveDone: (...args) => calls.push(["dlna", ...args]),
   });
   const audio = new AudioPlayer();
-  audio.resolveDone("id", "https://audio.example.test/song", 0, "https://source.example.test/");
-  audio.resolveDone("id", "https://audio.example.test/song", 5, "https://source.example.test/");
+  audio.resolveDone("id", "https://audio.example.test/song", 0, "https://source.example.test/", "17");
+  audio.resolveDone("id", "https://audio.example.test/song", 5, "https://source.example.test/", "");
   assert.deepEqual(calls.map(call => call[0]), ["referer", "local", "dlna"]);
   assert.equal(calls[0][2], "https://source.example.test/"); assert.equal(calls[2][3], "https://source.example.test/");
+  assert.equal(calls[0][3], "17"); assert.equal(calls[1][3], "17");
 });
 await check("iOS DSP capabilities publish only when native capability changes", () => {
   const callbacks = {}, events = [];

@@ -300,8 +300,8 @@ function createFacade(env) {
   });
   const names = ['audioSetPlaylist', 'audioPlayTimelineIndex', 'audioResume', 'audioPause', 'audioStop', 'audioSeek', 'audioGetCurrentTime',
     'audioCurrentMediaId', 'audioTimelineSize', 'audioOnResolveRequest', 'audioResolveDone', 'audioOnEnded', 'audioDlnaConnect',
-    'audioDlnaDisconnect', 'audioDlnaState', 'audioDlnaResolveDone', 'audioSetRepeatMode'];
-  const api = vm.runInContext(facade + '\n({' + names.join(',') + ', debug: () => ({ gPendingPositionSec, gPlayer, gItems, gIndex, gIntendPlay }) })', context);
+    'audioDlnaDisconnect', 'audioDlnaState', 'audioDlnaResolveDone', 'audioSetRepeatMode', 'audioReplaceCurrent'];
+  const api = vm.runInContext(facade + '\n({' + names.join(',') + ', debug: () => ({ gPendingMid, gPendingPositionSec, gPlayer, gItems, gIndex, gIntendPlay }) })', context);
   return { api, playerCallbacks, sessions, playerCalls };
 }
 
@@ -519,13 +519,14 @@ await check('disconnect waits for remote Stop and ignores receipts superseded by
 await check('cold paused queue preserves position and releases a local create callback after casting', async () => {
   const env = setup(); await env.connect(); env.api.dlnaDisconnect(); await env.drain();
   const local = createFacade(env), song = item();
-  local.api.audioOnResolveRequest(() => {});
+  let requestId;
+  local.api.audioOnResolveRequest((_mediaId, token) => { requestId = token; });
   local.api.audioSetPlaylist([song], 0, false, 42);
   assert.equal(local.playerCallbacks.length, 1);
   assert.equal(local.api.audioDlnaConnect('uuid:renderer'), true);
   let released = false;
   local.playerCallbacks[0]({ code: 0 }, { release() { released = true; } });
-  local.api.audioResolveDone(song.mediaId, audioUrl);
+  local.api.audioResolveDone(song.mediaId, audioUrl, requestId);
   local.api.audioDlnaResolveDone(song.mediaId, audioUrl, '', env.api.dlnaState().generation);
   await env.drain();
   assert.equal(released, true); assert.equal(env.api.dlnaState().positionMs, 42000);
@@ -572,6 +573,37 @@ await check('duplicate songs retain the selected queue occurrence through castin
   assert.equal(local.api.debug().gIndex, 2); assert.equal(env.api.dlnaState().positionMs, 42000);
   local.api.audioDlnaDisconnect(true); await env.drain();
   assert.equal(local.api.debug().gIndex, 2); assert.equal(local.api.debug().gPendingPositionSec, 42);
+});
+await check('source replacement keeps the paused occurrence locally, while casting and after return', async () => {
+  const env = setup(); await env.connect(); env.api.dlnaDisconnect(); await env.drain();
+  const local = createFacade(env), song = item('test:duplicate'), requests = [];
+  local.api.audioOnResolveRequest((_mediaId, token) => requests.push(token));
+  local.api.audioSetPlaylist([item(song.mediaId), item('test:middle'), song, item('test:next')], 2, false, 42);
+  const queue = local.api.debug().gItems, firstReplacement = { ...song, uri: song.uri + '&source=first' };
+  assert.equal(local.api.audioReplaceCurrent(firstReplacement, false, 42), true);
+  assert.equal(local.api.debug().gItems, queue); assert.equal(local.api.debug().gIndex, 2);
+  assert.equal(local.api.debug().gPendingPositionSec, 42); assert.equal(local.playerCallbacks.length, 1);
+  assert.equal(requests.length, 2);
+  assert.notEqual(requests[0], requests[1]);
+  local.api.audioResolveDone(song.mediaId, audioUrl, requests[0]);
+  assert.equal(local.api.debug().gPendingMid, song.mediaId);
+  assert.equal(queue[0].uri, firstReplacement.uri); assert.equal(queue[2].uri, firstReplacement.uri);
+  local.api.audioDlnaConnect('uuid:renderer');
+  const previousGeneration = env.api.dlnaState().generation;
+  const secondReplacement = { ...song, uri: song.uri + '&source=second' };
+  assert.equal(local.api.audioReplaceCurrent(secondReplacement, false, 42), true);
+  assert.equal(local.api.debug().gItems, queue); assert.equal(local.api.debug().gIndex, 2);
+  assert.equal(queue[0].uri, secondReplacement.uri); assert.equal(queue[2].uri, secondReplacement.uri);
+  assert.equal(queue[1].mediaId, 'test:middle'); assert.equal(queue[3].mediaId, 'test:next');
+  assert.equal(env.api.dlnaState().generation, previousGeneration + 1);
+  local.api.audioDlnaResolveDone(song.mediaId, audioUrl, '', previousGeneration); await env.drain();
+  assert.equal(env.requests.some(value => value.url === audioUrl), false);
+  local.api.audioDlnaResolveDone(song.mediaId, audioUrl, '', env.api.dlnaState().generation); await env.drain();
+  assert.equal(env.api.dlnaState().phase, 'paused'); assert.equal(env.api.dlnaState().positionMs, 42000);
+  assert.equal(local.api.audioReplaceCurrent(item('test:stale'), true, 0), false);
+  local.api.audioDlnaDisconnect(true); await env.drain();
+  assert.equal(local.api.debug().gIndex, 2); assert.equal(local.api.debug().gPendingPositionSec, 42);
+  assert.equal(local.api.debug().gItems[2].uri, secondReplacement.uri);
 });
 await check('pause from the completion callback prevents native queue advancement', async () => {
   const env = setup(); await env.connect(); env.api.dlnaDisconnect(); await env.drain();

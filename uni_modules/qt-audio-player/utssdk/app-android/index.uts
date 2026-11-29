@@ -16,7 +16,7 @@ import { radioPlay, radioPause, radioResume, radioDestroy, radioSetVolume, radio
 import { QtTapRenderersFactory, isPlayerPcmTapAvailable, subscribePlayerPcm } from './pcm-tap.uts'
 import type { AudioDlnaDevice, AudioDlnaState, AudioDlnaDiscoverCallback, AudioDlnaStateCallback, AudioDlnaResolveCallback } from '../interface.uts'
 import { dlnaActive, dlnaState, dlnaPositionMs, dlnaDiscover, dlnaConnect, dlnaDisconnect, dlnaOnState, dlnaOnResolve, dlnaOnNativeState, dlnaOnEnded, dlnaResolveDone, dlnaResolveFailed, dlnaPlay, dlnaPause, dlnaStop, dlnaSeek, dlnaSetVolume } from './dlna.uts'
-import { DlnaSessionPlayer, dlnaPlayerHooks, dlnaPlayerSetPlaylist, dlnaPlayerPlayIndex, dlnaPlayerSyncTimeline, dlnaPlayerCurrentMediaId, dlnaPlayerTimelineSize, dlnaPlayerIntendingToPlay } from './dlna-player.uts'
+import { DlnaSessionPlayer, dlnaPlayerHooks, dlnaPlayerSetPlaylist, dlnaPlayerPlayIndex, dlnaPlayerSyncTimeline, dlnaPlayerCurrentMediaId, dlnaPlayerTimelineSize, dlnaPlayerIntendingToPlay, dlnaPlayerReplaceCurrent } from './dlna-player.uts'
 
 import {
   nativeHasOverlayPermission,
@@ -89,6 +89,7 @@ import CountDownLatch from 'java.util.concurrent.CountDownLatch'
 import TimeUnit from 'java.util.concurrent.TimeUnit'
 import ConcurrentHashMap from 'java.util.concurrent.ConcurrentHashMap'
 import AtomicInteger from 'java.util.concurrent.atomic.AtomicInteger'
+import ReentrantLock from 'java.util.concurrent.locks.ReentrantLock'
 import CacheDataSource from 'androidx.media3.datasource.cache.CacheDataSource'
 import LeastRecentlyUsedCacheEvictor from 'androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor'
 import StandaloneDatabaseProvider from 'androidx.media3.database.StandaloneDatabaseProvider'
@@ -752,13 +753,22 @@ class PendingResolve {
   latch: CountDownLatch
   url: string = ''
   ok: boolean = false
-  constructor() {
+  requestId: string
+  waiters: number = 1
+  policyGeneration: Int
+  reloadVersion: Int
+  constructor(policyGeneration: Int, reloadVersion: Int) {
     this.latch = new CountDownLatch(1)
+    this.requestId = gResolveSequence.incrementAndGet().toString()
+    this.policyGeneration = policyGeneration
+    this.reloadVersion = reloadVersion
   }
 }
 
 // loader 线程 put/remove，主线程（JS 回调桥）读：必须并发安全
 const gPendingResolves = new ConcurrentHashMap<string, PendingResolve>()
+const gPendingLock = new ReentrantLock()
+const gResolveSequence = new AtomicInteger(0)
 // 已解析地址记忆：seek/缓存空洞会对同一条目反复 open，直接复用上次结果，
 // 不再过 JS 桥（消除重入竞态与等待）。只在成功解析时写入，整条重推时清空
 // （refetch 流程要拿新地址，靠 setPlaylist 清）。
@@ -767,13 +777,17 @@ const gPendingResolves = new ConcurrentHashMap<string, PendingResolve>()
 class ResolvedAudioUrl {
   url: string
   generation: Int
-  constructor(url: string, generation: Int) {
+  reloadVersion: Int
+  constructor(url: string, generation: Int, reloadVersion: Int) {
     this.url = url
     this.generation = generation
+    this.reloadVersion = reloadVersion
   }
 }
 const gResolvedUrls = new ConcurrentHashMap<string, ResolvedAudioUrl>()
 const gSourcePolicyGeneration = new AtomicInteger(0)
+const gReloadVersions = new ConcurrentHashMap<string, Int>()
+const gReloadSequence = new AtomicInteger(0)
 // mediaId → 该条目的磁盘缓存 key（= qt-resolve 占位地址串，CacheDataSource 用它作 key）。
 // 解析器建连时记录；「提前结束」自愈时据此精准清除单首歌的缓存分片（清整盘要停播放，太重）。
 // 与 gResolvedUrls 同线程组（loader put / 主线程读），沿用 ConcurrentHashMap
@@ -801,17 +815,58 @@ function dispatchHeartRating(mediaId: string, rating: Rating): void {
 /** 主线程侧 fire 解析请求（UTS 回调桥要求；loader 线程只阻塞等结果） */
 class QtResolveFire implements Runnable {
   private mediaId: string
-  constructor(mediaId: string) {
+  private request: PendingResolve
+  constructor(mediaId: string, request: PendingResolve) {
     this.mediaId = mediaId
+    this.request = request
   }
   override run(): void {
+    if (gPendingResolves.get(this.mediaId) != this.request) return
+    if (this.request.policyGeneration != gSourcePolicyGeneration.get()
+      || this.request.reloadVersion != (gReloadVersions.get(this.mediaId) ?? (0).toInt())) {
+      gPendingResolves.remove(this.mediaId, this.request)
+      this.request.latch.countDown()
+      return
+    }
     if (cbResolveRequest == null) {
       // 与当年 cbNext 断链事故同构：UTS 有日志、JS 全无响应 = 回调注册丢失
       console.log('[QT Audio] fire resolve 失败：JS 回调未注册（cbResolveRequest 为空）')
+      this.request.latch.countDown()
       return
     }
     console.log('[QT Audio] fire resolve → JS: ' + this.mediaId)
-    cbResolveRequest!!.invoke(this.mediaId)
+    cbResolveRequest!!.invoke(this.mediaId, this.request.requestId)
+  }
+}
+
+function acquireResolve(mediaId: string, policyGeneration: Int, reloadVersion: Int): PendingResolve {
+  gPendingLock.lock()
+  try {
+    if (policyGeneration != gSourcePolicyGeneration.get() || reloadVersion != (gReloadVersions.get(mediaId) ?? (0).toInt())) {
+      throw new IOException('音乐源设置已变化，请重新播放')
+    }
+    const existing = gPendingResolves.get(mediaId)
+    if (existing != null && existing.policyGeneration == policyGeneration && existing.reloadVersion == reloadVersion) {
+      existing.waiters++
+      return existing
+    }
+    const request = new PendingResolve(policyGeneration, reloadVersion)
+    gPendingResolves.put(mediaId, request)
+    if (existing != null) existing.latch.countDown()
+    if (!getHandler().post(new QtResolveFire(mediaId, request))) request.latch.countDown()
+    return request
+  } finally {
+    gPendingLock.unlock()
+  }
+}
+
+function releaseResolve(mediaId: string, request: PendingResolve): void {
+  gPendingLock.lock()
+  try {
+    request.waiters--
+    if (request.waiters == 0) gPendingResolves.remove(mediaId, request)
+  } finally {
+    gPendingLock.unlock()
   }
 }
 
@@ -842,28 +897,27 @@ class QtResolveResolver implements ResolvingDataSource.Resolver {
     if (mediaId == null || mediaId.length == 0) {
       throw new IOException('qt-resolve 地址缺少 mid 参数: ' + uri.toString())
     }
+    const reloadVersion = gReloadVersions.get(mediaId) ?? (0).toInt()
     // 记录本条目的缓存 key（CacheDataSource 的 key = 占位地址串），供提前结束自愈精准清除
     gCacheKeyByMid.put(mediaId, dataSpec.uri.toString())
     // seek/断点续传等重开场景：直接复用上次的解析结果，零等待零竞态
     const memo = gResolvedUrls.get(mediaId)
-    if (memo != null && memo.generation == policyGeneration && memo.url.length > 0) {
+    if (memo != null && memo.generation == policyGeneration && memo.reloadVersion == reloadVersion && memo.url.length > 0) {
       console.log('[QT Audio] resolve 复用记忆: ' + mediaId + ' pos=' + dataSpec.position.toString())
       return dataSpec.buildUpon().setUri(Uri.parse(memo.url)).build()
     }
     console.log('[QT Audio] resolve 请求: ' + mediaId + ' pos=' + dataSpec.position.toString())
-    const req = new PendingResolve()
-    gPendingResolves.put(mediaId, req)
-    getHandler().post(new QtResolveFire(mediaId))
+    const req = acquireResolve(mediaId, policyGeneration, reloadVersion)
     let entered = false
     try {
       entered = req.latch.await(RESOLVE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
     } catch (e) {
       // 加载被取消（快速连点/重推队列会中断 loader）：清掉挂起项后抛取消。
       // ExoPlayer 对被取消的加载会吞掉异常，不会触发 onPlayerError 误报
-      gPendingResolves.remove(mediaId)
       throw new IOException('解析已取消: ' + mediaId)
+    } finally {
+      releaseResolve(mediaId, req)
     }
-    gPendingResolves.remove(mediaId)
     if (!entered || !req.ok || req.url.length == 0) {
       // 三种失败分别留痕（平台异常的 cause 链 UTS 拿不到，靠这里的日志定性）
       if (!entered) {
@@ -876,12 +930,12 @@ class QtResolveResolver implements ResolvingDataSource.Resolver {
       // 抛给 onPlayerError → store 错误策略（重取一次/自动切歌/熔断）
       throw new IOException('解析播放地址失败: ' + mediaId)
     }
-    if (policyGeneration != gSourcePolicyGeneration.get()) {
+    if (policyGeneration != gSourcePolicyGeneration.get() || reloadVersion != (gReloadVersions.get(mediaId) ?? (0).toInt())) {
       throw new IOException('音乐源设置已变化，请重新播放')
     }
     // Keep the generation on each entry too: a concurrent clear between the
     // check above and this put must not revive an address on the next open.
-    gResolvedUrls.put(mediaId, new ResolvedAudioUrl(req.url, policyGeneration))
+    gResolvedUrls.put(mediaId, new ResolvedAudioUrl(req.url, policyGeneration, reloadVersion))
     // 位置/长度/请求头等参数原样保留，仅替换真实地址
     return dataSpec.buildUpon().setUri(Uri.parse(req.url)).build()
   }
@@ -893,21 +947,20 @@ export function audioOnResolveRequest(callback: AudioResolveRequestCallback | nu
 }
 
 /** JS 回填解析结果（成功）：native loader 线程被 latch 释放后继续加载真实地址 */
-export function audioResolveDone(mediaId: string, url: string): void {
+export function audioResolveDone(mediaId: string, url: string, requestId: string): void {
   const req = gPendingResolves.get(mediaId)
   console.log('[QT Audio] resolveDone: ' + mediaId + ' 命中=' + (req != null ? 'true' : 'false'))
-  if (req == null) return
+  if (req == null || req.requestId != requestId) return
   req.url = nativeMediaUri(url)
   req.ok = true
   req.latch.countDown()
 }
 
 /** JS 回填解析结果（失败）：加载报错走 onPlayerError → store 错误策略 */
-export function audioResolveFail(mediaId: string): void {
+export function audioResolveFail(mediaId: string, requestId: string): void {
   const req = gPendingResolves.get(mediaId)
   console.log('[QT Audio] resolveFail: ' + mediaId + ' 命中=' + (req != null ? 'true' : 'false'))
-  if (req == null) return
-  gResolvedUrls.remove(mediaId)
+  if (req == null || req.requestId != requestId) return
   req.ok = false
   req.latch.countDown()
 }
@@ -1093,6 +1146,8 @@ export function audioSetPlaylist(items: AudioPlaylistItem[], startIndex: number,
   const context = getContext()
   if (context == null) return
   // 整条重推 = 新一轮取址：清掉旧条目的解析记忆，refetch 流程才能拿到新地址
+  gSourcePolicyGeneration.incrementAndGet()
+  gReloadVersions.clear()
   gResolvedUrls.clear()
   // R12-C：缓存 key 备忘表随解析记忆一起清——旧 mediaId 已不在新队列里，
   // 残留条目只会让「提前结束」自愈路径误删无关条目的磁盘分片
@@ -3942,3 +3997,52 @@ export function audioBroadcastResume(): void { radioResume() }
 export function audioBroadcastDestroy(): void { radioDestroy() }
 export function audioBroadcastSetVolume(volume: number): void { radioSetVolume(volume) }
 export function audioBroadcastState(): string { return radioPlaybackState() }
+
+export function audioReplaceCurrent(item: AudioPlaylistItem, autoPlay: boolean, startPositionSec: number): boolean {
+  if (item.mediaId.length == 0 || item.uri.length == 0) return false
+  if (dlnaActive()) {
+    if (!dlnaPlayerReplaceCurrent(item, autoPlay, Math.max(0.0, startPositionSec.toDouble()) * 1000)) return false
+    gDlnaReturnRevision++
+    for (let index = 0; index < gLastTimelineItems.length; index++) {
+      if (gLastTimelineItems[index].mediaId == item.mediaId) gLastTimelineItems[index] = item
+    }
+    gDlnaSessionPlayer?.refresh()
+    return true
+  }
+  const player = gMediaPlayer
+  if (player == null || player.getCurrentMediaItem()?.mediaId != item.mediaId) return false
+  const selected = player.getCurrentMediaItemIndex()
+  if (selected < 0 || selected >= gLastTimelineItems.length || gLastTimelineItems[selected].mediaId != item.mediaId) return false
+  try {
+    gDlnaReturnRevision++
+    gReloadVersions.put(item.mediaId, gReloadSequence.incrementAndGet())
+    gResolvedUrls.remove(item.mediaId)
+    gCacheKeyByMid.remove(item.mediaId)
+    gCarLyricGen++
+    for (let index = 0; index < gLastTimelineItems.length; index++) {
+      if (gLastTimelineItems[index].mediaId != item.mediaId) continue
+      gLastTimelineItems[index] = item
+      if (index != selected && index < player.getMediaItemCount() && player.getMediaItemAt(index.toInt()).mediaId == item.mediaId) {
+        player.replaceMediaItem(index.toInt(), buildPlaylistMediaItem(item))
+      }
+    }
+    gLastTimelineIndex = selected.toDouble()
+    player.setPlayWhenReady(autoPlay)
+    const replacement = buildPlaylistMediaItem(item)
+    player.addMediaItem((selected + 1).toInt(), replacement)
+    player.removeMediaItem(selected)
+    player.seekTo(selected, (Math.max(0.0, startPositionSec.toDouble()) * 1000).toLong())
+    gAwaitPrepare = true
+    player.prepare()
+    if (autoPlay) {
+      requestAudioFocusIfNeeded()
+      player.play()
+      startProgressPolling()
+    }
+    return true
+  } catch (error) {
+    gAwaitPrepare = false
+    console.log('[QT Audio] 替换当前播放失败: ' + (error != null ? error.toString() : 'unknown'))
+    return false
+  }
+}

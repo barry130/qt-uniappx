@@ -245,16 +245,21 @@ await check('fallback timeline starts local audio and resolves remote audio', ()
     if (/\/\/ #endif/.test(line)) { keep.pop(); continue; }
     if (keep.every(Boolean)) out.push(line);
   }
-  let plays = 0, resolves = 0;
+  let plays = 0;
+  const requests = [];
   const manager = { stop: noop, play: () => plays++, paused: false, src: '' };
   const { AudioPlayer } = load(out.join('\n'), ['AudioPlayer']);
   const audio = Object.create(AudioPlayer.prototype);
-  Object.assign(audio, { fallbackRevision: 0, fallbackItems: [], getManager: () => manager, toPlayableUrl: x => x, resolveCb: () => resolves++ });
+  Object.assign(audio, { fallbackRevision: 0, fallbackItems: [], getManager: () => manager, toPlayableUrl: x => x,
+    resolveCb: (mediaId, requestId) => requests.push([mediaId, requestId]) });
   audio.setPlaylist([{ mediaId: 'local:a', uri: '/a.mp3' }], 0, true, 0);
   assert.equal(plays, 1); assert.equal(manager.src, '/a.mp3'); assert.equal(audio.currentMediaId(), 'local:a');
   audio.setPlaylist([{ mediaId: 'qq:b', uri: 'qt-resolve://b' }], 0, true, 0);
-  assert.equal(resolves, 1); audio.resolveDone('qq:b', 'https://audio.invalid/b'); assert.equal(plays, 2);
-  audio.stop(); audio.resolveDone('qq:b', 'https://audio.invalid/stale');
+  audio.setPlaylist([{ mediaId: 'qq:b', uri: 'qt-resolve://b?source=other' }], 0, true, 0);
+  assert.equal(requests.length, 2); assert.notEqual(requests[0][1], requests[1][1]);
+  audio.resolveDone('qq:b', 'https://audio.invalid/stale', 0, '', requests[0][1]); assert.equal(plays, 1);
+  audio.resolveDone('qq:b', 'https://audio.invalid/b', 0, '', requests[1][1]); assert.equal(plays, 2);
+  audio.stop(); audio.resolveDone('qq:b', 'https://audio.invalid/stale', 0, '', requests[1][1]);
   assert.equal(plays, 2); assert.equal(audio.currentMediaId(), '');
 });
 for (const setting of ['', 'false', 'invalid', 'true']) {

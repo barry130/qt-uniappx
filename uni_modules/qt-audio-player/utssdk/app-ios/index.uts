@@ -166,7 +166,7 @@ function nativeEvent(event: string, mediaId: string, value: string, extra: strin
 		case 'waiting': cbWaiting?.(); break
 		case 'timeupdate': cbTime?.(parseFloat(value), parseFloat(extra)); break
 		case 'error': cbError?.(value); break
-		case 'resolve': cbResolve?.(mediaId); break
+		case 'resolve': cbResolve?.(mediaId, value); break
 		case 'trackchanged':
 			const selected = matchingTimelineIndex(mediaId, parseFloat(QtIOSAudio.shared.currentTimelineIndex()))
 			if (selected >= 0) lastIndex = selected
@@ -275,8 +275,8 @@ export function audioSyncTimeline(items: AudioPlaylistItem[], expectedCurrentMid
 }
 export function audioEvictSongCache(mediaId: string): boolean { return QtIOSAudio.shared.evictSongCache(mediaId) }
 export function audioOnResolveRequest(callback: AudioResolveRequestCallback | null): void { cbResolve = callback; bindNative() }
-export function audioResolveDone(mediaId: string, url: string): void { QtIOSAudio.shared.resolveDone(mediaId, url) }
-export function audioResolveFail(mediaId: string): void { QtIOSAudio.shared.resolveFailed(mediaId) }
+export function audioResolveDone(mediaId: string, url: string, requestId: string): void { QtIOSAudio.shared.resolveDone(mediaId, url, requestId) }
+export function audioResolveFail(mediaId: string, requestId: string): void { QtIOSAudio.shared.resolveFailed(mediaId, requestId) }
 export function audioOnTrackChanged(callback: AudioTrackChangedCallback | null): void { cbTrack = callback; bindNative() }
 export function audioResume(): void { audioPlay() }
 export function audioIsIntendingToPlay(): boolean {
@@ -362,8 +362,8 @@ export function audioDlnaDisconnect(returnToLocal: boolean): void {
 // iOS-only capability: actual PCM processing, false during DLNA/failed tap.
 export function audioEffectsSupported(): boolean { return QtIOSAudio.shared.effectsSupported() }
 // Called before local resolveDone by the iOS service branch.
-export function audioSetResolveReferer(mediaId: string, referer: string): void {
-	QtIOSAudio.shared.setResolveReferer(mediaId, referer)
+export function audioSetResolveReferer(mediaId: string, referer: string, requestId: string): void {
+	QtIOSAudio.shared.setResolveReferer(mediaId, referer, requestId)
 }
 // Source preferences invalidate unresolved addresses/prefetches, while the
 // existing playback intent and a confirmed return-to-local receipt stay valid.
@@ -375,3 +375,20 @@ export function audioInvalidateSourcePolicy(): void {
 export function playerPcmTapSupported(): boolean { return false }
 
 export function playerPcmSubscribe(cb: ((data: Uint8Array, sampleRate: number, channels: number) => void) | null): boolean { return false }
+
+export function audioReplaceCurrent(item: AudioPlaylistItem, autoPlay: boolean, startPositionSec: number): boolean {
+	bindNative()
+	if (item.mediaId.length == 0 || item.uri.length == 0 || audioCurrentMediaId() != item.mediaId) return false
+	const selected = currentTimelineIndex()
+	if (selected < 0 || selected >= lastItems.length || lastItems[selected].mediaId != item.mediaId) return false
+	const changed = audioDlnaActive()
+		? QtIOSDLNA.shared.replaceCurrent(JSON.stringify(item), autoPlay, startPositionSec.toString())
+		: QtIOSAudio.shared.replaceCurrent(JSON.stringify(item), autoPlay, startPositionSec.toString())
+	if (!changed) return false
+	returnRevision++
+	for (let index = 0; index < lastItems.length; index++) {
+		if (lastItems[index].mediaId == item.mediaId) lastItems[index] = item
+	}
+	lastIndex = selected
+	return true
+}

@@ -51,6 +51,7 @@ import {
   audioOnPrev,
   audioOnNext,
   audioSetPlaylist,
+  audioReplaceCurrent,
   audioPlayTimelineIndex,
   audioSetRepeatMode,
   audioCurrentMediaId,
@@ -1019,6 +1020,31 @@ export class AudioPlayer {
     // #endif
   }
 
+  replaceCurrent(item: AudioPlaylistItem, autoPlay: boolean, startPositionSec: number): boolean {
+    // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+    this.ensureNativeBound();
+    try {
+      return audioReplaceCurrent(item, autoPlay, startPositionSec);
+    } catch (error) {
+      logErrV("QT Audio", "替换当前播放失败", error);
+      return false;
+    }
+    // #endif
+    // #ifndef APP-ANDROID
+    // #ifndef APP-HARMONY
+    // #ifndef APP-IOS
+    const current = this.fallbackItems[this.fallbackIndex];
+    if (current == null || current.mediaId != item.mediaId) return false;
+    for (let index = 0; index < this.fallbackItems.length; index++) {
+      if (this.fallbackItems[index].mediaId == item.mediaId) this.fallbackItems[index] = item;
+    }
+    this.loadFallbackIndex(this.fallbackIndex, autoPlay, startPositionSec);
+    return true;
+    // #endif
+    // #endif
+    // #endif
+  }
+
   private loadFallbackIndex(index: number, autoPlay: boolean, start: number): void {
     if (index < 0 || index >= this.fallbackItems.length) return;
     this.fallbackRevision++;
@@ -1029,7 +1055,7 @@ export class AudioPlayer {
     const item = this.fallbackItems[index];
     this.getManager().stop();
     if (item.uri.startsWith("qt-resolve://")) {
-      if (this.resolveCb != null) this.resolveCb(item.mediaId);
+      if (this.resolveCb != null) this.resolveCb(item.mediaId, this.fallbackRevision.toString());
       else if (this.onError != null) this.onError();
     } else this.commitFallbackUrl(item.mediaId, item.uri);
   }
@@ -1160,39 +1186,39 @@ export class AudioPlayer {
   }
 
   /** 回填解析结果（成功）：URL 会先过 facade 的地址规范化 */
-  resolveDone(mediaId: string, url: string, dlnaGeneration: number = 0, referer: string = ""): void {
+  resolveDone(mediaId: string, url: string, dlnaGeneration: number, referer: string, requestId: string): void {
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
     if (dlnaGeneration > 0) { audioDlnaResolveDone(mediaId, this.toPlayableUrl(url), referer, dlnaGeneration); return; }
     if (audioDlnaActive()) return;
     // #endif
     // #ifdef APP-IOS
-    audioSetResolveReferer(mediaId, referer);
+    audioSetResolveReferer(mediaId, referer, requestId);
     // #endif
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
-    audioResolveDone(mediaId, this.toPlayableUrl(url));
+    audioResolveDone(mediaId, this.toPlayableUrl(url), requestId);
     // #endif
     // #ifndef APP-ANDROID
     // #ifndef APP-HARMONY
     // #ifndef APP-IOS
-    this.commitFallbackUrl(mediaId, url);
+    if (requestId == this.fallbackRevision.toString()) this.commitFallbackUrl(mediaId, url);
     // #endif
     // #endif
     // #endif
   }
 
   /** 回填解析结果（失败）：加载报错走 store 既有错误策略 */
-  resolveFail(mediaId: string, dlnaGeneration: number = 0): void {
+  resolveFail(mediaId: string, dlnaGeneration: number, requestId: string): void {
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
     if (dlnaGeneration > 0) { audioDlnaResolveFail(mediaId, dlnaGeneration); return; }
     if (audioDlnaActive()) return;
     // #endif
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
-    audioResolveFail(mediaId);
+    audioResolveFail(mediaId, requestId);
     // #endif
     // #ifndef APP-ANDROID
     // #ifndef APP-HARMONY
     // #ifndef APP-IOS
-    if (this.currentMediaId() == mediaId && this.onError != null) this.onError();
+    if (requestId == this.fallbackRevision.toString() && this.currentMediaId() == mediaId && this.onError != null) this.onError();
     // #endif
     // #endif
     // #endif

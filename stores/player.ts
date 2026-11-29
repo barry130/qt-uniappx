@@ -361,6 +361,8 @@ class PlayerStore {
       尚未置起播意图，向下对账探针必须放行；用「在飞」而不是纯时间窗判定，
       弱网取链超过固定宽限窗也不会把首播误拉平成暂停。 */
   private resolveInFlightMid = "";
+  private resolveSequence = 0;
+  private resolveRequests = new Map<string, number>();
   /** media3 时间线里的条目顺序（mediaId 列表）：时间线下标 ≠ 展示队列下标，定位用 */
   private timelineIds: string[] = [];
   /** 「下一首播放」在随机模式下锁定的曲目 mediaId（空 = 没锁，2026-10-30）。
@@ -782,16 +784,29 @@ class PlayerStore {
     // 复用统一取链（限时 + musicApi 地址缓存，同曲重播/重试直接命中缓存）；
     // resolveFail 让原生层对该条目抛 IO 异常 → 底层 Error 事件 → handlePlaybackError。
     // 取链失败不再发生在切换前，play() 本身永不阻塞在取链上（切歌瞬时可达）。
-    const resolveRequestedUrl = (mediaId: string, dlnaGeneration: number, refresh: boolean = false): void => {
-      const stillCurrent = (): boolean => {
+    const resolveRequestedUrl = (mediaId: string, dlnaGeneration: number, refresh: boolean, requestId: string): void => {
+      const ownsPlayback = (): boolean => {
         if (dlnaGeneration <= 0) return !audioPlayer.isDlnaActive();
         const cast = audioPlayer.dlnaPlaybackState();
         return cast != null && cast.generation == dlnaGeneration && cast.mediaId == mediaId;
       };
-      if (!stillCurrent()) return;
+      if (!ownsPlayback()) return;
+      const request = ++this.resolveSequence;
+      this.resolveRequests.set(mediaId, request);
+      const finishRequest = (): void => {
+        if (this.resolveRequests.get(mediaId) == request) this.resolveRequests.delete(mediaId);
+      };
+      const stillCurrent = (): boolean => {
+        if (this.resolveRequests.get(mediaId) != request) return false;
+        if (ownsPlayback()) return true;
+        finishRequest();
+        if (this.resolveInFlightMid == mediaId) this.resolveInFlightMid = "";
+        return false;
+      };
       const song = this.findSongByMediaId(mediaId);
       if (song == null) {
-        audioPlayer.resolveFail(mediaId, dlnaGeneration);
+        finishRequest();
+        audioPlayer.resolveFail(mediaId, dlnaGeneration, requestId);
         return;
       }
       if (refresh) musicApi.invalidatePlayUrl(song, this.quality);
@@ -810,16 +825,18 @@ class PlayerStore {
       // 本地歌不走网络取链：地址就是 content:// 本体（pushTimeline 已直接推真实地址，
       // 正常不会进来；url 缺失的脏数据兜底在这里回填，缺失则按失败处理）
       if (song.platform == "local") {
-        const localPath = new LocalAudioLookup().find(song, this.localFirstFailed.get(mediaId) ?? "");
-        if (localPath != null) {
-          song.url = localPath;
-          this.resolveInFlightMid = "";
-          // 交地址给底层 = 进入 prepare 窗口：重置宽限，覆盖「解析慢、prepare 还在走」
-          if (this.playing) this.playRequestedAt = Date.now();
-          audioPlayer.resolveDone(mediaId, localPath, dlnaGeneration);
-        } else {
-          this.resolveInFlightMid = "";
-          audioPlayer.resolveFail(mediaId, dlnaGeneration);
+        try {
+          const localPath = new LocalAudioLookup().find(song, this.localFirstFailed.get(mediaId) ?? "");
+          if (localPath != null) {
+            song.url = localPath;
+            if (this.playing) this.playRequestedAt = Date.now();
+            audioPlayer.resolveDone(mediaId, localPath, dlnaGeneration, "", requestId);
+          } else {
+            audioPlayer.resolveFail(mediaId, dlnaGeneration, requestId);
+          }
+        } finally {
+          if (this.resolveRequests.get(mediaId) == request && this.resolveInFlightMid == mediaId) this.resolveInFlightMid = "";
+          finishRequest();
         }
         return;
       }
@@ -858,16 +875,21 @@ class PlayerStore {
               // 取链慢时 playRequestedAt 可能已过期：这里以「交地址给底层」为新起点
               // 重置宽限，否则解析完到 prepared 之间那段仍会被误判成真暂停
               if (this.playing) this.playRequestedAt = Date.now();
-              audioPlayer.resolveDone(mediaId, res.url, dlnaGeneration, musicApi.playRefererOf(song, this.quality));
+              audioPlayer.resolveDone(mediaId, res.url, dlnaGeneration, musicApi.playRefererOf(song, this.quality), requestId);
             } else {
-              audioPlayer.resolveFail(mediaId, dlnaGeneration);
+              audioPlayer.resolveFail(mediaId, dlnaGeneration, requestId);
             }
+            finishRequest();
           })
           .catch(() => {
             if (!stillCurrent()) return;
             if (this.resolveInFlightMid == mediaId) this.resolveInFlightMid = "";
             this.stalledMap.set(mediaId, true);
-            audioPlayer.resolveFail(mediaId, dlnaGeneration);
+            try {
+              audioPlayer.resolveFail(mediaId, dlnaGeneration, requestId);
+            } finally {
+              finishRequest();
+            }
           });
       };
       // 在线歌：本地优先（DESIGN §7.13）——先全本地查一遍（下载账本身份级 +
@@ -893,12 +915,14 @@ class PlayerStore {
               // 拿到真实文件路径后补读内嵌封面/歌词，才能做到「内嵌优先于在线」
               this.syncLocalFileMedia(song, localUrl);
               if (this.playing) this.playRequestedAt = Date.now();
-              audioPlayer.resolveDone(mediaId, localUrl, dlnaGeneration);
+              audioPlayer.resolveDone(mediaId, localUrl, dlnaGeneration, "", requestId);
+              finishRequest();
               return;
             }
             fetchOnline();
           })
           .catch(() => {
+            if (!stillCurrent()) return;
             // 本地查询自身异常（存储损坏等）：不当播放失败，直接走在线取链
             if (this.resolveInFlightMid == mediaId) this.resolveInFlightMid = "";
             fetchOnline();
@@ -907,8 +931,8 @@ class PlayerStore {
         fetchOnline();
       }
     };
-    audioPlayer.onResolveRequest((mediaId: string): void => resolveRequestedUrl(mediaId, 0));
-    audioPlayer.onDlnaResolveRequest(resolveRequestedUrl);
+    audioPlayer.onResolveRequest((mediaId: string, requestId: string): void => resolveRequestedUrl(mediaId, 0, false, requestId));
+    audioPlayer.onDlnaResolveRequest((mediaId: string, generation: number, refresh: boolean): void => resolveRequestedUrl(mediaId, generation, refresh, ""));
     uni.$on(SOURCE_POLICY_CHANGED_EVENT, () => { audioPlayer.invalidateSourcePolicy(); });
     // 原生自动衔接下一首（时间线顺序）/媒体键切歌后对账：换 current、记历史、
     // 刷新歌词与封面。睡眠定时「当前歌播完停止」也在这里落地 —— 懒解析窗口里
@@ -1309,12 +1333,53 @@ class PlayerStore {
     this.persist();
   }
 
+  replaceCurrentPlayback(song: Song): boolean {
+    const current = this.current;
+    if (current == null || current.id != song.id || current.platform != song.platform) return false;
+    const resumeAt = this.progress;
+    const startPlaying = this.playing;
+    const mediaId = this.mediaIdOf(current);
+    if (startPlaying) uni.$emit("qt-music-play-intent");
+    this.playSeq++;
+    this.autoNext = true;
+    this.failStreak = 0;
+    this.stallRetry = 0;
+    this.stalledMap.delete(mediaId);
+    this.policyBlockedMap.delete(mediaId);
+    this.urlRetryKey = "";
+    this.pauseIntentAt = startPlaying ? 0 : Date.now();
+    this.explicitPlayAt = Date.now();
+    this.playKickAt = startPlaying ? Date.now() : 0;
+    this.playRequestedAt = startPlaying ? Date.now() : 0;
+    this.resolveInFlightMid = "";
+    this.resolveRequests.delete(mediaId);
+    this.healthyRun = 0;
+    this.healthyIgnoreUntil = Date.now() + 3000;
+    current.url = song.url ?? "";
+    current.urlFetchedAt = song.urlFetchedAt;
+    current.urlSourcePolicy = song.urlSourcePolicy;
+    this.resolvedUrlMap.delete(mediaId);
+    this.localPathByMid.delete(mediaId);
+    this.localFirstUsed.delete(mediaId);
+    this.listenSession.resetSample();
+    this.markProgress(resumeAt);
+    this.seekFreezeUntil = Date.now() + 800;
+    this.startProgressClock();
+    if (!audioPlayer.replaceCurrent(this.buildTimelineItem(current), startPlaying, resumeAt)) {
+      this.pushTimeline(current, resumeAt, startPlaying);
+    }
+    this.saveProgressLight();
+    this.refreshNativeRating();
+    this.refreshCarLyric();
+    desktopLyric.notifyLyricChanged();
+    return true;
+  }
+
   /** @internal 供 LikeSyncEngine 全量落盘本地歌单表 */
   saveLocalPlaylistsNow(): void {
     this.saveLocalPlaylistList();
   }
 
-  /** Source/quality replacement can prepare a new timeline while preserving a paused intent. */
   async play(song: Song, queue: Song[] = [], restorePosition = false, auto = false, radioRequest = false, startPlaying = true, initialPosition = 0): Promise<void> {
     if (startPlaying) uni.$emit("qt-music-play-intent");
     if (this.radioActive && !radioRequest && queue.length > 0) this.endRadio(false);
@@ -1851,6 +1916,7 @@ class PlayerStore {
     // 本地优先直推命中当前曲：状态对齐（resolvedUrlMap/song.url/内嵌媒体/版本号），
     // 让弹窗与播放页立即显示「本地文件」，不依赖取链回调（直推时根本没有回调）
     this.adoptLocalPathIfIndexed(song);
+    this.resolveRequests.clear();
     audioPlayer.setPlaylist(items, startIndex, autoPlay, resumeAt);
     audioPlayer.setRepeatMode(this.radioActive ? 0 : this.mode == "single" ? 1 : 2);
   }

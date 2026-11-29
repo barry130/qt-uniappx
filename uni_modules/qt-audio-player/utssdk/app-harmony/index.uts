@@ -1681,7 +1681,7 @@ function requestResolve(mediaId: string, positionSec: number, autoPlay: boolean)
 		gPendingMid = ''
 		fireError('解析播放地址超时: ' + mediaId)
 	}, RESOLVE_TIMEOUT_SECONDS * 1000) as number
-	cb(mediaId)
+	cb(mediaId, token.toString())
 }
 
 // ==================== 导出：播放控制 ====================
@@ -2029,9 +2029,9 @@ export function audioOnResolveRequest(callback: AudioResolveRequestCallback | nu
 }
 
 /** JS 回填解析结果（成功） */
-export function audioResolveDone(mediaId: string, url: string): void {
+export function audioResolveDone(mediaId: string, url: string, requestId: string): void {
 	if (dlnaActive()) return
-	if (gPendingMid.length == 0 || gPendingMid != mediaId) return
+	if (gPendingMid.length == 0 || gPendingMid != mediaId || requestId != gResolveToken.toString()) return
 	gPendingMid = ''
 	if (gPendingTimer >= 0) {
 		clearTimeout(gPendingTimer)
@@ -2047,9 +2047,9 @@ export function audioResolveDone(mediaId: string, url: string): void {
 }
 
 /** JS 回填解析结果（失败）：走错误回调，由 store 的既有错误策略处理 */
-export function audioResolveFail(mediaId: string): void {
+export function audioResolveFail(mediaId: string, requestId: string): void {
 	if (dlnaActive()) return
-	if (gPendingMid.length == 0 || gPendingMid != mediaId) return
+	if (gPendingMid.length == 0 || gPendingMid != mediaId || requestId != gResolveToken.toString()) return
 	gPendingMid = ''
 	if (gPendingTimer >= 0) {
 		clearTimeout(gPendingTimer)
@@ -2473,3 +2473,18 @@ export function audioDlnaDisconnect(returnToLocal: boolean): void {
 export function playerPcmTapSupported(): boolean { return false }
 
 export function playerPcmSubscribe(cb: ((data: Uint8Array, sampleRate: number, channels: number) => void) | null): boolean { return false }
+
+export function audioReplaceCurrent(item: AudioPlaylistItem, autoPlay: boolean, startPositionSec: number): boolean {
+	if (item.mediaId.length == 0 || item.uri.length == 0 || audioCurrentMediaId() != item.mediaId) return false
+	if (gIndex < 0 || gIndex >= gItems.length || gItems[gIndex].mediaId != item.mediaId) return false
+	gResolvedUrls.delete(item.mediaId)
+	gResolveToken++
+	if (gPendingTimer >= 0) clearTimeout(gPendingTimer)
+	gPendingTimer = -1
+	gPendingMid = ''
+	for (let index = 0; index < gItems.length; index++) {
+		if (gItems[index].mediaId == item.mediaId) gItems[index] = item
+	}
+	loadIndex(gIndex, Math.max(0, startPositionSec), autoPlay, false)
+	return true
+}

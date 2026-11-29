@@ -285,6 +285,22 @@ public final class QtIOSDLNA: NSObject {
         }
     }
 
+    public func replaceCurrent(_ json: String, _ autoPlay: Bool, _ startPosition: String) -> Bool {
+        mainValue {
+            guard active, index >= 0, index < queue.count,
+                  let data = json.data(using: .utf8),
+                  let track = try? JSONDecoder().decode(Track.self, from: data),
+                  !track.uri.isEmpty, !track.mediaId.isEmpty,
+                  mediaID == track.mediaId, queue[index].mediaId == track.mediaId else { return false }
+            for selected in queue.indices where queue[selected].mediaId == track.mediaId {
+                queue[selected] = track
+            }
+            QtIOSAudio.shared.replaceRemoteCurrent(json)
+            load(index, max(0, number(startPosition)), autoPlay, false)
+            return true
+        }
+    }
+
     public func syncTimeline(_ json: String, _ expectedID: String) {
         mainValue {
             guard active, !expectedID.isEmpty, mediaID == expectedID,

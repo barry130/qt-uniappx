@@ -189,26 +189,35 @@ function between(text, begin, end) {
 await check("Android address memo rejects stale cross-thread writes without stopping audio", () => {
   const text = read("uni_modules/qt-audio-player/utssdk/app-android/index.uts");
   const code = between(text, "class PendingResolve", "// mediaId → 该条目的磁盘缓存 key") +
+    between(text, "class QtResolveFire", "/** 懒解析器") +
     between(text, "class QtResolveResolver", "// ==================== 无缝播放");
   class ConcurrentMap extends Map {
     get(key) { return super.get(key) ?? null; }
     put(key, value) { this.onPut?.(key, value); super.set(key, value); }
-    remove(key) { this.delete(key); }
+    remove(key, expected) {
+      if (arguments.length > 1 && this.get(key) !== expected) return false;
+      return this.delete(key);
+    }
   }
   class Atomic { value = 0; get() { return this.value; } incrementAndGet() { return ++this.value; } }
   class Latch { ready = false; countDown() { this.ready = true; } await() { return this.ready; } }
   let api, resolutions = 0, stops = 0;
+  const posted = [];
   const context = vm.createContext({
     exports: {}, console: { log() {} }, ConcurrentHashMap: ConcurrentMap, AtomicInteger: Atomic,
-    CountDownLatch: Latch, IOException: Error, Uri: { parse: value => value },
+    CountDownLatch: Latch, ReentrantLock: class { lock() {} unlock() {} }, IOException: Error, Uri: { parse: value => value },
     RESOLVE_SCHEME: "qt-resolve", RESOLVE_TIMEOUT_SECONDS: 15, TimeUnit: { SECONDS: 1 },
     nativeMediaUri: value => value, gCacheKeyByMid: new ConcurrentMap(), cbResolveRequest: null,
     gPlayer: { stop: () => stops++ },
-    QtResolveFire: class { constructor(mid) { this.mid = mid; } },
-    getHandler: () => ({ post: task => { resolutions++; api.audioResolveDone(task.mid, "https://fixture.invalid/" + resolutions); } }),
+    getHandler: () => ({ post: task => { posted.push(task); task.run(); return true; } }),
   });
-  vm.runInContext(compile(code) + "\nglobalThis.api={...exports,QtResolveResolver,gResolvedUrls,gSourcePolicyGeneration,ResolvedAudioUrl};", context);
+  vm.runInContext(compile(code.replaceAll(".toInt()", "")) +
+    "\nglobalThis.api={...exports,QtResolveResolver,QtResolveFire,PendingResolve,gPendingResolves,gResolvedUrls,gSourcePolicyGeneration,gReloadVersions,ResolvedAudioUrl,acquireResolve,releaseResolve};", context);
   api = context.api;
+  api.audioOnResolveRequest({ invoke: (mediaId, requestId) => {
+    resolutions++;
+    api.audioResolveDone(mediaId, "https://fixture.invalid/" + resolutions, requestId);
+  } });
   const spec = { uri: { getScheme: () => "qt-resolve", getQueryParameter: () => "kw:1", toString: () => "qt-resolve://1" },
     position: 0, buildUpon: () => ({ setUri: url => ({ build: () => ({ url }) }) }) };
   const resolver = new api.QtResolveResolver();
@@ -223,6 +232,43 @@ await check("Android address memo rejects stale cross-thread writes without stop
   api.gResolvedUrls.onPut = () => { api.gResolvedUrls.onPut = null; api.audioInvalidateSourcePolicy(); };
   resolver.resolveDataSpec(spec);
   assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/4");
+  api.gReloadVersions.put("kw:1", 1);
+  assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/5");
+  api.gResolvedUrls.onPut = () => { api.gResolvedUrls.onPut = null; api.gReloadVersions.put("kw:1", 3); };
+  api.gReloadVersions.put("kw:1", 2);
+  resolver.resolveDataSpec(spec);
+  assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/7");
+  const before = resolutions;
+  posted[0].run();
+  assert.equal(resolutions, before, "a canceled loader cannot issue another JS request");
+  const stale = new api.PendingResolve(api.gSourcePolicyGeneration.get(), 2);
+  api.gPendingResolves.put("kw:1", stale);
+  new api.QtResolveFire("kw:1", stale).run();
+  assert.equal(resolutions, before);
+  assert.equal(api.gPendingResolves.get("kw:1"), null);
+  assert.equal(stale.latch.ready, true, "an obsolete reload releases its waiting loader");
+  const generation = api.gSourcePolicyGeneration.get(), pendingIds = [];
+  api.audioOnResolveRequest({ invoke: (_mediaId, requestId) => pendingIds.push(requestId) });
+  const prefetch = api.acquireResolve("kw:1", generation, 3);
+  const playback = api.acquireResolve("kw:1", generation, 3);
+  assert.equal(prefetch, playback);
+  assert.deepEqual(pendingIds, [playback.requestId]);
+  api.releaseResolve("kw:1", prefetch);
+  assert.equal(api.gPendingResolves.get("kw:1"), playback, "canceling prefetch leaves playback waiting");
+  api.gReloadVersions.put("kw:1", 4);
+  const latest = api.acquireResolve("kw:1", generation, 4);
+  assert.equal(playback.latch.ready, true, "a new source wakes the superseded loader");
+  api.releaseResolve("kw:1", playback);
+  assert.throws(() => api.acquireResolve("kw:1", generation, 3), /音乐源设置已变化/);
+  api.audioResolveDone("kw:1", "https://fixture.invalid/obsolete", playback.requestId);
+  api.audioResolveFail("kw:1", playback.requestId);
+  assert.equal(latest.latch.ready, false);
+  assert.equal(api.gPendingResolves.get("kw:1"), latest);
+  api.audioResolveDone("kw:1", "https://fixture.invalid/current", latest.requestId);
+  assert.equal(latest.url, "https://fixture.invalid/current");
+  assert.equal(latest.latch.ready, true);
+  api.releaseResolve("kw:1", latest);
+  assert.equal(api.gPendingResolves.get("kw:1"), null);
   assert.equal(stops, 0);
 });
 console.log(`${passed} platform-policy groups passed (production code, synthetic host boundaries)`);

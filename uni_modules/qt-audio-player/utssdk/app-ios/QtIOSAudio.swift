@@ -33,6 +33,7 @@ public final class QtIOSAudio: NSObject {
     }
 
     private struct Pending {
+        let id: String
         let epoch: UInt64
         let policy: UInt64
         let sourceKey: String
@@ -83,6 +84,7 @@ public final class QtIOSAudio: NSObject {
     private var referers: [String: String] = [:]
     private var httpLoader: QtIOSHTTPAudioLoader?
     private var pending: [String: Pending] = [:]
+    private var resolveSequence: UInt64 = 0
     private var cache: [String: CacheEntry] = [:]
     private var downloads: [String: URLSessionDownloadTask] = [:]
     private var downloadTokens: [String: UInt64] = [:]
@@ -191,6 +193,35 @@ public final class QtIOSAudio: NSObject {
         }
     }
 
+    public func replaceCurrent(_ json: String, _ autoPlay: Bool, _ position: String) -> Bool {
+        mainValue {
+            guard !remoteOwned, index >= 0, index < items.count,
+                  let data = json.data(using: .utf8),
+                  let track = try? JSONDecoder().decode(Track.self, from: data),
+                  !track.uri.isEmpty, !track.mediaId.isEmpty,
+                  loadedID == track.mediaId, items[index].mediaId == track.mediaId else { return false }
+            resolved.removeValue(forKey: track.uri)
+            for selected in items.indices where items[selected].mediaId == track.mediaId {
+                resolved.removeValue(forKey: items[selected].uri)
+                items[selected] = track
+            }
+            load(index, max(0, finite(position)), autoPlay, naturalEnd: false)
+            return true
+        }
+    }
+
+    public func replaceRemoteCurrent(_ json: String) {
+        mainValue {
+            guard remoteOwned, index >= 0, index < items.count,
+                  let data = json.data(using: .utf8),
+                  let track = try? JSONDecoder().decode(Track.self, from: data),
+                  loadedID == track.mediaId, items[index].mediaId == track.mediaId else { return }
+            for selected in items.indices where items[selected].mediaId == track.mediaId {
+                items[selected] = track
+            }
+        }
+    }
+
     public func syncTimeline(_ json: String, _ expectedID: String) {
         mainValue {
             guard !expectedID.isEmpty, loadedID == expectedID,
@@ -271,10 +302,10 @@ public final class QtIOSAudio: NSObject {
         }
         let requestEpoch = epoch
         let policy = sourcePolicy
+        resolveSequence &+= 1
+        let requestID = String(resolveSequence)
         let timer = DispatchWorkItem { [weak self] in
-            guard let self = self, let request = self.pending[mediaID],
-                  request.epoch == requestEpoch, request.policy == policy,
-                  request.preload == preload else { return }
+            guard let self = self, let request = self.pending[mediaID], request.id == requestID else { return }
             self.pending.removeValue(forKey: mediaID)
             if request.policy != self.sourcePolicy {
                 self.retryInvalidatedResolve(mediaID, request)
@@ -284,14 +315,15 @@ public final class QtIOSAudio: NSObject {
                 self.emitError("播放地址解析超时")
             }
         }
-        pending[mediaID] = Pending(epoch: requestEpoch, policy: policy, sourceKey: sourceKey, preload: preload, timer: timer)
+        pending[mediaID] = Pending(id: requestID, epoch: requestEpoch, policy: policy, sourceKey: sourceKey, preload: preload, timer: timer)
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: timer)
-        emit("resolve", mediaID)
+        listener?("resolve", mediaID, requestID, "", false)
     }
 
-    public func resolveDone(_ mediaID: String, _ uri: String) {
+    public func resolveDone(_ mediaID: String, _ uri: String, _ requestID: String) {
         mainValue {
-            guard let request = pending.removeValue(forKey: mediaID) else { return }
+            guard let request = pending[mediaID], request.id == requestID else { return }
+            pending.removeValue(forKey: mediaID)
             request.timer.cancel()
             guard request.policy == sourcePolicy else {
                 retryInvalidatedResolve(mediaID, request)
@@ -314,9 +346,10 @@ public final class QtIOSAudio: NSObject {
         }
     }
 
-    public func resolveFailed(_ mediaID: String) {
+    public func resolveFailed(_ mediaID: String, _ requestID: String) {
         mainValue {
-            guard let request = pending.removeValue(forKey: mediaID) else { return }
+            guard let request = pending[mediaID], request.id == requestID else { return }
+            pending.removeValue(forKey: mediaID)
             request.timer.cancel()
             guard request.policy == sourcePolicy else {
                 retryInvalidatedResolve(mediaID, request)
@@ -334,8 +367,9 @@ public final class QtIOSAudio: NSObject {
         requestResolve(mediaID, item.uri, preload: false)
     }
 
-    public func setResolveReferer(_ mediaID: String, _ referer: String) {
+    public func setResolveReferer(_ mediaID: String, _ referer: String, _ requestID: String) {
         mainValue {
+            guard pending[mediaID]?.id == requestID else { return }
             if referer.isEmpty || referer.contains("\r") || referer.contains("\n")
                 || !["http", "https"].contains(URL(string: referer)?.scheme?.lowercased() ?? "") {
                 referers.removeValue(forKey: mediaID)

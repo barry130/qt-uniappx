@@ -45,6 +45,15 @@ function harness() {
       local = { items, id: items[Number(index)]?.mediaId ?? '', index: Number(index),
         position: Number(position), intending: autoPlay };
     },
+    replaceCurrent(json, autoPlay, position) {
+      const item = JSON.parse(json);
+      if (state.target === 'dlna' || local.id !== item.mediaId || local.items[local.index]?.mediaId !== item.mediaId) return false;
+      calls.push(['localReplace', item, local.index, autoPlay, Number(position)]);
+      local.items = local.items.map(value => value.mediaId === item.mediaId ? item : value);
+      local.position = Number(position);
+      local.intending = autoPlay;
+      return true;
+    },
     playTimelineIndex(index) {
       local.index = Number(index); local.id = local.items[local.index]?.mediaId ?? '';
       calls.push(['localIndex', local.index]);
@@ -82,8 +91,8 @@ function harness() {
     previous() { calls.push(['localPrevious']); },
     next() { calls.push(['localNext']); },
     effectsSupported() { return state.target !== 'dlna'; },
-    resolveDone(id, url) { calls.push(['localResolve', id, url]); },
-    resolveFailed(id) { calls.push(['localResolveFail', id]); },
+    resolveDone(...args) { calls.push(['localResolve', ...args]); },
+    resolveFailed(...args) { calls.push(['localResolveFail', ...args]); },
     requestNotificationPermission(cb) { cb(false); },
     monotonicTime() { return '123456'; },
     clearCache() { return true; },
@@ -127,6 +136,17 @@ function harness() {
         positionMs: Number(position) * 1000, durationMs: (items[Number(index)]?.duration ?? 0) * 1000,
         phase: intending ? 'playing' : 'paused', canSeek: true, timelineIndex: Number(index) };
       stateListener?.(JSON.stringify(state));
+    },
+    replaceCurrent(json, intending, position) {
+      const item = JSON.parse(json);
+      if (state.target !== 'dlna' || state.mediaId !== item.mediaId || remoteItems[state.timelineIndex]?.mediaId !== item.mediaId) return false;
+      calls.push(['remoteReplace', item, state.timelineIndex, intending, Number(position)]);
+      remoteItems = remoteItems.map(value => value.mediaId === item.mediaId ? item : value);
+      remoteIntent = intending;
+      state = { ...state, generation: state.generation + 1, positionMs: Number(position) * 1000,
+        phase: intending ? 'playing' : 'paused' };
+      stateListener?.(JSON.stringify(state));
+      return true;
     },
     syncTimeline(json, id) {
       const items = JSON.parse(json);
@@ -201,6 +221,50 @@ test('casting the second occurrence of a song preserves its queue index', () => 
   h.api.audioDlnaConnect('tv');
   const remote = h.calls.find(c => c[0] === 'remotePlaylist');
   assert.equal(remote[2], 2); assert.equal(remote[3], false); assert.equal(remote[4], 19);
+});
+for (const autoPlay of [false, true]) test('local source replacement preserves duplicate occurrence and intent: ' + autoPlay, () => {
+  const host = harness(), replacement = { ...track('a'), uri: 'qt-resolve://song/?mid=a&source=new' };
+  host.api.audioSetPlaylist([track('a'), track('b'), track('a'), track('c')], 2, autoPlay, 37);
+  assert.equal(host.api.audioReplaceCurrent(replacement, autoPlay, 37), true);
+  assert.deepEqual(host.calls.find(call => call[0] === 'localReplace'), ['localReplace', replacement, 2, autoPlay, 37]);
+  assert.equal(host.calls.filter(call => call[0] === 'localPlaylist').length, 1);
+  assert.equal(host.api.audioGetCurrentTime(), 37); assert.equal(host.api.audioIsIntendingToPlay(), autoPlay);
+  host.api.audioDlnaConnect('tv');
+  const remote = host.calls.find(call => call[0] === 'remotePlaylist');
+  assert.equal(remote[2], 2); assert.equal(remote[3], autoPlay); assert.equal(remote[4], 37);
+  assert.equal(remote[1][0].uri, replacement.uri); assert.equal(remote[1][2].uri, replacement.uri);
+  assert.equal(remote[1][1].mediaId, 'b'); assert.equal(remote[1][3].mediaId, 'c');
+});
+test('remote source replacement returns the updated item at the same paused occurrence', () => {
+  const host = harness(), replacement = { ...track('a'), uri: 'qt-resolve://song/?mid=a&source=new' };
+  host.api.audioSetPlaylist([track('a'), track('b'), track('a'), track('c')], 2, false, 41);
+  host.api.audioDlnaConnect('tv');
+  assert.equal(host.api.audioReplaceCurrent(replacement, false, 41), true);
+  assert.deepEqual(host.calls.find(call => call[0] === 'remoteReplace'), ['remoteReplace', replacement, 2, false, 41]);
+  assert.equal(host.calls.filter(call => call[0] === 'localReplace').length, 0);
+  assert.equal(host.calls.filter(call => call[0] === 'remotePlaylist').length, 1);
+  host.api.audioDlnaDisconnect(true); host.receipts.shift()(true);
+  const local = host.calls.filter(call => call[0] === 'localPlaylist').at(-1);
+  assert.equal(local[2], 2); assert.equal(local[3], false); assert.equal(local[4], 41);
+  assert.equal(local[1][0].uri, replacement.uri); assert.equal(local[1][2].uri, replacement.uri);
+});
+test('a stale or missing native current item rejects replacement without changing playback', () => {
+  const host = harness();
+  host.api.audioSetPlaylist([track('a'), track('b')], 0, false, 19);
+  const before = host.calls.length;
+  assert.equal(host.api.audioReplaceCurrent(track('b'), true, 0), false);
+  host.setLocal({ index: -1 });
+  assert.equal(host.api.audioReplaceCurrent(track('a'), true, 0), false);
+  assert.equal(host.calls.length, before);
+  assert.equal(host.api.audioGetCurrentTime(), 19); assert.equal(host.api.audioIsIntendingToPlay(), false);
+});
+test('current replacement invalidates a pending return receipt', () => {
+  const host = harness(); playing(host);
+  host.api.audioDlnaDisconnect(true);
+  assert.equal(host.api.audioReplaceCurrent({ ...track('b'), uri: 'qt-resolve://song/?mid=b&source=new' }, false, 45), true);
+  host.receipts.shift()(true);
+  assert.equal(host.calls.filter(call => call[0] === 'localPlaylist').length, 1);
+  assert.equal(host.calls.filter(call => call[0] === 'localReplace').length, 1);
 });
 test('switching renderers captures the remote occurrence before native state resets', () => {
   const h = harness();
@@ -348,11 +412,15 @@ test('source policy invalidation reaches both native owners', () => {
 });
 test('resolved source Referer reaches the native loader before local resolution', () => {
   const h = harness();
-  h.api.audioSetResolveReferer('a', 'https://source.example/');
-  h.api.audioResolveDone('a', 'https://source.example/audio.mp3');
+  let requestId;
+  h.api.audioOnResolveRequest((_mediaId, token) => { requestId = token; });
+  h.event('resolve', 'a', '17', '', false);
+  assert.equal(requestId, '17');
+  h.api.audioSetResolveReferer('a', 'https://source.example/', requestId);
+  h.api.audioResolveDone('a', 'https://source.example/audio.mp3', requestId);
   assert.deepEqual(h.calls, [
-    ['setResolveReferer', 'a', 'https://source.example/'],
-    ['localResolve', 'a', 'https://source.example/audio.mp3'],
+    ['setResolveReferer', 'a', 'https://source.example/', '17'],
+    ['localResolve', 'a', 'https://source.example/audio.mp3', '17'],
   ]);
 });
 test('native next/previous calls the registered store exactly once', () => {
