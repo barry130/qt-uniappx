@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import * as Vue from 'vue';
 import { tvSettingsFixture } from './check-tv-settings.mjs';
 
 const OVERVIEW = 'uni_modules/qt-ui/components/qt-settings-overview/qt-settings-overview.uvue';
@@ -11,6 +12,7 @@ async function check(name, run) {
   passed++;
 }
 async function enter(fixture, query) {
+  if (fixture.byClass('lf-input').length === 0) await fixture.dispatch(fixture.byClass('search-toggle')[0]);
   const input = fixture.byClass('lf-input')[0];
   await fixture.dispatch(input, 'input', { value: query });
 }
@@ -57,10 +59,13 @@ for (const viewport of [
       await fixture.mount(OVERVIEW, { inPane: viewport.inPane === true });
       const originalTitles = fixture.byClass('cell-title').map(textOf);
       const scrollContainer = fixture.byClass('list')[0];
-      const searchInput = fixture.byClass('lf-input')[0];
       const writesBefore = fixture.storageWrites.length;
       assert.ok(originalTitles.includes('播放设置'));
+      assert.equal(fixture.byClass('lf-input').length, 0, '搜索入口默认折叠');
+      assert.equal(fixture.byClass('search-toggle').length, 1);
+      await fixture.dispatch(fixture.byClass('search-toggle')[0]);
       assert.equal(fixture.byClass('lf-input')[0].props.placeholder, '搜索设置，如歌词、音质');
+      assert.equal(fixture.byClass('lf-input')[0].props.focus, viewport.television !== true);
       if (viewport.television) assert.equal(fixture.css(fixture.byClass('lf-input')[0]).height, '56px');
       await enter(fixture, '悬浮球');
       assert.ok(fixture.byClass('list')[0] === scrollContainer, '输入关键词不得重建原生滚动容器');
@@ -76,9 +81,10 @@ for (const viewport of [
       await enter(fixture, '不存在的设置');
       assert.ok(fixture.text().includes('未找到相关设置'));
       assert.equal(fixture.byClass('qo').length, 0);
-      await fixture.dispatch(fixture.button('清除'));
+      await fixture.dispatch(fixture.byClass('lf-close')[0]);
       assert.deepEqual(fixture.byClass('cell-title').map(textOf), originalTitles);
-      assert.equal(fixture.byClass('lf-input')[0].props.value, '');
+      assert.equal(fixture.byClass('lf-input').length, 0);
+      assert.equal(fixture.byClass('search-toggle').length, 1);
       assert.equal(fixture.byClass('search-summary').length, 0);
       for (const [query, clearByInput] of [
         ['歌词', false],
@@ -89,14 +95,19 @@ for (const viewport of [
       ]) {
         const previousScrollTop = scrollContainer.props['scroll-top'];
         await enter(fixture, query);
+        const searchInput = fixture.byClass('lf-input')[0];
         assert.ok(fixture.byClass('list')[0] === scrollContainer, '连续搜索沿用同一滚动容器');
         assert.notEqual(scrollContainer.props['scroll-top'], previousScrollTop, '更换关键词重置滚动位置');
         await fixture.dispatch(scrollContainer, 'scroll', { scrollTop: 520 });
         const filteredScrollTop = scrollContainer.props['scroll-top'];
         if (clearByInput) await enter(fixture, '');
-        else await fixture.dispatch(fixture.button('清除'));
-        assert.ok(fixture.byClass('list')[0] === scrollContainer, '清除和退格不能卸载滚动容器');
-        assert.ok(fixture.byClass('lf-input')[0] === searchInput, '清除后保留原输入控件');
+        else await fixture.dispatch(fixture.byClass('lf-close')[0]);
+        assert.ok(fixture.byClass('list')[0] === scrollContainer, '关闭和退格不能卸载滚动容器');
+        if (clearByInput) assert.ok(fixture.byClass('lf-input')[0] === searchInput, '退格删空后保留输入控件');
+        else {
+          assert.equal(fixture.byClass('lf-input').length, 0, '关闭后收起输入控件');
+          assert.equal(fixture.byClass('search-toggle').length, 1, '关闭后恢复搜索入口');
+        }
         assert.deepEqual(fixture.byClass('cell-title').map(textOf), originalTitles, '完整设置分组反复恢复');
         assert.equal(fixture.byClass('search-results').length, 0);
         assert.equal(fixture.byClass('search-summary').length, 0);
@@ -114,6 +125,48 @@ for (const viewport of [
     } finally { await fixture.close(); }
   });
 }
+
+await check('宿主标题栏与宽屏搜索共用状态，关闭后恢复设置列表', async () => {
+  const fixture = await tvSettingsFixture({ sdkOverrides: { hideKeyboard() {} } });
+  try {
+    const props = Vue.reactive({
+      searchQuery: '',
+      searchOpen: false,
+      'onUpdate:searchQuery': value => { props.searchQuery = value; },
+      'onUpdate:searchOpen': value => { props.searchOpen = value; },
+    });
+    await fixture.mount(OVERVIEW, props);
+    const scrollContainer = fixture.byClass('list')[0];
+    const originalTitles = fixture.byClass('cell-title').map(textOf);
+    assert.equal(fixture.byClass('search-toggle').length, 0, '手机入口交给宿主标题栏');
+    assert.equal(fixture.byClass('lf-input').length, 0);
+    props.searchOpen = true;
+    props.searchQuery = '音质';
+    await fixture.flush();
+    assert.equal(fixture.byClass('lf-input').length, 0, '手机正文不重复挂载输入');
+    assert.ok(fixture.option('下载音质'));
+    const layout = fixture.load('uni_modules/qt-ui/composables/use-qt-layout.ts').qtLayout();
+    layout.isWide = true;
+    await fixture.flush();
+    assert.equal(fixture.byClass('lf-input')[0].props.value, '音质', '宽屏接续宿主搜索词');
+    await enter(fixture, '定时关闭');
+    assert.equal(props.searchQuery, '定时关闭');
+    layout.isWide = false;
+    await fixture.flush();
+    assert.equal(fixture.byClass('lf-input').length, 0);
+    assert.equal(props.searchOpen, true);
+    assert.ok(fixture.option('定时关闭'));
+    layout.isWide = true;
+    await fixture.flush();
+    await fixture.dispatch(fixture.byClass('lf-close')[0]);
+    assert.equal(props.searchQuery, '');
+    assert.equal(props.searchOpen, false);
+    assert.equal(fixture.byClass('search-toggle').length, 1);
+    assert.deepEqual(fixture.byClass('cell-title').map(textOf), originalTitles);
+    assert.ok(fixture.byClass('list')[0] === scrollContainer);
+    assert.deepEqual(fixture.warnings, []);
+  } finally { await fixture.close(); }
+});
 
 await check('模型、下载音质和清理结果进入对应页面，不执行设置动作', async () => {
   const fixture = await tvSettingsFixture({ sdkOverrides: { hideKeyboard() {} } });

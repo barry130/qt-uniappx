@@ -1,22 +1,16 @@
 <template>
-  <QtSheet :visible="ui.visible.value" title="DLNA 投屏" subtitle="与电视或音箱连接同一局域网" @close="closeDlna">
-    <view v-if="!layout.isTv" class="cast-status" :class="layout.isWide ? 'cast-status-wide' : ''">
-      <text v-if="connected" class="cast-status-text" :style="'color:' + theme.skin.text + ';' + qtFontDual(26, 14)">{{ deviceName }}</text>
-      <text v-if="ui.searching.value" class="cast-status-text" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12)">正在搜索设备…</text>
-      <text v-else-if="ui.error.value.length > 0" class="cast-status-text" :style="'color:' + theme.skin.danger + ';' + qtFontDual(24, 12)">{{ ui.error.value }}</text>
-      <text v-else-if="ui.devices.value.length == 0" class="cast-status-text" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12)">未发现设备，请确认电视已开启 DLNA 接收功能</text>
+  <QtSheet :visible="ui.visible.value" title="DLNA 投屏" subtitle="与电视或音箱连接同一局域网" :scroll-into-view="anchor" scroll-id="dlna:devices" :footer-height="layout.isTv ? 84 : 0" @close="closeDlna">
+    <view class="cast-status" :class="layout.isWide ? 'cast-status-wide' : ''">
+      <text v-if="connected" class="cast-status-text" :style="'color:' + theme.skin.text + ';' + qtFontDual(26, 14) + tvLine(14)">{{ deviceName }}</text>
+      <text v-if="ui.searching.value" class="cast-status-text" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12) + tvLine(12)">正在搜索设备…</text>
+      <text v-else-if="ui.error.value.length > 0" class="cast-status-text" :style="'color:' + theme.skin.danger + ';' + qtFontDual(24, 12) + tvLine(12)">{{ ui.error.value }}</text>
+      <text v-else-if="ui.devices.value.length == 0" class="cast-status-text" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12) + tvLine(12)">未发现设备，请确认电视已开启 DLNA 接收功能</text>
     </view>
-    <scroll-view class="cast-list" :class="layout.isTv ? 'qt-tv-scroll' : ''" data-qt-tv-id="dlna:devices" direction="vertical" :style="listStyle" :scroll-into-view="anchor">
-      <view v-if="layout.isTv" class="cast-status cast-status-wide">
-        <text v-if="connected" class="cast-status-text" :style="'color:' + theme.skin.text + ';' + qtFontDual(26, 14) + tvLine(14)">{{ deviceName }}</text>
-        <text v-if="ui.searching.value" class="cast-status-text" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12) + tvLine(12)">正在搜索设备…</text>
-        <text v-else-if="ui.error.value.length > 0" class="cast-status-text" :style="'color:' + theme.skin.danger + ';' + qtFontDual(24, 12) + tvLine(12)">{{ ui.error.value }}</text>
-        <text v-else-if="ui.devices.value.length == 0" class="cast-status-text" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12) + tvLine(12)">未发现设备，请确认电视已开启 DLNA 接收功能</text>
-      </view>
+    <view class="cast-list">
       <view v-for="(device, index) in ui.devices.value" :key="device.id" :id="itemId(index)">
         <QtOption :data-qt-tv-id="'dlna:' + device.id" :label="device.name" :description="description(device)" :selected="selected(device)" :disabled="ui.searching.value" @select="connectDlna(device)" />
       </view>
-    </scroll-view>
+    </view>
     <template #footer>
       <view class="cast-actions" :class="layout.isWide ? 'cast-actions-wide' : ''">
         <view v-if="connected" class="cast-action" :class="layout.isWide ? 'cast-action-wide' : ''"><QtButton data-qt-tv-id="dlna:disconnect" label="断开" variant="outline" size="sm" @click="disconnectDlna(false)" /></view>
@@ -36,23 +30,19 @@ import type { AudioDlnaDevice } from "@/uni_modules/qt-audio-player";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { useQtSelectionReveal } from "@/uni_modules/qt-ui/composables/use-qt-selection-reveal";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
-import { qtPopupHeightPx, qtTvSheetBodyHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
 import { qtFontDual, qtFontValuePx, fontScale } from "@/uni_modules/qt-ui/stores/font-scale";
 const ui = dlnaUiState(), layout = useQtLayout(), theme = useThemeStore();
 const connected = computed((): boolean => ui.state.value != null && ui.state.value!.target == "dlna");
 const deviceName = computed((): string => connected.value ? "投放至 " + ui.state.value!.deviceName : "");
 const selectedIndex = computed((): number => ui.devices.value.findIndex((device: AudioDlnaDevice): boolean => selected(device)));
 const { anchor, itemId } = useQtSelectionReveal((): boolean => ui.visible.value, (): number => selectedIndex.value, (): string => ui.devices.value.map((d: AudioDlnaDevice): string => d.id).join("|") + ":" + layout.sizeEpoch + ":" + fontScale.scale);
-const listStyle = computed((): string => "height:" + (layout.isTv
-  ? Math.min(360, qtTvSheetBodyHeightPx({ title: "DLNA 投屏", subtitle: "与电视或音箱连接同一局域网", footerPx: 84 }))
-  : Math.max(80, Math.min(360, qtPopupHeightPx() - (layout.isWide ? 200 : 220) * fontScale.scale))) + "px;");
 function tvLine(basePx: number): string { return layout.isTv ? "line-height:" + Math.ceil(qtFontValuePx(basePx) * 1.5) + "px;" : ""; }
 function selected(device: AudioDlnaDevice): boolean { return connected.value && ui.state.value!.deviceId == device.id; }
 function description(device: AudioDlnaDevice): string { return "DLNA 音频接收设备" + (device.canSeek ? " · 可拖动进度" : "") + (device.canSetVolume ? " · 可调音量" : ""); }
 onMounted(() => initDlna());
 </script>
 <style>
-.cast-list { min-height: 0; flex-shrink: 1; }
+.cast-list { flex-shrink: 0; }
 .cast-status { padding: 24rpx 32rpx 12rpx; }
 .cast-status-wide { padding: 14px 20px 8px; }
 .cast-status-text { line-height: 1.5; }

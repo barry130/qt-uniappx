@@ -195,16 +195,17 @@ cases['install-public-offer-document'] = async () => {
   try {
     await b.mount('../_tmp/tv-documents/install-host.uvue', { onSettled:result => settled.push(result) });
     await b.dispatch(b.button('打开播放包安装引导')); await b.flush();
-    assert.ok(b.byClass('qpis-body').length === 1, 'real original global service offer opens original component within production Frame');
+    assert.ok(b.byClass('qpis-content').length === 1, 'real original global service offer opens original component within production Frame');
     assert.deepEqual(settled, []); assert.equal(textOf(b.byClass('qpis-info-notes')[0]), notes, 'real parsed manifest notes appear unchanged');
-    const body = b.byClass('qpis-body')[0];
-    assert.equal(body.tag, 'scroll-view'); assert.ok(classes(body).includes('qt-tv-scroll'), 'TV release notes/actions have an actual remotely scrollable native document');
-    assert.ok(px(b, body, 'height') >= 40, '240px huge-font TV keeps positive document viewport by scrolling actions with the notes');
+    const body = b.byClass('qps-viewport')[0], footer = b.byClass('qs-footer')[0];
+    assert.equal(body.tag, 'scroll-view'); assert.ok(classes(body).includes('qt-tv-scroll'), 'TV release notes use the shared native document');
+    assert.ok(px(b, body, 'height') > 0 && px(b, b.byClass('qs-panel')[0], 'max-height') <= 240 * 0.6);
+    assert.ok(walk(body).includes(b.byClass('qpis-content')[0]) && !walk(body).includes(footer));
     assert.equal(b.byClass('qpis-info-notes')[0].props['max-lines'], undefined, 'TV notes are not truncated to four lines');
     for (const label of ['立即安装','手动管理']) {
       const action = b.button(label), child = walk(action).find(node => classes(node).includes('qt-button-label'));
-      assert.ok(walk(body).includes(action), 'original ' + label + ' travels within the native document, not an overflowing footer');
-      assert.ok(px(b, action, 'min-height') >= 56); assert.equal(b.css(action).height, 'auto'); assert.equal(b.css(action)['align-self'], 'stretch');
+      assert.ok(walk(footer).includes(action) && !walk(body).includes(action), label + ' stays in the fixed footer');
+      assert.ok(px(b, action, 'height') >= 56);
       assert.ok(px(b, child, 'line-height') >= px(b, child, 'font-size') * 1.3);
     }
     for (const name of ['qpis-desc','qpis-info-title','qpis-info-notes']) {
@@ -217,7 +218,7 @@ cases['install-public-offer-document'] = async () => {
     b.clock.advance(90); await remote(b, 'up');
     assert.deepEqual(b.scrolls.at(-1), ['native:custom:play-install-document','up'], 'remote up also reaches the actual native document SDK');
     assert.equal(b.tv.qtTvFocus('native:custom:play-install-manual'), true); await remote(b, 'ok'); await remote(b, 'ok', 1);
-    assert.deepEqual(settled, ['dismissed']); assert.deepEqual(b.routes, [{ action:'navigate', url:'/pages/source-pack/index' }]); assert.equal(b.byClass('qpis-body').length, 0);
+    assert.deepEqual(settled, ['dismissed']); assert.deepEqual(b.routes, [{ action:'navigate', url:'/pages/source-pack/index' }]); assert.equal(b.byClass('qpis-content').length, 0);
     const manifest = b.network.find(call => call.url.includes('/source/manifest'));
     assert.ok(manifest.url.includes('platform=1') && manifest.url.includes('hostApiVersion=1') && manifest.url.includes('appVersionCode=1'));
     for (const name of ['X-App-Ut','X-App-Version','X-Device','X-OS']) assert.ok(manifest.header[name], 'original astral ' + name + ' retained');
@@ -248,21 +249,21 @@ cases['install-public-busy-success'] = async () => {
   const b = await installFixture({ height:360, engineReply:smokeEngineReply, downloadHandler:options => { pendingDownload = options; } }), settled = [];
   try {
     await b.mount('../_tmp/tv-documents/install-host.uvue', { onSettled:result => settled.push(result), onBackground:() => { background++; } });
-    await b.dispatch(b.button('打开播放包安装引导')); await microtasksUntil(b, () => b.byClass('qpis-body').length === 1, 'public offer visible');
+    await b.dispatch(b.button('打开播放包安装引导')); await microtasksUntil(b, () => b.byClass('qpis-content').length === 1, 'public offer visible');
     b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvFocus('native:custom:play-install-now'), true);
     await remote(b, 'ok'); await microtasksUntil(b, () => pendingDownload != null, 'original pickSmokeSongs and applyUpdate reached native download boundary');
     assert.deepEqual(settled, []); assert.equal(b.downloads.length, 1);
     assert.ok(classes(b.button('立即安装')).includes('qt-button-disabled')); assert.ok(classes(b.button('手动管理')).includes('qt-button-disabled'));
     assert.equal(b.byClass('qs-close').length, 0, 'busy original Sheet dismissible contract removes close');
     assert.equal(await remote(b, 'ok', 1), true); assert.equal(await remote(b, 'back'), true); assert.equal(await remote(b, 'back', 1), true);
-    await b.dispatch(b.byClass('qs-mask')[0]); await b.dispatch(b.button('手动管理')); await b.dispatch(b.button('立即安装'));
+    await b.dispatch(b.byClass('qs-backdrop')[0]); await b.dispatch(b.button('手动管理')); await b.dispatch(b.button('立即安装'));
     assert.deepEqual(settled, []); assert.equal(b.downloads.length, 1); assert.equal(background, 0); assert.deepEqual(b.routes, []);
     assert.ok(b.nativeBoundary.calls.some(call => call.name === 'loadBundle'), 'real original data engine loaded installed meta through native callback');
     assert.deepEqual(b.nativeBoundary.calls.find(call => call.name === 'search')?.args[0], { source:'kw', keyword:'晴天', page:1, size:5 }, 'original public service picks source/search candidate, not synthetic smoke bypass');
     assert.equal(pendingDownload.url, 'https://owned-artifact.invalid/play.js'); assert.equal(pendingDownload.header, undefined, 'third-party download has no astral client headers');
     b.nativeBoundary.files.set('/owned-documents/download.tmp', playPackText()); pendingDownload.success({ statusCode:200, tempFilePath:'/owned-documents/download.tmp' });
     await microtasksUntil(b, () => settled.length > 0, 'original transactional install completes service promise');
-    assert.deepEqual(settled, ['installed']); assert.equal(b.byClass('qpis-body').length, 0); assert.equal(background, 0);
+    assert.deepEqual(settled, ['installed']); assert.equal(b.byClass('qpis-content').length, 0); assert.equal(background, 0);
     assert.equal(b.nativeBoundary.calls.filter(call => call.name === 'signature').length, 1);
     assert.equal(b.nativeBoundary.calls.filter(call => call.name === 'loadPlayBundle').length, 1);
     assert.equal(b.nativeBoundary.calls.find(call => call.name === 'getPlayUrl')?.args[0].id, 'original-smoke-id');
@@ -294,7 +295,7 @@ cases['install-public-failures-rollback'] = async () => {
       await b.dispatch(b.button('打开播放包安装引导')); await b.flush();
       await b.dispatch(b.button('立即安装')); await microtasksUntil(b, () => b.toastCalls.length > 0, scenario + ' original failure toast');
       assert.deepEqual(settled, [], scenario + ' leaves original promise open for retry/manual');
-      assert.equal(b.byClass('qpis-body').length, 1); assert.ok(!classes(b.button('立即安装')).includes('qt-button-disabled'));
+      assert.equal(b.byClass('qpis-content').length, 1); assert.ok(!classes(b.button('立即安装')).includes('qt-button-disabled'));
       assert.equal(b.load('services/source-bundle-fs.uts').activePack(), null, scenario + ' never leaves failed official pack active');
       const toast = b.toastCalls.at(-1).title, signatures = b.nativeBoundary.calls.filter(call => call.name === 'signature'), loads = b.nativeBoundary.calls.filter(call => call.name === 'loadPlayBundle');
       if (scenario === 'download') { assert.ok(toast.includes('下载失败')); assert.equal(signatures.length, 0); }
@@ -311,7 +312,7 @@ cases['install-public-failures-rollback'] = async () => {
         const report = b.network.find(call => call.url.includes('/source/report')); assert.ok(report); assert.equal(report.data.get('result'), 'smoke_failed');
       }
       b.tv.qtTvRefreshFocus(); assert.equal(await remote(b, 'back'), true); assert.equal(await remote(b, 'back', 1), true);
-      assert.deepEqual(settled, ['dismissed']); assert.equal(b.byClass('qpis-body').length, 0); assert.deepEqual(b.routes, []);
+      assert.deepEqual(settled, ['dismissed']); assert.equal(b.byClass('qpis-content').length, 0); assert.deepEqual(b.routes, []);
       assert.equal(b.nativeCalls.filter(call => call[0] === 'loading-show').length, b.nativeCalls.filter(call => call[0] === 'loading-hide').length);
       assert.deepEqual(b.runtimeErrors, []); assert.equal(b.warnings.length, 0);
     } finally { await b.close(); }
@@ -338,12 +339,16 @@ cases['guide-public-modal-document'] = async () => {
     assert.equal(textOf(b.byClass('mg-body')[0]), '应用未内置数据包：需在「音源包管理」页安装一次，支持从链接或本地文件安装。未安装时在线功能不可用（搜索/歌单/歌词/在线播放），本地音乐播放不受影响。');
     for (const name of ['mg-title','mg-sub','mg-body']) {
       const text = b.byClass(name)[0]; assert.ok(px(b, text, 'font-size') >= 20); assert.ok(px(b, text, 'line-height') >= px(b, text, 'font-size') * 1.4);
-      assert.equal(b.css(text)['align-self'], 'stretch'); assert.equal(text.props['max-lines'], undefined);
+      assert.equal(b.css(text)['align-self'], 'stretch'); assert.equal(text.props['max-lines'], name === 'mg-title' ? 2 : undefined);
     }
+    assert.equal(b.byClass('mg-header')[0].parent, panel);
+    assert.ok(!walk(document).includes(b.byClass('mg-title')[0]), 'guide heading remains fixed');
     assert.equal(b.css(b.byClass('mg-divider')[0]).width, '380px', 'divider fits the real 424px panel minus two 22px document gutters');
     for (const label of ['暂不','去安装']) {
-      const button = b.button(label); assert.ok(walk(document).includes(button)); assert.ok(px(b, button, 'min-height') >= 56);
-      assert.equal(b.css(button).height, 'auto'); assert.equal(b.css(button)['align-self'], 'stretch');
+      const button = b.button(label), footer = b.byClass('mg-actions')[0];
+      assert.equal(footer.parent, panel);
+      assert.ok(walk(footer).includes(button) && !walk(document).includes(button));
+      assert.ok(px(b, button, 'min-height') >= 56); assert.equal(b.css(button).height, 'auto');
     }
     assert.equal(b.tv.qtTvFocus('native:custom:fixture-guide-background'), false, 'visible guide isolates original background action');
     assert.equal(b.tv.qtTvFocus('native:custom:meta-guide-document'), true); await remote(b, 'down'); b.clock.advance(90); await remote(b, 'up');
@@ -371,7 +376,8 @@ cases['guide-tv-touch-lifecycle'] = async () => {
       assert.equal(b.tv.qtTvHasModal(), false); assert.equal(b.byClass('mg-tv-content').length, 0);
       assert.equal(b.css(b.byClass('mg-card')[0]).width, '384px', 'same-mounted touch recovers original 600rpx preferred width');
       assert.equal(b.css(b.byClass('mg-card')[0]).padding, undefined); assert.equal(b.css(b.byClass('mg-title')[0])['line-height'], undefined);
-      assert.equal(b.byClass('mg-actions').length, 1); assert.equal(b.css(b.button('暂不'))['min-height'], undefined); assert.equal(b.css(b.button('暂不')).height, undefined, 'original touch button keeps its existing rpx class height, not a TV inline height');
+      assert.equal(b.byClass('mg-actions').length, 1);
+      assert.ok(px(b, b.button('暂不'), 'min-height') >= 48); assert.equal(b.css(b.button('暂不')).height, 'auto', 'touch actions use shared minimum targets and allow text growth');
       await b.dispatch(b.button('去安装')); assert.equal(go, 1); assert.equal(dismiss, 0); assert.equal(b.byClass('mg-card').length, 1, 'original go remains emit-only and does not secretly dismiss');
       b.tv.qtSetTvMode('tv'); await b.flush(); b.tv.qtTvRefreshFocus();
       for (const hide of b.lifecycle.hide) await hide(); await b.flush(); assert.equal(await remote(b, 'back'), false, 'hidden host cannot consume Back');

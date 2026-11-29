@@ -43,6 +43,12 @@ function collector() {
 }
 function sdkTree(b, panel, list, count) {
   const all = walk(panel), nodes = new Map(), rowIndex = new Map(); let serial = 0;
+  const documentNodes = new Set();
+  for (const node of all) {
+    const id = node.props['data-qt-tv-id'];
+    if (typeof id !== 'string' || !id.startsWith('playlist-picker-item:')) continue;
+    for (let parent = node.parent; parent != null && parent !== list; parent = parent.parent) documentNodes.add(parent);
+  }
   const state = { start: count - 3, geometryReads: 0, taps: [] };
   const activity = {
     getResources: () => ({ getDisplayMetrics: () => ({ density: { toDouble: () => 1 } }) }),
@@ -69,7 +75,8 @@ function sdkTree(b, panel, list, count) {
       getBoundingClientRect: () => {
         state.geometryReads++;
         return original === panel ? new Rect(0, 0, 560, 600) : original === list ? new Rect(20, 100, 520, 230)
-          : rowIndex.has(original) ? new Rect(20, 100 + (rowIndex.get(original) - state.start) * 77, 520, 76) : new Rect(20, 20, 500, 56);
+          : rowIndex.has(original) ? new Rect(20, 100 + (rowIndex.get(original) - state.start) * 77, 520, 76)
+          : documentNodes.has(original) ? new Rect(20, 100 - state.start * 77, 520, count * 77) : new Rect(20, 20, 500, 56);
       },
     });
   }
@@ -88,7 +95,7 @@ for (const count of [20, 120, 300, 600]) {
       visible: true, song: null, playlists: Array.from({ length: count }, (_, index) => ({ id: 'p' + index, name: 'Playlist ' + index, picUrl: '', tracks: [] })),
       selectedIds: [], createPlaylist: () => null,
     }, false);
-    const sdk = sdkTree(b, b.byClass('qs-panel')[0], b.byClass('picker-list')[0], count), api = collector();
+    const sdk = sdkTree(b, b.byClass('qs-panel')[0], b.byClass('qps-viewport')[0], count), api = collector();
     const expected = expectedRows(count - 3); let rows = [];
     // Refresh is the public poll/scroll seam. A bounded traversal may continue on
     // later refreshes, but visible tail actions must converge, never starve.

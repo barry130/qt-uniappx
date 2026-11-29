@@ -470,6 +470,8 @@ class ThemeStore {
   private resolveSkin(): void {
     const resolved = cloneSkin(this.resolvedBaseSkin());
     resolved.backgroundImage = this.backgroundImage;
+    resolved.icon = resolved.text;
+    resolved.iconMuted = resolved.textMuted;
     // 皮肤内容没变时不要替换 this.skin 对象：theme.skin 是全 app 覆盖面最大的
     // 响应式依赖（几乎所有 :style/:class 都读它的字段），换对象（哪怕内容相同）
     // 会作废全部 theme.skin.* 绑定并触发一次全量重算。App.uvue 的 onShow 每次

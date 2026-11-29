@@ -1,5 +1,5 @@
 <template>
-  <QtSheet :visible="visible" :title="title" :subtitle="subtitle" @update:visible="onVisibleChange">
+  <QtSheet :visible="visible" :title="title" :subtitle="subtitle" :scroll-into-view="revealAnchor" scroll-id="playlist-picker-list" :footer-height="layout.isTv ? 68 : 0" @update:visible="onVisibleChange">
     <view class="picker-create" :class="layout.isWide ? 'picker-create-wide' : ''" :style="'border-bottom-color:' + theme.skin.divider + ';' + (layout.isTv ? 'padding-top:6px;padding-bottom:6px;' : '')">
       <view class="picker-create-row">
         <input class="picker-new-input" :class="layout.isWide ? 'picker-new-input-wide' : ''" data-qt-tv-id="playlist-picker-name" :style="'color:' + theme.skin.text + ';background-color:' + theme.skin.surfaceMuted + ';' + qtFontDual(28, 14) + (layout.isTv ? 'height:56px;line-height:' + Math.ceil(qtFontValuePx(14) * 1.35) + 'px;' : '')" type="text" :value="newName" @input="onNameInput" @confirm="submitCreate" confirm-type="done" placeholder="输入新歌单名称" :maxlength="20" />
@@ -10,7 +10,7 @@
     <view v-if="playlists.length == 0" class="picker-empty" :class="layout.isWide ? 'picker-empty-wide' : ''">
       <text :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(26, 14)">还没有歌单，在上方新建一个</text>
     </view>
-    <scroll-view v-else class="picker-list" :class="layout.isTv ? 'qt-tv-scroll' : ''" data-qt-tv-id="playlist-picker-list" direction="vertical" :style="listStyle" :scroll-into-view="revealAnchor" :show-scrollbar="false">
+    <view v-else class="picker-list">
       <view v-for="(playlist, index) in playlists" :key="playlist.id" :id="itemId(index)">
         <QtOption :data-qt-tv-id="'playlist-picker-item:' + playlist.id" :label="playlist.name" kind="row" :selected="isSelected(playlist.id)" @select="togglePlaylist(playlist)">
           <template #leading>
@@ -26,7 +26,7 @@
           </template>
         </QtOption>
       </view>
-    </scroll-view>
+    </view>
     <template #footer>
       <view class="picker-footer" :class="layout.isWide ? 'picker-footer-wide' : ''" :style="layout.isTv ? 'padding-top:6px;padding-bottom:6px;' : ''">
         <template v-if="batchMode">
@@ -49,11 +49,9 @@ import QtCheckbox from "@/uni_modules/qt-ui/components/qt-checkbox/qt-checkbox.u
 import { qtSelectionColor } from "@/uni_modules/qt-ui/composables/selection";
 import type { Playlist } from "@/types/music";
 import { qtFontDual, qtFontValuePx, fontScale } from "@/uni_modules/qt-ui/stores/font-scale";
-import { useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtSelectionReveal } from "@/uni_modules/qt-ui/composables/use-qt-selection-reveal";
-import { qtPopupHeightPx, qtTvSheetBodyHeightPx, qtSheetTextLinesPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
-import { qtSheetWidth } from "@/uni_modules/qt-ui/composables/use-qt-widths";
 const props = withDefaults(defineProps<{
   visible: boolean;
   song: any;
@@ -109,20 +107,6 @@ const { anchor: revealAnchor, itemId } = useQtSelectionReveal(
   (): number => revealIndex.value,
   (): string => playlistKey.value + ":" + externalSelectionKey.value + ":" + props.batchMode,
 );
-const listStyle = computed((): string => {
-  // 原生 scroll-view 使用有界高度；大字号下仍给 header/footer 留出空间。
-  if (layout.isTv) {
-    const error = createError.value.length > 0
-      ? qtSheetTextLinesPx(createError.value, qtFontValuePx(12), qtSheetWidth("drawer") - 40) * Math.ceil(qtFontValuePx(12) * 1.4) + 6 : 0;
-    const available = qtTvSheetBodyHeightPx({ title: props.title, subtitle: props.subtitle,
-      fixedBodyPx: 56 + 12 + 1 + error, footerPx: 56 + 12 });
-    return "height:" + Math.min(300, props.playlists.length * 77, available) + "px;";
-  }
-  const rowHeight = (layout.isWide ? 64 : qtRpx(128)) * fontScale.scale;
-  const preferred = Math.min(layout.isWide ? 300 : qtRpx(600), props.playlists.length * rowHeight);
-  const available = Math.max(56, qtPopupHeightPx() - (layout.isWide ? 240 : qtRpx(420)) * fontScale.scale);
-  return "height:" + Math.min(preferred, available) + "px;";
-});
 function togglePlaylist(playlist: Playlist): void {
   if (props.batchMode) { emit("toggle", playlist.id); return; }
   const index = selectedPlaylistIds.value.indexOf(playlist.id);
@@ -154,7 +138,7 @@ function close(): void { emit("update:visible", false); }
 function onVisibleChange(value: boolean): void { emit("update:visible", value); }
 </script>
 <style>
-.picker-list { min-height: 0; }
+.picker-list { flex-shrink: 0; }
 .picker-cover { width: 72rpx; height: 72rpx; border-radius: 12rpx; margin-right: 20rpx; flex-shrink: 0; }
 .picker-cover-wide { width: 36px; height: 36px; border-radius: 6px; margin-right: 10px; }
 .picker-placeholder { align-items: center; justify-content: center; }

@@ -31,15 +31,16 @@ export type QtTvSheetBodyBudget = {
 /** TV native viewport after the actual QtSheet header, fixed body controls and footer. */
 export function qtTvSheetBodyHeightPx(budget: QtTvSheetBodyBudget): number {
   const width = qtSheetWidth("drawer") - 40 - (budget.dismissible != false ? 68 : 0);
+  const visibleLines = qtLayout().paneHeight < 500 ? 1 : 2;
   let header = 0;
   if (budget.title.length > 0) {
-    const title = qtSheetTextLinesPx(budget.title, qtFontValuePx(16), width) * Math.ceil(qtFontValuePx(16) * 1.35);
+    const title = Math.min(visibleLines, qtSheetTextLinesPx(budget.title, qtFontValuePx(16), width)) * Math.ceil(qtFontValuePx(16) * 1.35);
     const subtitle = budget.subtitle ?? "";
     const description = subtitle.length > 0
-      ? qtSheetTextLinesPx(subtitle, qtFontValuePx(12), width) * Math.ceil(qtFontValuePx(12) * 1.4) + 3 : 0;
+      ? Math.min(visibleLines, qtSheetTextLinesPx(subtitle, qtFontValuePx(12), width)) * Math.ceil(qtFontValuePx(12) * 1.4) + 3 : 0;
     header = 28 + Math.max(budget.dismissible != false ? 56 : 0, title + description) + 1;
   }
   const bottom = budget.footerFlush == true ? 0 : 12;
-  return Math.min(qtPopupHeightPx(), Math.max(56, Math.floor(qtPopupHeightPx()
-    - header - (budget.fixedBodyPx ?? 0) - (budget.footerPx ?? 0) - bottom - 2)));
+  return Math.max(0, Math.floor(qtPopupHeightPx()
+    - header - (budget.fixedBodyPx ?? 0) - (budget.footerPx ?? 0) - bottom - 2));
 }

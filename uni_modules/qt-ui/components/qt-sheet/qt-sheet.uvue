@@ -1,16 +1,25 @@
 <template>
-  <view v-if="visible" class="qs-mask qt-tv-skip" :class="layout.isWide ? 'qs-mask-wide' : ''" :style="maskStyle" @click.stop="close">
+  <view v-if="visible" class="qs-mask qt-tv-skip" :class="layout.isWide ? 'qs-mask-wide' : ''" :style="maskStyle" @click.stop>
+    <view class="qs-backdrop qt-tv-skip" @click.stop="close"></view>
     <view ref="tvPanel" class="qs-panel qt-tv-skip" :class="layout.isWide ? 'qs-panel-wide' : ''" :style="panelStyle" @click.stop>
-      <QtPopupScroll :max-height="scrollHeight" :initial-height="initialHeight" :content-key="title + ':' + subtitle + ':' + contentKey" :scroll-into-view="scrollIntoView" :tv-id="scrollId" @resize="emit('resize', $event)">
       <view v-if="title.length > 0" class="qs-header" :class="layout.isWide ? 'qs-header-wide' : ''" :style="'border-bottom-color:' + theme.skin.divider + ';'">
         <view class="qs-heading">
-          <text class="qs-title" :class="layout.isWide ? 'qs-title-wide' : ''" :style="'color:' + theme.skin.text + ';' + qtFontDual(30, 16) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(16) * 1.35) + 'px;' : '')">{{ title }}</text>
-          <text v-if="subtitle.length > 0" class="qs-subtitle" :class="layout.isWide ? 'qs-subtitle-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 12) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(12) * 1.4) + 'px;' : '')">{{ subtitle }}</text>
+          <text class="qs-title" :class="layout.isWide ? 'qs-title-wide' : ''" :max-lines="headerLines" :style="'color:' + theme.skin.text + ';' + qtFontDual(30, 16) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(16) * 1.35) + 'px;' : '')">{{ title }}</text>
+          <text v-if="subtitle.length > 0" class="qs-subtitle" :class="layout.isWide ? 'qs-subtitle-wide' : ''" :max-lines="headerLines" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 12) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(12) * 1.4) + 'px;' : '')">{{ subtitle }}</text>
         </view>
-        <view v-if="dismissible" class="qs-close" :class="layout.isWide ? 'qs-close-wide' : ''" data-qt-tv-id="sheet-close" :style="layout.isTv ? 'width:56px;height:56px;margin-left:12px;' : ''" @click="close"><QtIcon name="close" :size="layout.isWide ? 18 : 28" :color="theme.skin.iconMuted" /></view>
+        <view v-if="dismissible" class="qs-close" :class="layout.isWide ? 'qs-close-wide' : ''" data-qt-tv-id="sheet-close" :style="layout.isTv ? 'width:56px;height:56px;margin-left:12px;' : ''" @click.stop="close"><QtIcon name="close" :size="layout.isWide ? 18 : 28" :color="theme.skin.iconMuted" /></view>
       </view>
-      <view class="qs-body"><slot></slot></view>
-      </QtPopupScroll>
+      <slot name="body" :height="scrollHeight">
+        <QtPopupScroll :max-height="scrollHeight" :initial-height="initialHeight" :content-key="title + ':' + subtitle + ':' + contentKey" :scroll-into-view="scrollIntoView" :tv-id="scrollId" @resize="emit('resize', $event)">
+          <view class="qs-body">
+            <view v-if="headingMetrics.titleOverflow || headingMetrics.subtitleOverflow" class="qs-full-heading" :class="layout.isWide ? 'qs-full-heading-wide' : ''">
+              <text v-if="headingMetrics.titleOverflow" class="qs-title" :style="'color:' + theme.skin.text + ';' + qtFontDual(30, 16) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(16) * 1.35) + 'px;' : '')">{{ title }}</text>
+              <text v-if="headingMetrics.subtitleOverflow" class="qs-subtitle" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 12) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(12) * 1.4) + 'px;' : '')">{{ subtitle }}</text>
+            </view>
+            <slot></slot>
+          </view>
+        </QtPopupScroll>
+      </slot>
       <view class="qs-footer" :class="layout.isWide ? 'qs-footer-wide' : ''"><slot name="footer"></slot></view>
       <view class="qs-inset" :style="'height:' + bottomInset + 'px;'"></view>
     </view>
@@ -72,10 +81,9 @@ onUnmounted((): void => {
   }
 });
 const bottomInset = computed((): number => props.footerFlush ? 0 : layout.isWide ? 12 : Math.max(8 * layout.windowWidth / 750, layout.safeBottomPx));
-const scrollHeight = computed((): number => Math.max(0, qtPopupHeightPx() - props.footerHeight - bottomInset.value));
-const initialHeight = computed((): number => {
-  if (props.estimatedBodyHeight < 0) return -1;
-  if (props.title.length == 0) return props.estimatedBodyHeight;
+const headerLines = computed((): number => layout.paneHeight < 500 ? 1 : 2);
+const headingMetrics = computed(() => {
+  if (props.title.length == 0) return { height: 0, overflowHeight: 0, titleOverflow: false, subtitleOverflow: false };
   const unit = layout.windowWidth / 750;
   const width = layout.isWide ? qtSheetWidth("drawer") : layout.paneWidth;
   const padding = layout.isWide ? 40 : 64 * unit;
@@ -85,22 +93,36 @@ const initialHeight = computed((): number => {
   const subtitleFont = layout.isWide ? qtFontValuePx(12) : Math.round(23 * fontScale.scale * 100) / 100 * unit;
   const titleLine = layout.isTv ? Math.ceil(titleFont * 1.35) : titleFont * 1.35;
   const subtitleLine = layout.isTv ? Math.ceil(subtitleFont * 1.4) : subtitleFont * 1.4;
-  const heading = qtSheetTextLinesPx(props.title, titleFont, headingWidth) * titleLine
-    + (props.subtitle.length > 0 ? qtSheetTextLinesPx(props.subtitle, subtitleFont, headingWidth) * subtitleLine + (layout.isWide ? 3 : 6 * unit) : 0);
+  const titleLines = qtSheetTextLinesPx(props.title, titleFont, headingWidth);
+  const subtitleLines = props.subtitle.length > 0 ? qtSheetTextLinesPx(props.subtitle, subtitleFont, headingWidth) : 0;
+  const subtitleMargin = layout.isWide ? 3 : 6 * unit;
+  const heading = Math.min(headerLines.value, titleLines) * titleLine
+    + (subtitleLines > 0 ? Math.min(headerLines.value, subtitleLines) * subtitleLine + subtitleMargin : 0);
   const closeHeight = !props.dismissible ? 0 : layout.isTv ? 56 : layout.isWide ? 36 : 64 * unit;
-  return props.estimatedBodyHeight + (layout.isWide ? 28 : 48 * unit) + Math.max(heading, closeHeight) + (layout.isWide ? 1 : unit);
+  const titleOverflow = titleLines > headerLines.value;
+  const subtitleOverflow = subtitleLines > headerLines.value;
+  const overflowHeight = (titleOverflow || subtitleOverflow ? (layout.isWide ? 28 : 48 * unit) : 0)
+    + (titleOverflow ? titleLines * titleLine : 0)
+    + (subtitleOverflow ? subtitleLines * subtitleLine + subtitleMargin : 0);
+  return {
+    height: (layout.isWide ? 28 : 48 * unit) + Math.max(heading, closeHeight) + (layout.isWide ? 1 : unit),
+    overflowHeight, titleOverflow, subtitleOverflow,
+  };
 });
+const initialHeight = computed((): number => props.estimatedBodyHeight < 0 ? -1 : props.estimatedBodyHeight + headingMetrics.value.overflowHeight);
+const scrollHeight = computed((): number => Math.max(0, qtPopupHeightPx() - headingMetrics.value.height - props.footerHeight - bottomInset.value));
 const panelStyle = computed((): string => {
   const width = layout.isWide ? qtSheetWidth("drawer") : layout.paneWidth;
   return "width:" + width + "px;max-height:" + qtPopupHeightPx() + "px;background-color:" + theme.skin.sheetSurface + ";";
 });
-function close(): void { if (!props.dismissible) return; emit("update:visible", false); emit("close"); }
+function close(): void { if (!props.visible || !props.dismissible) return; emit("update:visible", false); emit("close"); }
 </script>
 <style>
 /* One window-sized ancestor; never mount this inside a tiny trigger node. */
 .qs-mask { position: absolute; left: 0; right: 0; top: 0; bottom: 0; justify-content: flex-end; z-index: 999; }
 .qs-mask-wide { justify-content: center; align-items: center; }
-.qs-panel { flex-direction: column; min-height: 0; border-radius: 32rpx 32rpx 0 0; overflow: hidden; }
+.qs-backdrop { position: absolute; left: 0; right: 0; top: 0; bottom: 0; }
+.qs-panel { position: relative; z-index: 1; flex-direction: column; min-height: 0; border-radius: 32rpx 32rpx 0 0; overflow: hidden; }
 .qs-panel-wide { border-radius: 16px; }
 .qs-header { flex-direction: row; align-items: center; padding: 24rpx 32rpx; border-bottom-width: 1rpx; border-bottom-style: solid; flex-shrink: 0; }
 .qs-header-wide { padding: 14px 20px; border-bottom-width: 1px; }
@@ -112,6 +134,8 @@ function close(): void { if (!props.dismissible) return; emit("update:visible", 
 .qs-close { width: 64rpx; height: 64rpx; margin-left: 16rpx; align-items: center; justify-content: center; }
 .qs-close-wide { width: 36px; height: 36px; margin-left: 10px; }
 .qs-body { min-height: 0; flex-shrink: 0; }
+.qs-full-heading { padding: 24rpx 32rpx; flex-shrink: 0; }
+.qs-full-heading-wide { padding: 14px 20px; }
 .qs-footer { flex-shrink: 0; }
 .qs-footer-wide { flex-shrink: 0; }
 .qs-inset { flex-shrink: 0; }

@@ -89,7 +89,7 @@ function cell(root, title) {
   return byClass(root, 'cell').find(row => byClass(row, 'cell-title').some(node => textOf(node) === title));
 }
 function option(root, label) {
-  return byClass(root, 'qo').find(row => byClass(row, 'qo-label').some(node => textOf(node) === label));
+  return byClass(root, 'qo').find(row => !classes(row).includes('qo-field') && byClass(row, 'qo-label').some(node => textOf(node) === label));
 }
 function button(root, label) {
   return byClass(root, 'qt-button').find(row => byClass(row, 'qt-button-label').some(node => textOf(node) === label));
@@ -251,6 +251,7 @@ export async function tvSettingsFixture({ width = 375, height = 800, television 
   if (!realFrame) overrides[UI + 'components/qt-page-frame/qt-page-frame'] = { __esModule: true, default: Frame };
   let app = null;
   async function mount(path = OVERVIEW, props = {}, withActionHost = path === OVERVIEW) {
+    app?.unmount();
     const Component = load(path).default;
     app = renderer.createApp({ setup: () => () => Vue.h('view', {}, [Vue.h(Component, props), withActionHost ? Vue.h(ActionHost) : null]) });
     app.config.warnHandler = message => warnings.push(message);
@@ -624,8 +625,8 @@ export async function playbackFixture(options = {}) {
 }
 
 async function playbackControlsCase() {
-  const current = (b, title) => textOf(byClass(b.cell(title), 'cell-value')[0]);
-  const optionLabels = b => b.byClass('qo-label').map(textOf);
+  const current = (b, title) => textOf(byClass(b.cell(title), 'qo-label')[0]);
+  const optionLabels = b => b.byClass('qo').filter(node => !classes(node).includes('qo-field')).flatMap(node => byClass(node, 'qo-label').map(textOf));
   const selectedLabel = b => b.byClass('qo-label').filter(node => css(node)['font-weight'] === '600').map(textOf);
   const openCustom = async b => { await b.dispatch(b.cell('音乐缓存上限')); await b.dispatch(b.option('自定义…')); };
   const writes = (b, key) => b.storageWrites.filter(([name]) => name === key).length;
@@ -749,11 +750,14 @@ async function overviewDensityCase() {
     assert.equal(new Set(titles).size, titles.length, 'two columns keep every entry exactly once');
     for (const row of b.byClass('cell')) {
       assert.equal(css(row)['min-height'], '76px'); assert.equal(css(row).height, 'auto');
-      assert.equal(byClass(row, 'cell-main').length, 1, 'TV summaries share a shrinking body below the title');
-      assert.equal(byClass(row, 'cell-summary').length, 1);
-      assert.equal(byClass(byClass(row, 'cell-right')[0], 'cell-value').length, 0, 'summary text does not steal a side column from the title');
+      assert.equal(byClass(row, 'cell-main').length, 1, 'TV setting content shares a shrinking body');
+      const field = byClass(row, 'qo-field')[0];
+      const summary = byClass(row, 'cell-summary')[0];
+      assert.ok(field || summary, 'each setting exposes its current value in a field or summary');
+      for (const right of byClass(row, 'cell-right')) assert.equal(byClass(right, 'cell-value').length, 0, 'summary text does not steal a side column from the title');
       assert.ok(parseFloat(css(byClass(row, 'cell-title')[0])['font-size']) >= 20);
-      assert.ok(parseFloat(css(byClass(row, 'cell-summary')[0])['font-size']) >= 20);
+      assert.ok(parseFloat(css(field ? byClass(field, 'qo-label')[0] : summary)['font-size']) >= 20);
+      if (field) assert.equal(css(field)['min-height'], '56px', 'TV setting choices use the public field touch target');
     }
     assert.ok(textOf(b.cell(title)).includes('自动（识别为电视）'));
     assert.ok(textOf(b.cell(title)).includes('原生遥控未接入，仅调整展示'));
@@ -784,7 +788,7 @@ async function overviewDensityCase() {
     const phone = await tvSettingsFixture({ width, height: width === 375 ? 800 : 1080 });
     try {
       await phone.mount();
-      assert.equal(phone.byClass('cell-summary').length, phone.byClass('cell').length, 'every overview entry places its summary below the title');
+      for (const row of phone.byClass('cell')) assert.ok(byClass(row, 'cell-summary').length > 0 || byClass(row, 'qo-field').length > 0, 'every overview entry exposes its value in a summary or field');
       assert.equal(byClass(phone.cell(title), 'cell-main').length, 1);
       assert.equal(css(phone.cell(title)).height, 'auto');
       assert.equal(css(phone.cell('播放设置'))['min-height'], width === 375 ? '56px' : '72px');

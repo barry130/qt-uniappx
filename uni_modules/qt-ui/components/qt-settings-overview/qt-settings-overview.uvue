@@ -1,7 +1,12 @@
 <template>
   <view class="page">
-    <view class="search-head" :class="[layout.isWide ? 'search-head-wide' : '', inPane ? 'search-head-pane' : '']">
-      <QtListFilter v-model="searchQuery" placeholder="搜索设置，如歌词、音质" />
+    <view v-if="inlineSearch || searching" class="search-head" :class="[layout.isWide ? 'search-head-wide' : '', inPane ? 'search-head-pane' : '']">
+      <template v-if="inlineSearch">
+        <QtListFilter v-if="searchOpen" v-model="searchQuery" placeholder="搜索设置，如歌词、音质" :autofocus="true" :closable="true" @close="closeSearch" />
+        <view v-else class="search-actions">
+          <QtButton class="search-toggle" data-qt-tv-id="settings:search" label="" icon="search" variant="ghost" size="sm" @click="searchOpen = true" />
+        </view>
+      </template>
       <text v-if="searching" class="search-summary" :style="'color:' + theme.skin.textMuted + ';' + overviewFont(23, 13)">{{ searchResults.length > 0 ? '找到 ' + searchResults.length + ' 项设置' : '未找到相关设置' }}</text>
     </view>
     <!-- 设置项较多，宽屏/横屏内容超出可视高度时必须能下滑 -->
@@ -23,15 +28,24 @@
       <view class="col" :style="colStyle">
         <view v-for="g in columns[0]" :key="g.id" class="group group-wide group-col" :style="groupStyle">
           <text class="group-title group-title-wide" :style="'color:' + theme.skin.textMuted + ';' + overviewFont(23, 12)">{{ groupTitle(g.id) }}</text>
-          <view v-for="(c, ci) in g.cells" :key="c.key" class="cell cell-wide" :class="ci == g.cells.length - 1 ? 'cell-no-border' : ''" :style="cellStyleFor(c.key)" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="c.go">
+          <view v-for="(c, ci) in g.cells" :key="c.key" class="cell cell-wide" :class="[ci == g.cells.length - 1 ? 'cell-no-border' : '', isFieldCell(c.key) ? 'qt-tv-skip' : '']" :style="cellStyleFor(c.key)" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="c.go">
             <QtIcon class="cell-icon cell-icon-wide" :name="c.icon" :size="layout.isTv ? 28 : 22" :color="theme.skin.iconMuted" />
-            <view v-if="stackedCell()" class="cell-main">
+            <view v-if="isFieldCell(c.key)" class="cell-main">
+              <view class="cell-heading">
+                <text class="cell-title cell-title-choice cell-title-wide" :style="'color:' + theme.skin.text + ';' + overviewFont(28, 17)">{{ c.title }}</text>
+                <view class="cell-field cell-field-wide">
+                  <QtOption :data-qt-tv-id="'settings-choice:' + c.key" kind="field" size="sm" :fit-content="true" :label="fieldLabel(c)" @select="c.go" />
+                </view>
+              </view>
+              <text v-if="c.key == 'tv-mode'" class="cell-value cell-summary" :style="'color:' + theme.skin.textMuted + ';' + overviewFont(24, 14)">{{ c.value }}</text>
+            </view>
+            <view v-else-if="stackedCell()" class="cell-main">
               <text class="cell-title cell-title-stack" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + overviewFont(28, 17)">{{ c.title }}</text>
               <text class="cell-value cell-summary" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
             </view>
             <text v-else class="cell-title" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + overviewFont(28, 17)">{{ c.title }}</text>
             <view v-if="c.dot" class="cell-dot" />
-            <view class="cell-right">
+            <view v-if="!isFieldCell(c.key)" class="cell-right">
               <text v-if="!stackedCell()" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
               <QtIcon name="chevron-right" :size="28" :color="theme.skin.iconMuted" />
             </view>
@@ -41,15 +55,24 @@
       <view class="col col-right" :style="colStyle">
         <view v-for="g in columns[1]" :key="g.id" class="group group-wide group-col" :style="groupStyle">
           <text class="group-title group-title-wide" :style="'color:' + theme.skin.textMuted + ';' + overviewFont(23, 12)">{{ groupTitle(g.id) }}</text>
-          <view v-for="(c, ci) in g.cells" :key="c.key" class="cell cell-wide" :class="ci == g.cells.length - 1 ? 'cell-no-border' : ''" :style="cellStyleFor(c.key)" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="c.go">
+          <view v-for="(c, ci) in g.cells" :key="c.key" class="cell cell-wide" :class="[ci == g.cells.length - 1 ? 'cell-no-border' : '', isFieldCell(c.key) ? 'qt-tv-skip' : '']" :style="cellStyleFor(c.key)" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="c.go">
             <QtIcon class="cell-icon cell-icon-wide" :name="c.icon" :size="layout.isTv ? 28 : 22" :color="theme.skin.iconMuted" />
-            <view v-if="stackedCell()" class="cell-main">
+            <view v-if="isFieldCell(c.key)" class="cell-main">
+              <view class="cell-heading">
+                <text class="cell-title cell-title-choice cell-title-wide" :style="'color:' + theme.skin.text + ';' + overviewFont(28, 17)">{{ c.title }}</text>
+                <view class="cell-field cell-field-wide">
+                  <QtOption :data-qt-tv-id="'settings-choice:' + c.key" kind="field" size="sm" :fit-content="true" :label="fieldLabel(c)" @select="c.go" />
+                </view>
+              </view>
+              <text v-if="c.key == 'tv-mode'" class="cell-value cell-summary" :style="'color:' + theme.skin.textMuted + ';' + overviewFont(24, 14)">{{ c.value }}</text>
+            </view>
+            <view v-else-if="stackedCell()" class="cell-main">
               <text class="cell-title cell-title-stack" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + overviewFont(28, 17)">{{ c.title }}</text>
               <text class="cell-value cell-summary" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
             </view>
             <text v-else class="cell-title" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + overviewFont(28, 17)">{{ c.title }}</text>
             <view v-if="c.dot" class="cell-dot" />
-            <view class="cell-right">
+            <view v-if="!isFieldCell(c.key)" class="cell-right">
               <text v-if="!stackedCell()" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
               <QtIcon name="chevron-right" :size="28" :color="theme.skin.iconMuted" />
             </view>
@@ -62,16 +85,25 @@
     <view v-else>
       <view v-for="g in visibleGroups" :key="g.id" class="group" :class="[layout.isWide ? 'group-wide' : '', inPane ? 'group-pane' : '']" :style="groupStyle">
         <text v-if="!inPane" class="group-title" :class="layout.isWide ? 'group-title-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + overviewFont(23, 12)">{{ groupTitle(g.id) }}</text>
-        <view v-for="(c, ci) in g.cells" :key="c.key" class="cell" :class="[layout.isWide ? 'cell-wide' : '', inPane ? 'cell-pane' : '', ci == g.cells.length - 1 ? 'cell-no-border' : '']" :style="cellStyleFor(c.key)" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="c.go">
+        <view v-for="(c, ci) in g.cells" :key="c.key" class="cell" :class="[layout.isWide ? 'cell-wide' : '', inPane ? 'cell-pane' : '', ci == g.cells.length - 1 ? 'cell-no-border' : '', isFieldCell(c.key) ? 'qt-tv-skip' : '']" :style="cellStyleFor(c.key)" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="c.go">
           <QtIcon class="cell-icon" :class="[layout.isWide ? 'cell-icon-wide' : '', inPane ? 'cell-icon-pane' : '']" :name="c.icon" :size="layout.isTv ? 28 : layout.isWide ? 22 : 36" :color="cellActive(c.key) ? theme.skin.accent : theme.skin.iconMuted" />
-          <view v-if="stackedCell()" class="cell-main">
+          <view v-if="isFieldCell(c.key)" class="cell-main">
+            <view class="cell-heading">
+              <text class="cell-title cell-title-choice" :class="layout.isWide ? 'cell-title-wide' : ''" :style="'color:' + theme.skin.text + ';' + overviewFont(28, 17)">{{ c.title }}</text>
+              <view class="cell-field" :class="layout.isWide ? 'cell-field-wide' : ''">
+                <QtOption :data-qt-tv-id="'settings-choice:' + c.key" kind="field" size="sm" :fit-content="true" :label="fieldLabel(c)" @select="c.go" />
+              </view>
+            </view>
+            <text v-if="!inPane && c.key == 'tv-mode'" class="cell-value cell-summary" :style="'color:' + theme.skin.textMuted + ';' + overviewFont(24, 14)">{{ c.value }}</text>
+          </view>
+          <view v-else-if="stackedCell()" class="cell-main">
             <text class="cell-title cell-title-stack" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + (cellActive(c.key) ? theme.skin.accent : theme.skin.text) + ';') + overviewFont(28, 17)">{{ c.title }}</text>
             <text class="cell-value cell-summary" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
           </view>
           <text v-else class="cell-title" :class="[layout.isWide ? 'cell-title-wide' : '', inPane ? 'cell-title-pane' : '']" :style="('color:' + (cellActive(c.key) ? theme.skin.accent : theme.skin.text) + ';') + overviewFont(28, 17)">{{ c.title }}</text>
           <view v-if="c.dot" class="cell-dot" />
           <!-- 中间栏不显示行尾摘要：400px 宽下「倍速 1x · 播完本曲关闭」这类串必然折行挤掉标题 -->
-          <view v-if="!inPane" class="cell-right">
+          <view v-if="!inPane && !isFieldCell(c.key)" class="cell-right">
             <text v-if="!stackedCell()" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
             <QtIcon name="chevron-right" :size="28" :color="theme.skin.iconMuted" />
           </view>
@@ -97,6 +129,7 @@ import { supportsHomeBackMode } from "@/services/app-native";
 import { QT_HOME_BACK_OPTIONS, useHomeBackSettings, setHomeBackMode } from "@/uni_modules/qt-ui/stores/home-back";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtListFilter from "@/uni_modules/qt-ui/components/qt-list-filter/qt-list-filter.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
 import { searchSettings } from "@/uni_modules/qt-ui/composables/settings-search";
 import type { QtSettingsSearchResult } from "@/uni_modules/qt-ui/composables/settings-search";
@@ -162,6 +195,12 @@ const props = defineProps<{
    * 此时没有任何 cell 命中，不会误亮）。
    */
   activeRoute?: string;
+  searchQuery?: string;
+  searchOpen?: boolean;
+}>();
+const emit = defineEmits<{
+  "update:searchQuery": [value: string];
+  "update:searchOpen": [value: boolean];
 }>();
 
 const player = usePlayerStore();
@@ -222,9 +261,16 @@ function cellActive(key: string): boolean {
 function stackedCell(): boolean {
   return props.inPane != true;
 }
+function isFieldCell(key: string): boolean {
+  return key == "source" || key == "tv-mode" || key == "home-back";
+}
+function fieldLabel(cell: SettingsCell): string {
+  if (cell.key == "tv-mode") return tv.mode == "auto" ? "自动" : tv.mode == "tv" ? "电视" : "触控";
+  return cell.value;
+}
 function cellStyleFor(key: string): string {
   let style = cellStyle.value;
-  if (!tv.enabled && stackedCell()) style += "height:auto;min-height:" + (layout.isWide ? 72 : qtRpx(112)) + "px;";
+  if (!tv.enabled && (stackedCell() || isFieldCell(key))) style += "height:auto;min-height:" + (layout.isWide ? 72 : qtRpx(112)) + "px;";
   if (cellActive(key)) style += "background-color:" + theme.skin.accentSoft + ";";
   return style;
 }
@@ -254,7 +300,7 @@ const logSizeText = ref<string>("");
  * 追踪（logSizeText / barToolCounted / downloads.concurrency 都要实时反映），
  * 存闭包会让依赖追踪落在模板渲染期，行为更难预测。
  */
-type SettingsCell = { key: string; icon: string; color: string; title: string; value: string; dot: boolean; go: () => void };
+type SettingsCell = { key: string; icon: string; title: string; value: string; dot: boolean; go: () => void };
 type SettingsGroup = { id: string; cells: SettingsCell[] };
 
 function groupTitle(id: string): string {
@@ -269,41 +315,41 @@ const groups = computed((): SettingsGroup[] => [
   {
     id: "source",
     cells: [
-      { key: "source", icon: "disc", color: "#6d8fd6", title: "默认音源", value: sourceText(), dot: false, go: showSource },
-      { key: "pack", icon: "music", color: "#5f9ea0", title: "音源包管理", value: "安装 / 更新 / 卸载", dot: sourceUpdateStore.updatePending, go: showSourcePackage },
-      { key: "source-auth", icon: "user", color: "#c9904f", title: "音源平台管理", value: authSummaryText(), dot: false, go: goSourceAuth },
+      { key: "source", icon: "disc", title: "默认音源", value: sourceText(), dot: false, go: showSource },
+      { key: "pack", icon: "music", title: "音源包管理", value: "安装 / 更新 / 卸载", dot: sourceUpdateStore.updatePending, go: showSourcePackage },
+      { key: "source-auth", icon: "user", title: "音源平台管理", value: authSummaryText(), dot: false, go: goSourceAuth },
     ],
   },
   {
     id: "playback",
     cells: [
-      { key: "play-settings", icon: "play", color: "#4fb186", title: "播放设置", value: playSummaryText(), dot: false, go: goPlaySettings },
-      { key: "player-bar", icon: "sliders", color: "#5f9ea0", title: "播放页展示", value: "已展示 " + barToolCounted.value + "/" + maxVisible, dot: false, go: goPlayerBar },
-      { key: "download-settings", icon: "download", color: "#6d8fd6", title: "下载设置", value: downloadSummaryText(), dot: false, go: goDownloadSettings },
-      { key: "desktop-lyric", icon: "music", color: "#4fb186", title: "桌面歌词", value: lyricOn.value ? "已开启" : "已关闭", dot: false, go: goDesktopLyric },
+      { key: "play-settings", icon: "play", title: "播放设置", value: playSummaryText(), dot: false, go: goPlaySettings },
+      { key: "player-bar", icon: "sliders", title: "播放页展示", value: "已展示 " + barToolCounted.value + "/" + maxVisible, dot: false, go: goPlayerBar },
+      { key: "download-settings", icon: "download", title: "下载设置", value: downloadSummaryText(), dot: false, go: goDownloadSettings },
+      { key: "desktop-lyric", icon: "music", title: "桌面歌词", value: lyricOn.value ? "已开启" : "已关闭", dot: false, go: goDesktopLyric },
     ],
   },
   {
     id: "appearance",
     cells: [
-      { key: "theme", icon: "edit", color: "#7c6cf2", title: "外观与皮肤", value: "宽屏 / 壁纸 / 主题", dot: false, go: goTheme },
-      { key: "tv-mode", icon: "sliders", color: "#5f9ea0", title: "电视/遥控器展示设置", value: tvModeSummary(), dot: false, go: showTvMode },
-      { key: "dislikes", icon: "ban", color: "#d97b66", title: "不喜欢列表", value: dislikesCountText(), dot: false, go: goDislikes },
-      { key: "home-back", icon: "chevron-left", color: "#6d8fd6", title: "首页返回按键", value: homeBackSummary(), dot: false, go: showHomeBackMode },
+      { key: "theme", icon: "edit", title: "外观与皮肤", value: "宽屏 / 壁纸 / 主题", dot: false, go: goTheme },
+      { key: "tv-mode", icon: "sliders", title: "电视/遥控器展示设置", value: tvModeSummary(), dot: false, go: showTvMode },
+      { key: "dislikes", icon: "ban", title: "不喜欢列表", value: dislikesCountText(), dot: false, go: goDislikes },
+      { key: "home-back", icon: "chevron-left", title: "首页返回按键", value: homeBackSummary(), dot: false, go: showHomeBackMode },
     ],
   },
   {
     id: "ai",
     cells: [
-      { key: "ai-providers", icon: "sparkles", color: "#7c6cf2", title: "AI 与模型", value: aiSettingsSummary(), dot: false, go: goAiSettings },
+      { key: "ai-providers", icon: "sparkles", title: "AI 与模型", value: aiSettingsSummary(), dot: false, go: goAiSettings },
     ],
   },
   {
     id: "system",
     cells: [
-      { key: "permissions", icon: "lock", color: "#6d8fd6", title: "权限管理", value: "查看授权状态", dot: false, go: goPermissions },
-      { key: "logs", icon: "list", color: "#6d8fd6", title: "运行日志", value: logSizeText.value, dot: false, go: goLogs },
-      { key: "cache", icon: "trash", color: "#6d8fd6", title: "清除缓存与数据", value: "按需清理", dot: false, go: goCache },
+      { key: "permissions", icon: "lock", title: "权限管理", value: "查看授权状态", dot: false, go: goPermissions },
+      { key: "logs", icon: "list", title: "运行日志", value: logSizeText.value, dot: false, go: goLogs },
+      { key: "cache", icon: "trash", title: "清除缓存与数据", value: "按需清理", dot: false, go: goCache },
     ],
   },
 ]);
@@ -318,8 +364,24 @@ const visibleGroups = computed((): SettingsGroup[] => groups.value.map((group: S
   }),
 })).filter((group: SettingsGroup): boolean => group.cells.length > 0));
 
-const searchQuery = ref("");
+const localSearchQuery = ref("");
+const localSearchOpen = ref(false);
 const listScrollTop = ref(0);
+const inlineSearch = computed((): boolean => layout.isWide || props.searchQuery == null);
+const searchQuery = computed({
+  get: (): string => props.searchQuery != null ? props.searchQuery : localSearchQuery.value,
+  set: (value: string): void => {
+    localSearchQuery.value = value;
+    emit("update:searchQuery", value);
+  },
+});
+const searchOpen = computed({
+  get: (): boolean => props.searchQuery != null ? props.searchOpen == true : localSearchOpen.value,
+  set: (value: boolean): void => {
+    localSearchOpen.value = value;
+    emit("update:searchOpen", value);
+  },
+});
 const searching = computed((): boolean => searchQuery.value.trim().length > 0);
 const searchResults = computed((): QtSettingsSearchResult[] => searchSettings(searchQuery.value,
   visibleGroups.value.flatMap((group: SettingsGroup): SettingsCell[] => group.cells)));
@@ -327,6 +389,12 @@ const searchResults = computed((): QtSettingsSearchResult[] => searchSettings(se
 watch((): string => searchQuery.value.trim(), (): void => {
   listScrollTop.value = listScrollTop.value == 0 ? 1 : 0;
 });
+
+function closeSearch(): void {
+  uni.hideKeyboard();
+  searchQuery.value = "";
+  searchOpen.value = false;
+}
 
 function openSearchResult(result: QtSettingsSearchResult): void {
   const entry = visibleGroups.value.flatMap((group: SettingsGroup): SettingsCell[] => group.cells)
@@ -347,7 +415,10 @@ const twoColumn = computed((): boolean => {
 const columns = computed((): [SettingsGroup[], SettingsGroup[]] => {
   const list = visibleGroups.value;
   const rowHeight = Math.max(tv.enabled ? qtTvTokens().rowPx : 72, (qtFontValuePx(17) + qtFontValuePx(14)) * 1.4 + 24);
-  const heights = list.map((group: SettingsGroup): number => Math.max(48, qtFontValuePx(12) * 1.4 + 28) + group.cells.length * rowHeight + 14);
+  const fieldHeight = Math.max(tv.enabled ? qtTvTokens().rowPx : 72, Math.max(qtFontValuePx(17) * 1.4, Math.max(tv.enabled ? 56 : 44, qtFontValuePx(14) * 1.35 + 22)) + 20);
+  const heights = list.map((group: SettingsGroup): number => Math.max(48, qtFontValuePx(12) * 1.4 + 28)
+    + group.cells.reduce((total: number, cell: SettingsCell): number => total + (isFieldCell(cell.key)
+      ? fieldHeight + (cell.key == "tv-mode" ? qtFontValuePx(14) * 2.8 + 4 : 0) : rowHeight), 0) + 14);
   return qtSplitByHeight<SettingsGroup>(list, heights);
 });
 
@@ -631,6 +702,7 @@ function goLogs(): void {
   margin-left: 0;
   margin-right: 0;
 }
+.search-actions { align-items: flex-end; }
 .search-summary {
   padding-bottom: 4px;
 }
@@ -652,6 +724,9 @@ function goLogs(): void {
 .cell-summary {
   margin-top: 4px;
 }
+.cell-heading { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.cell-field { flex-shrink: 1; min-width: 0; margin-left: auto; padding-left: 20rpx; }
+.cell-field-wide { padding-left: 12px; }
 .page {
   flex: 1;
   min-height: 0;
@@ -721,6 +796,7 @@ function goLogs(): void {
 .cell-title-stack {
   flex: 0;
 }
+.cell-title-choice { flex-basis: auto; min-width: 0; }
 .cell-right {
   flex-direction: row;
   align-items: center;

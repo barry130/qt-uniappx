@@ -399,8 +399,14 @@ async function settingsCase() {
     assert.equal(b.css(title)['font-size'], '30.6px'); assert.equal(b.css(title)['line-height'], '43px');
     for (const summary of b.byClass('cell-value')) { assert.equal(b.css(summary)['font-size'], '25.2px'); assert.equal(b.css(summary)['line-height'], '35px'); }
     b.tv.qtSetTvMode('touch'); await b.flush(); b.setWindow({ windowWidth:390, windowHeight:844, screenWidth:390, screenHeight:844 }); await b.clock.runTimers(1000);
-    assert.equal(b.byClass('list').length, 1); assert.equal(b.byClass('cell-main').length, 1, 'phone keeps only the original long TV-mode summary stacked');
-    const tapBefore = b.routes.length; await b.dispatch(b.cell('播放设置')); assert.equal(b.routes.length - tapBefore, 1);
+    assert.equal(b.byClass('list').length, 1);
+    const phonePlayback = b.cell('播放设置');
+    assert.ok(walk(phonePlayback).some(node => hasClass(node, 'cell-summary')), 'phone playback entry keeps its summary');
+    const sourceHeading = walk(b.cell('默认音源')).find(node => hasClass(node, 'cell-heading'));
+    assert.ok(sourceHeading && ['cell-title', 'qo-field'].every(name => walk(sourceHeading).some(node => hasClass(node, name))),
+      'the source title and its selection field share a heading');
+    const tapBefore = b.routes.length; await b.dispatch(phonePlayback); assert.equal(b.routes.length - tapBefore, 1);
+    assert.equal(b.routes.at(-1).url, '/pages/play-settings/index');
   } finally { await b.close(); }
   console.log('PASS settings one actual shared overview/public route/TV stack/huge/touch');
 }
@@ -610,7 +616,7 @@ async function homePrewarmSourceCase() {
       await b.clock.runTimers(0); await b.flushMeasurements();
       assert.equal(b.byClass(width === 390 ? 'song-row' : 'wide-song-row').length, 8, 'Home has rendered the real latest-song response while playback import is pending');
       assert.ok(b.text().includes('真实契约歌单1') && b.text().includes('真实榜单1'), 'recommendations and charts also arrived');
-      const label = () => textOf(b.byClass('switcher-text')[0]);
+      const label = () => textOf(walk(b.byClass('switcher')[0]).find(node => hasClass(node, 'qo-label')));
       assert.equal(label(), '验证音源', 'loaded Home must show the package-provided current source during playback prewarm');
       const revision = engine.sourceMetaRevision();
       assert.equal(engine.sourceMetaCurrent(revision), true, 'the same loaded data package stays current during playback import');
@@ -802,7 +808,7 @@ async function podcastCase() {
     assert.equal(b.byClass('ep-item').length, 30); assert.equal(b.byClass('ep-name').length, 30); assert.equal(b.button('加载更多单集'), undefined, 'all30 actual episodes replace the24+More viewport');
     await b.dispatch(b.byClass('scroll')[0], 'scrolltolower'); assert.equal(b.byClass('ep-name').length, 30, 'native lower-bound callback stays idempotent after the original last batch');
     assert.equal(player.playbackRevision(), revision + 1, 'pagination never requests another playback');
-    await nativeAudioEvent(b, 'audioOnResolveRequest', 'podcast:https://rss.fixture.invalid/audio-29.mp3');
+    await nativeAudioEvent(b, 'audioOnResolveRequest', 'podcast:https://rss.fixture.invalid/audio-29.mp3', 'podcast-request');
     const resolved = b.nativeCalls.filter(n => n.name === 'audioResolveDone');
     assert.ok(resolved.some(n => n.args[0] === 'podcast:https://rss.fixture.invalid/audio-29.mp3' && n.args[1] === 'https://rss.fixture.invalid/audio-29.mp3'), 'real native lazy resolve receives the exact original RSS enclosure');
     assert.equal(player.current.url, 'https://rss.fixture.invalid/audio-29.mp3'); assert.equal(rssCalls.length, 1, 'podcast URL uses the original music-api direct branch, no extra RSS request');

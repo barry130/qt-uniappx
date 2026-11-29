@@ -110,18 +110,24 @@ async function downloadSettingsCase() {
     assert.equal(b.css(cells[0])['min-height'], '76px', 'TV download settings reserve a readable remote row while allowing long labels to grow');
     assert.ok(b.byClass('list').some(node => hasClass(node, 'qt-tv-scroll')), 'settings scroll is an explicit public TV target');
     const nameCell = b.cell('下载文件名格式');
-    assert.equal(nameCell.props['data-qt-tv-id'], 'download-settings:name', 'file-name control keeps a stable semantic identity');
+    const nameField = walk(nameCell).find(node => hasClass(node, 'qo-field'));
+    assert.equal(nameField.props['data-qt-tv-id'], 'download-settings:name', 'file-name field keeps a stable semantic identity');
     for (const [label, id] of [['保存位置','directory'],['同时下载数','concurrency'],['同时下载封面','cover'],['同时下载歌词','lyric'],['下载存储方式','storage'],['删除记录时同时删除文件','delete-file']]) {
       const cell = b.byClass('cell').find(node => walk(node).some(child => (hasClass(child, 'cell-title') || hasClass(child, 'directory-title')) && text(child) === label));
       assert.ok(cell, 'real original download action is rendered: ' + label);
-      assert.equal(cell.props['data-qt-tv-id'], 'download-settings:' + id, 'original download action stable identity: ' + label);
+      const target = walk(cell).find(node => hasClass(node, 'qo-field')) ?? cell;
+      assert.equal(target.props['data-qt-tv-id'], 'download-settings:' + id, 'original download action stable identity: ' + label);
     }
     for (const node of b.byClass('cell-title').concat(b.byClass('directory-title'))) assert.equal(b.css(node)['line-height'], '31px', 'original download setting label gets a native actual-font line');
-    for (const node of b.byClass('cell-value').concat(b.byClass('directory-value'))) assert.equal(b.css(node)['line-height'], '26px');
-    await b.focus(b.cell('同时下载数')); await b.remote('ok');
-    assert.deepEqual(b.byClass('qo-label').map(text), ['1 个','2 个'], 'original concurrency selector retains only its existing one/two limits');
+    for (const node of b.byClass('directory-value')) assert.equal(b.css(node)['line-height'], '26px');
+    for (const node of b.byClass('qo-field')) {
+      assert.equal(b.css(node)['min-height'], '56px');
+      assert.equal(b.css(walk(node).find(child => hasClass(child, 'qo-label')))['line-height'], '27px');
+    }
+    await b.focus(walk(b.cell('同时下载数')).find(node => hasClass(node, 'qo-field'))); await b.remote('ok');
+    assert.deepEqual(b.byClass('qo-menu').map(text), ['1 个','2 个'], 'original concurrency selector retains only its existing one/two limits');
     await b.dispatch(b.option('2 个')); assert.equal(b.downloads.concurrency, 2);
-    await b.focus(nameCell); await b.remote('ok');
+    await b.focus(nameField); await b.remote('ok');
     assert.ok(b.option('歌名 - 歌手'), 'remote OK opens the original QtActionSheet choices');
     await b.dispatch(b.option('歌名 - 歌手'));
     assert.equal(b.downloads.downloadNameFormat, 'song', 'public selection persists through the real download store');
@@ -136,7 +142,7 @@ async function downloadSettingsCase() {
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
     assert.equal(b.css(b.byClass('hint-text')[0])['line-height'], '29px', 'largest font tier recomputes the explanatory line box');
     for (const node of b.byClass('cell-title').concat(b.byClass('directory-title'))) assert.equal(b.css(node)['line-height'], '40px');
-    for (const node of b.byClass('cell-value')) assert.equal(b.css(node)['line-height'], '33px');
+    for (const node of b.byClass('qo-field')) assert.equal(b.css(walk(node).find(child => hasClass(child, 'qo-label')))['line-height'], '35px');
     for (const node of b.byClass('directory-value')) assert.equal(b.css(node)['line-height'], '31px');
     b.tv.qtSetTvMode('touch'); b.setWindow({ windowWidth:375, windowHeight:812 }); await b.flush();
     assert.equal(b.css(b.byClass('cell')[0]).height, undefined, 'same mounted touch page restores original CSS row geometry');

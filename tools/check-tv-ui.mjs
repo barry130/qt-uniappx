@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { reactive } from 'vue';
 import { tvSettingsFixture } from './check-tv-settings.mjs';
 import { listFixture } from './check-tv-list-hosts.mjs';
 
@@ -151,7 +152,26 @@ cases['icon-density'] = async () => {
     assert.equal(px(b, first(b, 'qt-icon'), 'width'), 24, 'small TV icons have a readable 24px visual floor');
     b.tv.qtSetTvMode('touch'); await b.flush();
     assert.equal(px(b, first(b, 'qt-icon'), 'width'), 14, 'normal wide icon uses its original public px size');
+    const theme = b.theme.useThemeStore();
+    const icons = b.load('uni_modules/qt-ui/services/icons.ts');
+    const expectColor = color => assert.equal(first(b, 'qt-icon').props.src, icons.iconSrc('more', color, 2));
+    expectColor(theme.skin.iconMuted);
+    theme.setDark(true); await b.flush();
+    expectColor(theme.skin.iconMuted);
+    theme.setCustomSkin('Custom', '#778899', '#12151c', '#20232b', '#f3f4f6', '#aabbcc', '#343945', 'rgba(0,0,0,0.6)');
+    await b.flush();
+    assert.equal(theme.skin.iconMuted, '#aabbcc', 'custom muted text also updates the shared icon token');
+    expectColor('#aabbcc');
   } finally { await b.close(); }
+  const media = await tvSettingsFixture();
+  try {
+    await media.mount(UI + 'qt-icon/qt-icon.uvue', { name: 'more', size: 14, color: '#ffffff' }, false);
+    const icons = media.load('uni_modules/qt-ui/services/icons.ts');
+    const expected = icons.iconSrc('more', '#ffffff', 2);
+    assert.equal(first(media, 'qt-icon').props.src, expected);
+    media.theme.useThemeStore().setDark(true); await media.flush();
+    assert.equal(first(media, 'qt-icon').props.src, expected, 'explicit media contrast colors survive theme changes');
+  } finally { await media.close(); }
 };
 
 cases['rich-text-density'] = async () => {
@@ -240,6 +260,40 @@ cases['sheet-density'] = async () => {
   } finally { await b.close(); }
 };
 
+cases['sheet-click-isolation'] = async () => {
+  for (const [width, height] of [[375, 667], [1280, 720]]) {
+    const fixture = await tvSettingsFixture({ savedMode: 'touch', width, height });
+    const updates = [];
+    let closed = 0;
+    const props = reactive({ visible: true, title: '播放来源与音质', dismissible: true,
+      'onUpdate:visible': value => { updates.push(value); props.visible = value; },
+      onClose: () => { closed++; },
+    });
+    try {
+      await fixture.mount(UI + 'qt-sheet/qt-sheet.uvue', props, false);
+      const mask = first(fixture, 'qs-mask'), panel = first(fixture, 'qs-panel');
+      const backdrop = first(fixture, 'qs-backdrop'), close = first(fixture, 'qs-close');
+      assert.equal(backdrop.parent, panel.parent, 'the dismiss target is a sibling, never an ancestor of content');
+      assert.equal(walk(backdrop).includes(panel), false);
+      await fixture.dispatch(first(fixture, 'qs-title'));
+      await fixture.dispatch(panel);
+      await fixture.dispatch(mask);
+      assert.equal(props.visible, true);
+      assert.deepEqual(updates, [], 'content and propagated opening clicks never dismiss the sheet');
+      await fixture.dispatch(backdrop);
+      assert.equal(props.visible, false); assert.equal(closed, 1);
+      await fixture.dispatch(close);
+      assert.equal(closed, 1, 'an old hidden close target cannot emit a second close');
+      props.visible = true; await fixture.flush();
+      await fixture.dispatch(first(fixture, 'qs-close'));
+      assert.equal(props.visible, false); assert.equal(closed, 2);
+      props.dismissible = false; props.visible = true; await fixture.flush();
+      await fixture.dispatch(first(fixture, 'qs-backdrop'));
+      assert.equal(props.visible, true); assert.equal(closed, 2, 'locked sheets retain their close policy');
+    } finally { await fixture.close(); }
+  }
+};
+
 cases['confirm-density'] = async () => {
   const b = await listFixture({ savedMode: 'tv', width: 1280, height: 720,
     boundaryOverrides: { 'services/confirm': undefined } });
@@ -261,9 +315,12 @@ cases['confirm-density'] = async () => {
     const title = first(b, 'qc-title');
     const titleLine = px(b, title, 'line-height');
     assert.ok(titleLine >= 39, 'huge TV confirmation title has a real enlarged line box');
-    for (const name of ['qc-title', 'qc-content-scroll', 'qc-btns']) {
-      assert.ok(walk(viewport).includes(first(b, name)), 'whole confirmation scrolls without clipping ' + name);
-    }
+    assert.equal(title.parent, first(b, 'qc-card'));
+    assert.ok(!walk(viewport).includes(title), 'confirmation title stays fixed');
+    assert.ok(walk(viewport).includes(first(b, 'qc-content-scroll')), 'confirmation prose remains scrollable');
+    const footer = first(b, 'qc-btns');
+    assert.equal(footer.parent, first(b, 'qc-card'));
+    assert.ok(!walk(viewport).includes(footer), 'confirm and cancel remain fixed outside the document');
     await b.dispatch(b.byClass('qc-btn')[0]); assert.equal(await pending, false);
     b.tv.qtSetTvMode('touch'); await b.flush();
     const second = b.load('services/confirm.ts').qtConfirm({ title: '触控确认', content: '原有布局' }); await b.flush();
@@ -311,12 +368,14 @@ cases['action-sheet-budget'] = async () => {
   try {
     await b.mount(UI + 'qt-action-sheet/qt-action-sheet.uvue', { visible: true, title: '选择操作',
       actions: [{ name: '播放' }, { name: '收藏到歌单' }] }, false);
-    assert.equal(px(b, first(b, 'qps-viewport'), 'height'), 249, 'first-frame TV menu includes its 85px header and two 76px rows with 12px list padding');
+    assert.equal(px(b, first(b, 'qps-viewport'), 'height'), 164, 'first-frame document contains only two 76px rows and 12px padding');
+    assert.equal(first(b, 'qs-header').parent, first(b, 'qs-panel'));
+    assert.ok(!walk(first(b, 'qps-viewport')).includes(first(b, 'qs-header')));
     assert.equal(first(b, 'qps-viewport').props.direction, 'none');
     b.fonts.useFontScaleStore().setTier('huge');
     b.setWindow({ windowWidth: 480, windowHeight: 360 }); await b.clock.runTimers(1000); await b.flush();
     const height = px(b, first(b, 'qps-viewport'), 'height');
-    assert.equal(height, 148, 'short TV menus scroll the title and rows while reserving the fixed cancel action');
+    assert.equal(height, 63, 'short TV menus reserve 85px header, 56px cancellation and 12px inset');
     assert.equal(first(b, 'qps-viewport').props.direction, 'vertical');
     assert.equal(first(b, 'qps-viewport').props['data-qt-tv-id'], 'action-sheet-list');
     const optionIds = b.byClass('qo').map(node => node.props['data-qt-tv-id']);
@@ -357,19 +416,21 @@ cases['playlist-picker-budget'] = async () => {
   try {
     await b.mount(UI + 'qt-playlist-picker/qt-playlist-picker.uvue', { visible: true, song: {}, playlists,
       selectedIds: ['mix-8'], createPlaylist: () => null }, false);
-    const list = first(b, 'picker-list');
-    assert.ok(px(b, list, 'height') >= 64, 'short TV picker retains a usable native scroll viewport after its header, create row and footer');
-    assert.ok(px(b, list, 'height') <= 72, 'short TV picker reserves all actual fixed line and control boxes');
+    const list = first(b, 'qps-viewport');
+    assert.ok(px(b, list, 'height') > 0 && px(b, list, 'height') <= 51, 'short TV picker reserves its fixed header, footer and inset');
+    assert.equal(walk(first(b, 'qs-panel')).filter(node => node.tag === 'scroll-view').length, 1);
+    assert.ok(walk(list).includes(first(b, 'picker-create')), 'inline creation remains in the single scrollable document');
+    assert.ok(!walk(list).includes(first(b, 'qs-footer')), 'save and cancel stay fixed');
     assert.equal(list.props['data-qt-tv-id'], 'playlist-picker-list');
     assert.ok(String(list.props.class).includes('qt-tv-scroll'));
     await b.clock.runTimers(200); await b.flush();
     assert.ok(String(list.props['scroll-into-view']).length > 0, 'opening reveals the real selected playlist');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
-    assert.ok(px(b, list, 'height') >= 32 && px(b, list, 'height') <= 64, 'huge text budgets both actual subtitle and title lines without consuming the viewport');
+    assert.ok(px(b, list, 'height') > 0 && px(b, list, 'height') <= 51, 'large headings preserve a bounded body with full text available inside');
     b.setWindow({ windowWidth: 1280, windowHeight: 720 }); await b.clock.runTimers(1000); await b.flush();
-    assert.equal(px(b, list, 'height'), 300, 'larger TV window restores the original preferred viewport cap');
+    assert.ok(px(b, list, 'height') > 100 && px(b, list, 'height') + 68 + 12 < 432, 'larger TV window still reserves the fixed regions');
     b.tv.qtSetTvMode('touch'); await b.flush();
-    assert.ok(Math.abs(px(b, list, 'height') - 259.2) < 0.001, 'same mounted normal wide picker keeps its original huge-font available budget');
+    assert.ok(px(b, list, 'height') > 0 && px(b, list, 'height') < 432, 'same-mounted touch keeps the shared scroll budget');
   } finally { await b.close(); }
 };
 

@@ -21,8 +21,14 @@ await check('compact, wide and TV share real presets, 90 minutes and selection',
       assert.equal(b.option('90 分钟后').props.class.includes('qo-disabled'), false);
       b.fonts.useFontScaleStore().setTier('huge');
       await b.flush();
-      const height = Number.parseFloat(b.css(b.byClass('sleep-scroll')[0]).height);
+      const viewport = b.byClass('qps-viewport').find(node => node.props['data-qt-tv-id'] === 'sleep-scroll');
+      const height = Number.parseFloat(b.css(viewport).height);
       assert.ok(height > 0 && height < (options.height ?? 800) * 0.6);
+      for (const label of ['关闭定时', '完成', '开始计时']) {
+        let parent = b.button(label).parent;
+        while (parent && !String(parent.props.class ?? '').split(/\s+/).includes('qs-footer')) parent = parent.parent;
+        assert.ok(parent, label + ' remains in the fixed footer');
+      }
       await b.dispatch(b.button('关闭定时'));
       assert.equal(b.player.sleepEndTime, 0);
       assert.equal(b.clock.timeoutCount(5400000), 0);

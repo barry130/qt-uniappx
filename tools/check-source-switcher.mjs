@@ -62,7 +62,7 @@ async function fixture({ current = 'wyy' } = {}) {
   return {
     b, source, registry, host, uni,
     respond: async result => { response.resolve(result); await drain(); await b.flush(); },
-    label: () => textOf(b.byClass('switcher-text')[0]),
+    label: () => textOf(b.byClass('qo-label')[0]),
   };
 }
 

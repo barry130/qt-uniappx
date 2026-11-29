@@ -21,18 +21,28 @@ const classes = node => String(node.props.class ?? '').split(/\s+/);
 const first = (b, cls) => b.byClass(cls)[0];
 const text = node => node.text + node.children.map(text).join('');
 const px = (b, node, prop) => Number.parseFloat(b.css(node)[prop] ?? '0');
-function popupViewport(b, cardClass, height, contentClasses = []) {
+function popupViewport(b, cardClass, height, contentClasses = [], fixedClasses = []) {
   const card = first(b, cardClass);
   const viewport = walk(card).find(node => classes(node).includes('qps-viewport'));
   assert.ok(viewport && viewport.tag === 'scroll-view', 'popup owns a native vertical scroll viewport');
   assert.ok(px(b, card, 'max-height') > 0 && px(b, card, 'max-height') <= Math.floor(height * 0.6));
   assert.ok(px(b, viewport, 'height') > 0 && px(b, viewport, 'height') <= px(b, card, 'max-height'));
   for (const cls of contentClasses) assert.ok(walk(viewport).includes(first(b, cls)), cls + ' remains inside the scrollable popup');
+  for (const cls of fixedClasses) {
+    const region = first(b, cls);
+    assert.ok(region && region.parent === card, cls + ' is fixed directly in the panel');
+    assert.ok(!walk(viewport).includes(region), cls + ' cannot move with the document');
+  }
   return viewport;
 }
 function actionSheetViewport(boundary, height) {
   const viewport = popupViewport(boundary, 'qs-panel', height, ['as-content']);
   const panel = first(boundary, 'qs-panel');
+  const header = first(boundary, 'qs-header');
+  if (header) {
+    assert.equal(header.parent, panel);
+    assert.ok(!walk(viewport).includes(header), 'sheet heading remains outside the document');
+  }
   const footer = first(boundary, 'qs-footer');
   const cancel = first(boundary, 'as-cancel');
   assert.equal(viewport.parent, panel);
@@ -231,7 +241,7 @@ cases['disclaimer-lock'] = async () => {
     assert.equal(b.collections.at(-1), first(b, 'frd-card'), 'TV scope collects the actual mounted card ref, not a mask');
     assert.ok(classes(first(b, 'frd-mask')).includes('qt-tv-skip'));
     assert.ok(classes(first(b, 'frd-card')).includes('qt-tv-skip'));
-    assert.ok(classes(popupViewport(b, 'frd-card', 720, ['frd-content', 'frd-btn'])).includes('qt-tv-scroll'));
+    assert.ok(classes(popupViewport(b, 'frd-card', 720, ['frd-content'], ['frd-footer'])).includes('qt-tv-scroll'));
     assert.equal([...b.candidates.values()].includes(first(b, 'frd-btn')), false, 'locked countdown confirm is absent from focus candidates');
     await b.dispatch(first(b, 'frd-btn')); assert.deepEqual(accepted, [], 'stale direct click also respects the original countdown guard');
     await b.clock.runTimers(2999); await remote(b, 'back');
@@ -265,20 +275,20 @@ cases['disclaimer-density'] = async () => {
         assert.ok(px(b, node, 'line-height') >= size * 1.35, 'TV ' + cls + ' line box follows its actual font');
       }
       assert.ok(px(b, first(b, 'frd-card'), 'width') <= width - 56, 'TV card keeps logical outer gutters');
-      popupViewport(b, 'frd-card', height, ['frd-title', 'frd-content', 'frd-link', 'frd-btn']);
+      popupViewport(b, 'frd-card', height, ['frd-content', 'frd-link'], ['frd-header', 'frd-footer']);
       await b.dispatch(first(b, 'frd-link'));
       assert.deepEqual(b.browserCalls, ['https://fixture.example/terms'], 'the visible TV link keeps its existing browser service effect');
       b.tv.qtSetTvMode('touch'); await b.flush();
       assert.equal(px(b, first(b, 'frd-mask'), 'z-index'), 0, 'touch leaves the existing class-based 999 visual layer intact');
       assert.equal(px(b, first(b, 'frd-btn'), 'min-height'), 0, 'touch uses original 44px wide confirmation class');
-      popupViewport(b, 'frd-card', height, ['frd-btn']);
+      popupViewport(b, 'frd-card', height, ['frd-content'], ['frd-footer']);
     } finally { await b.close(); }
   }
   const phone = await fixture({ mode: 'touch', width: 375, height: 800 }), accepted = [];
   try {
     await phone.mount(paths.disclaimer, { visible: true, notice: terms({ readSeconds: 0 }), onAccepted: () => accepted.push('accepted') }, false);
     assert.equal(px(phone, first(phone, 'frd-card'), 'width'), 327, 'phone keeps its existing shared modal width (375 minus two 24px gutters)');
-    popupViewport(phone, 'frd-card', 800, ['frd-content', 'frd-btn']);
+    popupViewport(phone, 'frd-card', 800, ['frd-content'], ['frd-footer']);
     await phone.dispatch(first(phone, 'frd-btn')); assert.deepEqual(accepted, ['accepted']);
   } finally { await phone.close(); }
 };
@@ -299,8 +309,8 @@ cases['upgrade-density'] = async () => {
         assert.ok(px(b, node, 'line-height') >= size * 1.35, 'TV update ' + cls + ' explicit coherent line box');
       }
       assert.ok(px(b, first(b, 'up-card'), 'width') <= width - 56);
-      popupViewport(b, 'up-card', height, ['up-content', 'up-footer']);
-      assert.equal(px(b, b.button('直接下载'), 'height'), 56, 'original QtButton gets the shared TV target');
+      popupViewport(b, 'up-card', height, ['up-content'], ['up-footer']);
+      assert.equal(px(b, b.button('直接下载'), 'min-height'), 56, 'QtButton keeps the shared TV target while allowing long labels to grow');
       assert.equal(b.button('直接下载').props['data-qt-tv-id'], 'upgrade-direct');
       assert.equal(b.button('浏览器下载').props['data-qt-tv-id'], 'upgrade-browser');
       assert.equal(b.button('以后再说').props['data-qt-tv-id'], 'upgrade-later');
@@ -309,7 +319,7 @@ cases['upgrade-density'] = async () => {
       assert.ok(size >= 20); assert.ok(px(b, progress, 'line-height') >= size * 1.35, 'download progress is TV-readable without a clipped short row');
       b.tv.qtSetTvMode('touch'); await b.flush();
       assert.equal(px(b, first(b, 'up-mask'), 'z-index'), 0);
-      assert.equal(px(b, b.button('下载中...'), 'height'), 44, 'wide touch restores original small QtButton');
+      assert.equal(px(b, b.button('下载中...'), 'min-height'), 44, 'wide touch restores the small QtButton target');
       assert.equal(px(b, first(b, 'up-title'), 'line-height'), 0, 'touch title retains original class-based natural line');
       apk.reject(new Error('cleanup fixture')); await b.flush();
     } finally { await b.close(); }
@@ -443,7 +453,7 @@ cases['upgrade-back'] = async () => {
     assert.equal(b.collections.at(-1), first(b, 'up-card'));
     assert.ok(classes(first(b, 'up-mask')).includes('qt-tv-skip'));
     assert.ok(classes(first(b, 'up-card')).includes('qt-tv-skip'));
-    assert.ok(classes(popupViewport(b, 'up-card', 720, ['up-content', 'up-footer'])).includes('qt-tv-scroll'));
+    assert.ok(classes(popupViewport(b, 'up-card', 720, ['up-content'], ['up-footer'])).includes('qt-tv-scroll'));
     events.length = 0;
     props.info = updateInfo({ isForce: true }); await b.flush();
     await remote(b, 'back'); await remote(b, 'back', 1);
@@ -474,7 +484,7 @@ cases['notice-density-events'] = async () => {
       assert.equal(first(b, 'qt-checkbox').props['data-qt-tv-id'], 'notice-hide-today');
       assert.ok(classes(first(b, 'nts-check-row')).includes('qt-tv-skip'), 'one checkbox focus target, not a duplicate clickable parent');
       assert.ok(px(b, first(b, 'nts-card'), 'width') <= width - 56);
-      popupViewport(b, 'nts-card', height, ['nts-title', 'nts-content', 'nts-actions']);
+      popupViewport(b, 'nts-card', height, ['nts-content', 'nts-check-row'], ['nts-title-wrap', 'nts-actions']);
       await b.dispatch(first(b, 'qt-checkbox')); await remote(b, 'back');
       assert.deepEqual(events, [true], 'checkbox change.stop toggles once and original Back reports hideToday=true');
       events.length = 0; props.notice = splash({ id: 92, url: 'https://fixture.example/notice' }); await b.flush();
@@ -487,14 +497,14 @@ cases['notice-density-events'] = async () => {
       assert.equal(px(b, first(b, 'nts-btn-primary'), 'min-height'), 0);
       assert.equal(px(b, first(b, 'nts-mask'), 'z-index'), 0);
       assert.equal(px(b, first(b, 'nts-title'), 'line-height'), 0, 'wide touch leaves original title class line');
-      popupViewport(b, 'nts-card', height, ['nts-actions']);
+      popupViewport(b, 'nts-card', height, ['nts-check-row'], ['nts-actions']);
     } finally { await b.close(); }
   }
   const b = await fixture({ mode: 'touch', width: 375, height: 800 }), events = [];
   try {
     await b.mount(paths.notice, { notice: splash(), onClosed: value => events.push(value) }, false);
     assert.equal(px(b, first(b, 'nts-card'), 'width'), 310, 'phone notice retains original 620rpx-equivalent card');
-    popupViewport(b, 'nts-card', 800, ['nts-content', 'nts-actions']);
+    popupViewport(b, 'nts-card', 800, ['nts-content'], ['nts-actions']);
     await b.dispatch(first(b, 'nts-btn-primary')); assert.deepEqual(events, [false]);
     assert.deepEqual(b.exitCalls, []);
   } finally { await b.close(); }
@@ -582,11 +592,11 @@ cases['upgrade-narrow-metadata-document'] = async () => {
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
     await b.mount(paths.upgrade, captureUpgrade([], updateInfo({ versionName })), false);
     const body = first(b, 'up-content');
-    for (const cls of ['up-header', 'up-title', 'up-version', 'up-badge-text', 'up-size']) {
-      assert.ok(walk(body).includes(first(b, cls)), 'full narrow/huge update heading and metadata scroll with the original announcement instead of growing a pinned header');
+    for (const cls of ['up-version', 'up-badge-text', 'up-size']) {
+      assert.ok(walk(body).includes(first(b, cls)), 'long release metadata scrolls with the announcement');
     }
     assert.equal(text(first(b, 'up-version')), versionName, 'long release metadata remains intact');
-    popupViewport(b, 'up-card', 360, ['up-header', 'up-content', 'up-footer']);
+    popupViewport(b, 'up-card', 360, ['up-content'], ['up-header', 'up-footer']);
     b.tv.qtSetTvMode('touch'); await b.flush();
     assert.equal(walk(first(b, 'up-content')).includes(first(b, 'up-header')), false, 'touch retains its original compact external header');
   } finally { await b.close(); }
@@ -602,7 +612,7 @@ cases['upgrade-short-action-budget'] = async () => {
         const actions = first(b, 'up-actions'), slots = actions.children.filter(node => classes(node).includes('up-action'));
         const inner = px(b, first(b, 'up-card'), 'width') - 48;
         const oldEqualSlot = (inner - 24) / 3; // original three flex slots and two 12px gaps
-        let rowWidth = 0;
+        let rowWidth = 0, rowHeight = 0, footerHeight = 16;
         for (const slot of slots) {
           const button = walk(slot).find(node => classes(node).includes('qt-button'));
           const label = walk(button).find(node => classes(node).includes('qt-button-label'));
@@ -613,17 +623,21 @@ cases['upgrade-short-action-budget'] = async () => {
           assert.ok(allocation >= completeLabel, 'short TV ' + width + '/' + tier + ' gives complete ' + text(label) + ' label, actual padding and border their own action width');
           assert.ok(px(b, slot, 'width') > 0, 'TV action has a concrete native flex-basis width');
           rowWidth += allocation + px(b, slot, 'margin-right');
+          rowHeight = Math.max(rowHeight, px(b, button, 'min-height') + px(b, slot, 'margin-top'));
           if (px(b, slot, 'margin-right') === 0) {
             assert.ok(rowWidth <= inner, 'complete remote action row fits the original footer inner width');
+            footerHeight += rowHeight;
             rowWidth = 0;
+            rowHeight = 0;
           }
         }
-        assert.equal(b.css(actions)['flex-wrap'], 'wrap');
-        popupViewport(b, 'up-card', 360, ['up-content', 'up-actions']);
+        assert.ok(footerHeight < 360 * 0.6, 'fixed action rows leave space for the scrollable document');
+        popupViewport(b, 'up-card', 360, ['up-content'], ['up-footer']);
+        assert.ok(walk(first(b, 'up-footer')).includes(actions));
         assert.deepEqual(slots.flatMap(slot => walk(slot).filter(node => classes(node).includes('qt-button')).map(node => node.props['data-qt-tv-id'])), ['upgrade-later', 'upgrade-direct', 'upgrade-browser']);
       }
       b.tv.qtSetTvMode('touch'); await b.flush();
-      assert.equal(b.css(first(b, 'up-actions'))['flex-wrap'], undefined, 'touch restores its original three-action or two-download row without a TV wrap override');
+      assert.equal(b.css(first(b, 'up-actions')).gap, undefined, 'touch uses the shared wrapping row without a TV gap override');
       for (const slot of b.byClass('up-action')) assert.equal(b.css(slot).width, undefined, 'touch original flexible action width is unchanged');
       await b.dispatch(b.button('以后再说'));
       assert.deepEqual(events, [['visible', false], ['closed']], 'original cancel public event order still fires once');
@@ -642,13 +656,17 @@ cases['long-title-document-budget'] = async () => {
           : { notice: splash({ title: fullTitle, url: 'https://fixture.example/notice' }) };
         await b.mount(paths[kind], props, false);
         const cls = kind === 'disclaimer' ? 'frd' : 'nts';
-        const title = first(b, cls + '-title'), body = first(b, cls + '-content');
-        assert.equal(text(title), fullTitle, 'complete backend title is rendered without truncation or substitution');
-        assert.ok(walk(body).includes(title), 'TV full title shares the original readonly document scroll budget instead of overflowing a one-line pinned header');
-        assert.equal(title.props['max-lines'], undefined, 'long title remains fully reachable rather than an ellipsis-only header');
-        popupViewport(b, cls + '-card', 360, [cls + '-title', cls + '-content', cls === 'frd' ? 'frd-btn' : 'nts-actions']);
+        const title = first(b, cls + '-title'), full = first(b, cls + '-full-title');
+        assert.equal(text(title), fullTitle);
+        assert.equal(title.props['max-lines'], 1, 'short windows retain a compact fixed heading');
+        assert.equal(text(full), fullTitle, 'overflowing backend titles remain available in full in the document');
+        assert.equal(full.props['max-lines'], undefined);
+        const viewport = popupViewport(b, cls + '-card', 360, [cls + '-full-title', cls + '-content'],
+          cls === 'frd' ? ['frd-header', 'frd-footer'] : ['nts-title-wrap', 'nts-actions']);
+        assert.ok(!walk(viewport).includes(title));
         b.tv.qtSetTvMode('touch'); await b.flush();
-        assert.equal(walk(first(b, cls + '-content')).includes(first(b, cls + '-title')), false, 'same-window touch restores the original external title placement');
+        assert.ok(!walk(first(b, 'qps-viewport')).includes(first(b, cls + '-title')), 'touch also keeps the heading fixed');
+        assert.equal(text(first(b, cls + '-full-title')), fullTitle);
         assert.equal(text(first(b, cls + '-title')), fullTitle);
       } finally { await b.close(); }
     }
@@ -663,18 +681,16 @@ cases['notice-short-budget'] = async () => {
       for (const tier of ['tiny', 'normal', 'huge']) {
         b.fonts.useFontScaleStore().setTier(tier); await b.flush();
         const card = first(b, 'nts-card');
-        popupViewport(b, 'nts-card', 360, ['nts-content', 'nts-actions', 'nts-check-row']);
-        assert.equal(b.css(first(b, 'nts-actions'))['flex-direction'], 'row', 'short TV retains the existing two actions side by side');
+        popupViewport(b, 'nts-card', 360, ['nts-content', 'nts-check-row'], ['nts-actions']);
         const know = first(b, 'nts-btn-primary'), jump = first(b, 'nts-btn-secondary'), check = first(b, 'nts-check-row');
-        const checkOwnLine = px(b, check, 'margin-top') > 0;
         const inner = px(b, card, 'width') - 48;
-        const checkReserved = checkOwnLine ? 0 : px(b, check, 'width') + 12;
-        const actionWidth = (inner - checkReserved - 12) / 2;
+        const actionWidth = (inner - 12) / 2;
         assert.ok(actionWidth >= px(b, first(b, 'nts-btn-text-primary'), 'font-size') * 4, 'complete know label fits its short-row allocation');
         assert.ok(actionWidth >= px(b, first(b, 'nts-btn-text-secondary'), 'font-size') * 4, 'complete jump label fits its short-row allocation');
         assert.ok(px(b, know, 'width') >= px(b, first(b, 'nts-btn-text-primary'), 'font-size') * 4 + 16, 'native row gets a concrete width, not a zero-basis flex-wrap action');
         assert.ok(px(b, jump, 'width') >= px(b, first(b, 'nts-btn-text-secondary'), 'font-size') * 4 + 16, 'native jump receives the same complete-label width contract');
-        assert.ok(px(b, know, 'width') + 12 + px(b, jump, 'width') + checkReserved <= inner, 'actual action widths and check reservation fit their single row');
+        assert.ok(px(b, know, 'width') + 12 + px(b, jump, 'width') <= inner, 'both fixed actions fit on one row');
+        assert.ok(Math.max(px(b, know, 'height'), px(b, jump, 'height')) + 20 < 360 * 0.6, 'fixed actions leave room for the document and checkbox');
         assert.ok(px(b, check, 'width') <= inner, 'five-character hide-today label and native checkbox fit the actual pane');
       }
     } finally { await b.close(); }
@@ -695,7 +711,7 @@ cases['notice-back-contract'] = async () => {
     assert.equal(b.collections.at(-1), first(b, 'nts-card'));
     assert.ok(classes(first(b, 'nts-mask')).includes('qt-tv-skip'));
     assert.ok(classes(first(b, 'nts-card')).includes('qt-tv-skip'));
-    assert.ok(classes(popupViewport(b, 'nts-card', 720, ['nts-content', 'nts-actions'])).includes('qt-tv-scroll'));
+    assert.ok(classes(popupViewport(b, 'nts-card', 720, ['nts-content'], ['nts-actions'])).includes('qt-tv-scroll'));
     assert.equal(first(b, 'nts-check-row'), undefined, 'locked splash retains original hidden hide-today control');
     const know = first(b, 'nts-btn-primary');
     const id = [...b.candidates.entries()].find(([, node]) => node === know)[0];

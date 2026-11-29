@@ -9,8 +9,9 @@
     @click="onCancel"
   >
     <view ref="tvPanel" class="qc-card qt-tv-skip" :class="layout.isWide ? 'qc-card-wide' : ''" :style="cardStyle" @click.stop>
-      <QtPopupScroll tv-id="confirm-document" :max-height="Math.max(0, qtPopupHeightPx() - 2)" :content-key="st.title.value + ':' + st.content.value">
-      <text class="qc-title" :class="layout.isWide ? 'qc-title-wide' : ''" :style="titleStyle" :max-lines="2">{{ st.title.value }}</text>
+      <text class="qc-title" :class="layout.isWide ? 'qc-title-wide' : ''" :style="titleStyle" :max-lines="titleLines">{{ st.title.value }}</text>
+      <QtPopupScroll v-if="st.content.value.length > 0 || titleOverflow" tv-id="confirm-document" :max-height="Math.max(0, qtPopupHeightPx() - 2)" :content-key="st.title.value + ':' + st.content.value">
+      <text v-if="titleOverflow" class="qc-full-title" :style="titleStyle">{{ st.title.value }}</text>
       <view
         v-if="st.content.value.length > 0"
         class="qc-content-scroll"
@@ -18,6 +19,7 @@
       >
         <text class="qc-content" :class="layout.isWide ? 'qc-content-wide' : ''" :style="contentStyle">{{ st.content.value }}</text>
       </view>
+      </QtPopupScroll>
       <view class="qc-btns" :class="layout.isWide ? 'qc-btns-wide' : ''">
         <QtButton
           v-if="st.showCancel.value"
@@ -30,7 +32,6 @@
         />
         <QtButton class="qc-btn" data-qt-tv-id="confirm-accept" :label="st.confirmText.value" :variant="st.danger.value ? 'danger' : 'primary'" :wrap="true" @click="onConfirm" />
       </view>
-      </QtPopupScroll>
     </view>
   </view>
 </template>
@@ -39,11 +40,11 @@
 import { computed, ref } from "vue";
 import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
-import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
+import { qtPopupHeightPx, qtSheetTextLinesPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
 import { useQtTvModal } from "@/uni_modules/qt-ui/composables/use-qt-tv-modal";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
-import { qtFontDual, qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale";
+import { qtFontDual, qtFontValuePx, fontScale } from "@/uni_modules/qt-ui/stores/font-scale";
 import { qtSheetWidth } from "@/uni_modules/qt-ui/composables/use-qt-widths";
 import { qtConfirmState, qtConfirmResolve } from "@/services/confirm";
 
@@ -53,6 +54,13 @@ const layout = useQtLayout();
 const tvPanel = ref<UniElement | null>(null);
 useQtTvModal(tvPanel, (): boolean => st.visible.value, onCancel, 3000);
 
+const titleLines = computed((): number => layout.paneHeight < 500 ? 1 : 2);
+const titleOverflow = computed((): boolean => {
+  const width = (layout.isTv ? qtSheetWidth("dialog") : Math.min(layout.paneWidth - 24, layout.isWide ? 320 : layout.windowWidth * 600 / 750))
+    - 2 - (layout.isWide ? 36 : layout.windowWidth * 64 / 750);
+  const font = layout.isWide ? qtFontValuePx(18) : 32 * fontScale.scale * layout.windowWidth / 750;
+  return qtSheetTextLinesPx(st.title.value, font, width) > titleLines.value;
+});
 const cardStyle = computed((): string => {
   const width = layout.isTv ? Math.max(1, qtSheetWidth("dialog")) : Math.max(1, Math.min(layout.paneWidth - 24, layout.isWide ? 320 : layout.windowWidth * 600 / 750));
   return "width:" + width + "px;max-height:" + qtPopupHeightPx() + "px;background-color:" + theme.skin.surface + ";border-color:" + theme.skin.divider + ";";
@@ -80,15 +88,16 @@ function onCancel() {
    用户 2026-11-13：压过 998 的迷你播放栏（此前 980 时红栏会画在确认弹窗上面）、
    999 的各弹层与 1000 的宽屏托管层；触控保留 1200，TV 的视觉与焦点统一为 3000。 */
 .qc-mask { position: absolute; left: 0; right: 0; top: 0; bottom: 0; align-items: center; justify-content: center; z-index: 1200; }
-.qc-card { width: 600rpx; border-width: 1px; border-style: solid; border-radius: 24rpx; overflow: hidden; }
+.qc-card { width: 600rpx; flex-direction: column; min-height: 0; border-width: 1px; border-style: solid; border-radius: 24rpx; overflow: hidden; }
 .qc-card-wide { width: 320px; border-radius: 14px; }
-.qc-title { text-align: center; font-weight: 600; margin-top: 40rpx; padding: 0 32rpx; }
-.qc-content-scroll { margin-top: 20rpx; margin-bottom: 36rpx; }
+.qc-title { flex-shrink: 0; text-align: center; font-weight: 600; margin-top: 40rpx; margin-bottom: 20rpx; padding: 0 32rpx; }
+.qc-content-scroll { margin-bottom: 36rpx; }
+.qc-full-title { flex-shrink: 0; font-weight: 600; padding: 0 18px; margin-bottom: 12px; }
 .qc-content { padding: 0 36rpx; line-height: 44rpx; }
-.qc-btns { margin-top: 24rpx; padding: 0 24rpx 24rpx; flex-direction: row; flex-wrap: wrap; }
+.qc-btns { flex-shrink: 0; padding: 12rpx 24rpx 24rpx; flex-direction: row; flex-wrap: wrap; }
 .qc-btn { flex: 1; margin: 6rpx; min-width: 0; }
-.qc-title-wide { margin-top: 22px; padding: 0 18px; }
-.qc-content-scroll-wide { margin-top: 11px; margin-bottom: 20px; }
+.qc-title-wide { margin-top: 22px; margin-bottom: 11px; padding: 0 18px; }
+.qc-content-scroll-wide { margin-bottom: 20px; }
 .qc-content-wide { padding: 0 20px; line-height: 24px; }
-.qc-btns-wide { margin-top: 12px; padding: 0 12px 12px; }
+.qc-btns-wide { padding: 6px 12px 12px; }
 </style>

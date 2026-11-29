@@ -17,25 +17,29 @@
 <template>
   <view v-if="active" class="frd-mask qt-tv-skip" :style="maskStyle">
     <view ref="tvPanel" class="frd-card qt-tv-skip" :class="layout.isWide ? 'frd-card-wide' : ''" :style="cardStyle">
+      <view class="frd-header" :class="layout.isWide ? 'frd-header-wide' : ''">
+        <text class="frd-title" :class="layout.isWide ? 'frd-title-wide' : ''" :style="titleStyle" :max-lines="titleLines">{{ title }}</text>
+      </view>
       <QtPopupScroll :content-key="title + ':' + content">
       <view class="frd-inner" :class="layout.isWide ? 'frd-inner-wide' : ''">
-      <text v-if="!tv.enabled" class="frd-title" :class="layout.isWide ? 'frd-title-wide' : ''" :style="titleStyle">{{ title }}</text>
+      <text v-if="titleOverflow" class="frd-full-title" :style="titleStyle">{{ title }}</text>
       <view
         class="frd-content"
         :class="layout.isWide ? 'frd-content-wide' : ''"
       >
-        <text v-if="tv.enabled" class="frd-title" :class="(tv.enabled || layout.isWide) ? 'frd-title-wide' : ''" :style="titleStyle">{{ title }}</text>
         <QtRichText :html="content" :color="theme.skin.text" :font-size="26" :line-height="1.7" align="left" />
       </view>
       <view v-if="hasUrl" data-qt-tv-id="disclaimer-link" class="frd-link" :class="layout.isWide ? 'frd-link-wide' : ''" :style="linkStyle" @click="onOpenUrl">
         <QtIcon name="globe" :size="layout.isWide ? 14 : 26" :color="theme.skin.accent" />
         <text class="frd-link-text" :class="layout.isWide ? 'frd-link-text-wide' : ''" :style="linkTextStyle">查看完整条款</text>
       </view>
+      </view>
+      </QtPopupScroll>
+      <view class="frd-footer" :class="layout.isWide ? 'frd-footer-wide' : ''">
       <view data-qt-tv-id="disclaimer-confirm" class="frd-btn" :class="[layout.isWide ? 'frd-btn-wide' : '', left > 0 ? 'qt-tv-skip' : '']" :style="buttonStyle" @click="onConfirm">
         <text class="frd-btn-text" :class="layout.isWide ? 'frd-btn-text-wide' : ''" :style="buttonTextStyle">{{ confirmLabel }}</text>
       </view>
       </view>
-      </QtPopupScroll>
     </view>
   </view>
 </template>
@@ -43,7 +47,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
-import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
+import { qtPopupHeightPx, qtSheetTextLinesPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtRichText from "@/uni_modules/qt-ui/components/qt-rich-text/qt-rich-text.uvue";
 import { qtFixedPaneStyle, useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
@@ -93,6 +97,13 @@ const title = computed((): string => {
   return n.title;
 });
 const content = computed((): string => (props.notice != null ? props.notice!.content : ""));
+const titleLines = computed((): number => layout.paneHeight < 500 ? 1 : 2);
+const titleOverflow = computed((): boolean => {
+  const width = Math.min(layout.paneWidth - (tv.enabled ? 56 : 24), qtSheetWidth("modal"))
+    - (layout.isWide ? 48 : 80 * layout.windowWidth / 750);
+  const font = layout.isWide ? qtFontValuePx(20) : 34 * fontScale.scale * layout.windowWidth / 750;
+  return qtSheetTextLinesPx(title.value, font, width) > titleLines.value;
+});
 const hasUrl = computed((): boolean => {
   const url = props.notice != null ? props.notice!.url : "";
   return url.indexOf("http://") == 0 || url.indexOf("https://") == 0;
@@ -104,7 +115,7 @@ const hasUrl = computed((): boolean => {
  * 不联动的话「很大」档标题上下会被裁一行（同页头 tab 的行高联动先例）。
  */
 const titleStyle = computed((): string => {
-  if (tv.enabled) return "color:" + theme.skin.text + ";" + qtFontDual(34, 20) + "line-height:" + Math.ceil(qtFontValuePx(20) * 1.4) + "px;flex-shrink:0;margin-bottom:12px;";
+  if (tv.enabled) return "color:" + theme.skin.text + ";" + qtFontDual(34, 20) + "line-height:" + Math.ceil(qtFontValuePx(20) * 1.4) + "px;";
   const s = fontScale.scale;
   const line = layout.isWide
     ? "line-height:" + Math.round(28 * s * 100) / 100 + "px;"
@@ -152,7 +163,7 @@ const confirmLabel = computed((): string => {
 
 /** 未读满时按钮置灰（不置灰的话用户会一直点，以为坏了） */
 const buttonStyle = computed((): string => {
-  const target = tv.enabled ? "height:56px;min-height:56px;flex-shrink:0;margin-top:16px;border-radius:28px;" : "";
+  const target = tv.enabled ? "height:56px;min-height:56px;flex-shrink:0;border-radius:28px;" : "";
   if (left.value > 0) return target + "background-color:" + theme.skin.surfaceStrong + ";";
   return target + "background-color:" + theme.skin.accent + ";";
 });
@@ -207,11 +218,18 @@ onUnmounted(() => {
 }
 .frd-card {
   width: 620rpx;
+  flex-direction: column;
+  min-height: 0;
   border-radius: 32rpx;
   overflow: hidden;
 }
-.frd-inner { padding: 40rpx 40rpx 32rpx; }
-.frd-inner-wide { padding: 24px 24px 20px; }
+.frd-header { flex-shrink: 0; padding: 32rpx 40rpx 24rpx; }
+.frd-header-wide { padding: 18px 24px 14px; }
+.frd-inner { padding: 0 40rpx 32rpx; }
+.frd-inner-wide { padding: 0 24px 20px; }
+.frd-full-title { flex-shrink: 0; font-weight: 600; margin-bottom: 12px; }
+.frd-footer { flex-shrink: 0; padding: 16rpx 40rpx 32rpx; }
+.frd-footer-wide { padding: 12px 24px 20px; }
 .frd-title {
   font-size: 34rpx;
   font-weight: 700;
@@ -219,7 +237,7 @@ onUnmounted(() => {
   text-align: center;
 }
 .frd-content {
-  margin-top: 24rpx;
+  flex-shrink: 0;
 }
 .frd-link {
   flex-direction: row;
@@ -236,7 +254,6 @@ onUnmounted(() => {
   justify-content: center;
   align-items: center;
   border-radius: 36rpx;
-  margin-top: 28rpx;
 }
 .frd-btn-text {
   font-size: 26rpx;
@@ -252,7 +269,7 @@ onUnmounted(() => {
   line-height: 28px;
 }
 .frd-content-wide {
-  margin-top: 14px;
+  flex-shrink: 0;
 }
 .frd-link-wide {
   margin-top: 12px;
@@ -264,7 +281,6 @@ onUnmounted(() => {
 .frd-btn-wide {
   height: 44px;
   border-radius: 22px;
-  margin-top: 16px;
 }
 .frd-btn-text-wide {
   font-size: 15px;
