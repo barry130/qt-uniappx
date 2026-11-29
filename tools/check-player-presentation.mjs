@@ -164,7 +164,7 @@ for (const [width, height, wide, safe] of [[375,667,false,0],[500,800,false,24],
     const m = playerQueueMetrics(width, height, wide, safe, scale);
     const baselineRow = wide ? 60 : 104 * width / 750; // Existing row density; no competing class height.
     assert.ok(m.stridePx + 0.000001 >= baselineRow, 'font growth must never shrink the existing queue row');
-    const measured = Math.max(56, Math.floor(height * 0.6) - (wide ? 56 : (cssRpx('sheet-head','height') + cssRpx('sheet-handle','height') + cssRpx('sheet-handle','margin-top') + cssRpx('sheet-handle','margin-bottom')) * width / 750) - safe - 2);
+    const measured = Math.max(0, Math.floor(height * 0.6) - (wide ? 56 : (cssRpx('sheet-head','height') + cssRpx('sheet-handle','height') + cssRpx('sheet-handle','margin-top') + cssRpx('sheet-handle','margin-bottom')) * width / 750) - safe - 2);
     assert.ok(m.panelHeightPx <= height * 0.6, 'whole queue panel, including header and safe area, fits the popup cap');
     assert.ok(Math.abs(m.viewportPx - measured) < 0.00001, 'first-frame estimate must subtract the actual fixed header, handle, border and safe area');
     const q = playerQueueWindow(5000, m.stridePx, m.viewportPx, 1200.5, 10);
@@ -199,13 +199,13 @@ assert.equal(cssPx('offset-track-wide','height'),36, 'wide offset track must not
 for (const [selector, props] of Object.entries({
   'offset-track-wide':['height','margin-top'], 'offset-rail-wide':['top','height','border-radius'],
   'offset-thumb-wide':['top','width','height','border-radius'], 'offset-scale-wide':['margin-top'],
-  'offset-steps-wide':['margin-top'], 'offset-step-wide':['height','border-radius'],
+  'offset-step-wide':['height','border-radius'],
   'offset-note-wide':['margin-top','line-height']
 })) {
   for (const prop of props) cssPx(selector,prop);
   assert.ok(page.includes(`'${selector}'`), `${selector} must be bound directly on its target node`);
 }
-assert.equal(cssValue('offset-step-wide','margin'),'0 6px');
+assert.equal(cssValue('offset-step-wide','margin'),'4px');
 assert.equal(cssValue('offset-step-wide','padding'),'0 12px');
 for (const [width,height,wide,safe] of [[375,667,false,34],[500,720,false,0],[640,360,true,20],[700,480,true,0],[900,720,true,32],[1280,800,true,0],[1600,1000,true,0]]) {
   for (const scale of [0.85,1,1.15,1.3,1.5]) {
@@ -228,7 +228,12 @@ assert.equal(playerOffsetFromClientX(0,0,0,10000,50,250),250, 'unmeasured zero-w
 assert.equal(playerOffsetThumbLeft(10000,10000,10,22),0, 'tiny track never produces negative thumb coordinates');
 assert.ok(page.includes('seq != offsetTrackSeq') && page.includes('!offsetOpen.value'), 'stale/closed offset measurements must be ignored');
 assert.ok(page.includes('offsetGeometry.value.trackWidthPx') && !page.includes('let offsetFallbackWidth'), 'fallback is reactive rather than plain cached geometry');
-assert.ok(page.includes('class="offset-scroll"') && page.includes(':style="offsetViewportStyle"'));
+for (const title of ['歌词偏移', '歌词字号']) {
+  const sheet = page.slice(page.lastIndexOf('<QtSheet', page.indexOf('title="' + title + '"')));
+  const template = sheet.slice(0, sheet.indexOf('</QtSheet>'));
+  assert.ok(template.indexOf('<template #footer>') < template.indexOf('class="offset-steps"'));
+  assert.ok(template.includes('<template #footer>') && !template.includes('<scroll-view'), 'lyric controls use the shared document and fixed footer');
+}
 const offsetDrag = page.slice(page.indexOf('function onOffsetTouchStart'),page.indexOf('function onOffsetTouchEnd'));
 assert.ok(!offsetDrag.includes('commitOffset(') && !offsetDrag.includes('setActiveMs('), 'moves only edit the draft');
 assert.ok(page.slice(page.indexOf('function onOffsetTouchEnd'),page.indexOf('function onOffsetTouchCancel')).includes('commitOffset(value)'), 'release still commits once');
@@ -259,6 +264,8 @@ assert.match(trackComponent, /<QtMarquee[^>]*class="pt-title"[^>]*:text="name"[^
 // inflation — the old round-trip implementation multiplied it and overshot past the text tail).
 assert.equal((mq.split('</template>')[0].match(/<text\b/g)||[]).length,2,'seamless loop needs the copy text');
 assert.match(mq, /v-if="overflowing"[^>]*ref="copyRef"/,'the copy must mount only when the text overflows');
+assert.match(mq, /ref="textRef" :style="textStyle"/, 'measure the original text without loop spacing');
+assert.match(mq, /ref="copyRef" :style="copyStyle"/, 'the loop spacing belongs only to the copy');
 assert.ok(mq.includes('"translateX(-" + distance + "px)"'),'the track must slide exactly one measured copy-width per iteration');
 assert.ok(!mq.includes('pixelRatio'),'the measured offset must feed translateX without pixelRatio scaling');
 assert.ok(mq.includes('easing: "linear"') && mq.includes('iterations: Infinity'),'the loop must be a seamless linear infinite cycle');

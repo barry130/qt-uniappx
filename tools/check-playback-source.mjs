@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import { compile } from "@vue/compiler-dom";
+import { parse } from "@vue/compiler-sfc";
 import * as Vue from "vue";
 
 const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8").replaceAll("\r\n", "\n");
@@ -141,17 +142,21 @@ function component(source, names, context, props) {
   const values = evaluate(script, ["props", ...names], { ...context, computed: Vue.computed, ref: Vue.ref,
     defineProps: () => props, withDefaults: (value, defaults) => Object.assign(value, { ...defaults, ...value }),
     defineEmits: () => context.emit });
-  const render = new Function("Vue", compile(source.match(/<template>([\s\S]*?)<\/template>/)[1],
-    { mode: "function", prefixIdentifiers: true, isCustomElement: () => true }).code)(Vue);
+  const template = parse(source).descriptor.template.content;
+  const render = new Function("Vue", compile(template,
+    { mode: "function", prefixIdentifiers: true, isCustomElement: tag => tag !== "QtSheet" }).code)({ ...Vue, resolveComponent: name => ({ name }) });
   const proxy = new Proxy({ ...context, ...props, ...values }, { get(target, key) {
     if (key in props) return props[key];
     const value = target[key]; return Vue.isRef(value) ? value.value : value;
   } });
-  return { ...values, nodes: () => descendants(render(proxy, [])) };
+  return { ...values, nodes: () => descendants(render(proxy, []), { height: values.viewportPx?.value ?? 0 }) };
 }
-function descendants(node) {
+function descendants(node, slotProps = {}) {
   if (node == null || typeof node !== "object") return [];
-  return [node, ...(Array.isArray(node.children) ? node.children.flatMap(descendants) : [])];
+  const children = Array.isArray(node.children) ? node.children
+    : node.children?.body ? node.children.body(slotProps)
+    : node.children?.default ? node.children.default() : [];
+  return [node, ...children.flatMap(child => descendants(child, slotProps))];
 }
 function styleValue(node, property) {
   const style = Vue.normalizeStyle(node.props?.style);
@@ -183,7 +188,7 @@ function sheetHost(registry, width = 360, height = 640, wide = false, windowWidt
   };
   Object.assign(base, evaluate(read("uni_modules/qt-ui/composables/use-qt-selection-reveal.ts"), ["useQtSelectionReveal"],
     { ...base, computed: Vue.computed }));
-  const sheet = component(sheetSource, ["emit", "layout", "theme", "registry", "sources", "specialCount", "qualities", "reveal", "qualityReveal", "viewportPx", "listPx", "headingPx", "columnWidthPx", "close", "pickSource", "pickQuality", "tvNoteLine"], base, props);
+  const sheet = component(sheetSource, ["emit", "layout", "theme", "registry", "sources", "specialCount", "qualities", "reveal", "qualityReveal", "viewportPx", "listHeight", "headingPx", "columnWidthPx", "close", "pickSource", "pickQuality", "tvNoteLine"], base, props);
   mounts.forEach(fn => fn());
   return { sheet, props, layout, fonts, events, disposes, async flush() {
     await drain();
@@ -293,14 +298,14 @@ await check("the source is plain text pinned to the row's right edge over a tigh
   // 三行间距收紧——行间 margin 4→2、歌手/词作行触控底 44→36。总高度预算与 portraitPlayerMetrics 同源。
   const grouped = metrics.playingTrackMetrics(342, 390, false, false, 1, "网易·母带24bit", false, "自由的你", "邓紫棋");
   assert.equal(grouped.stacked, false, "an ordinary artist and source share one meta row");
-  assert.ok(grouped.artistWidthPx < 80, "the artist keeps its natural text width instead of stretching");
-  assert.ok(grouped.artistWidthPx + grouped.gapPx + grouped.sourceWidthPx <= 342, "artist, gap and source stay inside the block width");
+  assert.ok(grouped.artistWidthPx > 80, "the artist ceiling uses the available row width rather than estimated glyph widths");
+  assert.ok(Math.abs(grouped.artistWidthPx + 24 * 390 / 750 + 4 + grouped.gapPx + grouped.sourceWidthPx - 342) < 0.001, "artist, arrow, gap and source share the full block width");
   assert.ok(grouped.sourceWidthPx >= 44 && grouped.metaRowPx >= 36, "the source keeps a 44px-wide tap over a 36px-tall row");
   assert.ok(grouped.metaRowPx < 44, "the tightened meta row no longer reserves the old 44px floor");
   const overflow = metrics.playingTrackMetrics(200, 320, false, false, 1, "网易·母带24bit", false, "自由的你", "一二三四五六七八九十十一十二十三十四");
   assert.equal(overflow.stacked, true, "no room drops the source below the artist row");
   assert.equal(overflow.metaHeightPx, overflow.metaRowPx * 2 + 2, "stacking still reserves both rows with the tightened 2px gap");
-  assert.ok(overflow.artistWidthPx <= 200 - 24 * 320 / 750 - 4 + 0.001, "the stacked artist keeps the full row minus its arrow");
+  assert.ok(Math.abs(overflow.artistWidthPx - (200 - 24 * 320 / 750 - 4)) < 0.001, "the stacked artist keeps the full row minus its arrow");
   assert.ok(!/\.pt-source \{[^}]*background/.test(trackSource) && !/\.pt-source \{[^}]*border/.test(trackSource), "the pill background and border are gone");
   assert.ok(!trackSource.includes("pt-source\" :style=\"'width:' + metrics.sourceWidthPx + 'px;background-color:'"), "no inline pill color remains on the source");
   assert.ok(trackSource.includes("props.artist"), "the component feeds its real artist width to the metrics");
@@ -382,9 +387,34 @@ await check("wide control templates use native margins that agree with the trans
     assert.equal(tools.length, count + 1);
     const toolMargin = tools.reduce((sum, node) => sum + Number.parseFloat(styleValue(node, "margin-left") ?? "0"), 0);
     assert.equal(tools.length * 44 + toolMargin, wideMetrics.toolsWidthPx);
+    actions.length = 0;
+    let stopped = 0;
+    tools.forEach(node => node.props.onClick({ stopPropagation: () => { stopped++; } }));
+    assert.deepEqual(actions, [...barTools.map(tool => tool.id), "more"]);
+    assert.equal(stopped, tools.length, "tool triggers stop their opening click before changing overlay state");
     assert.equal(styleValue(center, "gap"), undefined);
   }
   assert.doesNotMatch(pageSource, /\bgap\s*:/, "Vapor warned that CSS gap is unsupported; do not reintroduce it");
+});
+await check("phone source tools and the more menu stop the opening click", () => {
+  const phoneTools = between(pageSource, '<view class="bar-row"', '\n        </view>') + '\n</view>';
+  const moreTools = '<view>' + between(pageSource, '<view v-for="tool in barSheetTools"', '\n          </view>') + '\n</view>';
+  const render = template => new Function("Vue", compile(template,
+    { mode: "function", prefixIdentifiers: true, isCustomElement: () => true }).code)(Vue);
+  const actions = [];
+  const context = { barTools: [{ id: "source", label: "换源", icon: "link" }],
+    barSheetTools: [{ id: "source", label: "换源", hint: "更换播放音源", icon: "link" }],
+    portraitMetrics: { toolRowPx: 44 }, playerRail: "#ddd", playerMuted: "#777", theme,
+    qtFontDual: () => "", barIconColor: () => "#777", playerBar: { isVisible: () => true },
+    onBarTool: id => actions.push(id), onBarSheetTool: id => actions.push("menu:" + id),
+    openBarSheet: () => actions.push("more"),
+  };
+  const nodes = [phoneTools, moreTools].flatMap(template => descendants(render(template)(context, [])));
+  const triggers = nodes.filter(node => /(?:^|\s)(?:bar-hit|bar-sheet-row)(?:\s|$)/.test(node.props?.class ?? ""));
+  let stopped = 0;
+  triggers.forEach(node => node.props.onClick({ stopPropagation: () => { stopped++; } }));
+  assert.deepEqual(actions, ["source", "more", "menu:source"]);
+  assert.equal(stopped, triggers.length);
 });
 await check("source candidates keep complete versions, separate metadata and reject stale picks", () => {
   let revision = 1, configEpoch = 1, opened = null;
@@ -416,41 +446,78 @@ await check("source candidates keep complete versions, separate metadata and rej
 });
 function actionHost(audioSource = null) {
   const events = [], qualities = new Map(), pending = deferred(); let epoch = 1, revision = 1;
+  const visible = Vue.ref(false), section = Vue.ref("source"), pageVisible = Vue.ref(true);
   const current = song("a"), player = Vue.reactive({ current, queue: [current], progress: 37, playing: false, radioActive: true,
     playbackRevision: () => revision, effQualityOf: value => qualities.get(value.platform) ?? "full", resolvedUrlOf: value => value.url ?? "",
     currentIndex: () => 0, setSourceQuality(id, platform) { qualities.set(platform, id); events.push(["quality", id, platform]); return true; },
-    play(...args) { events.push(["play", ...args]); this.current = args[0]; this.queue = args[1]; this.playing = args[5]; revision++; },
+    replaceCurrentPlayback(value) {
+      events.push(["replace", value, this.playing, this.progress, this.radioActive]);
+      Object.assign(this.current, { url: value.url, urlFetchedAt: value.urlFetchedAt, urlSourcePolicy: value.urlSourcePolicy });
+      revision++;
+      return true;
+    },
+    play() { throw Error("replacement must not rebuild the queue"); },
     pause() { throw Error("replacement must not start then pause"); } });
   const musicApi = { playUrl: (...args) => { events.push(["preflight", ...args]); return pending.promise; }, playConfigEpoch: () => epoch,
     playbackInfoOf: value => ({ source: audioSource ?? value, quality: "full", size: 0 }), playSourceOf: value => value, actualQualityOf: () => "eco",
     invalidatePlayUrl: noop, invalidatePreferredSource: noop };
   const page = evaluate(between(pageSource, "let qualityRequestSeq", "\nfunction onDiscTap()") +
-    between(pageSource, "function applySourceCandidate(", "\n/** Paint-only"), ["openPlaybackSource", "onPlaybackSourcePicked", "onPlaybackQualityPicked", "applyPlaybackQuality", "applySourceCandidate"], {
+    between(pageSource, "function applySourceCandidate(", "\n/** Paint-only"), ["openPlaybackSource", "closePlaybackSource", "onPlaybackSourcePicked", "onPlaybackQualityPicked", "applyPlaybackQuality", "applySourceCandidate"], {
     player, musicApi, sourceRegistry: { has: () => true, sourceQualities: () => [{ id: "eco", name: "标准" }, { id: "full", name: "无损" }] },
-    pageAlive: true, pageVisible: Vue.ref(true), playingLocalFile: Vue.ref(false), playingPodcast: Vue.ref(false),
+    pageAlive: true, pageVisible, nextTick: Vue.nextTick, playingLocalFile: Vue.ref(false), playingPodcast: Vue.ref(false),
     playbackInfo: Vue.computed(() => ({ source: audioSource ?? player.current })), playbackRequestedQuality: Vue.computed(() => player.effQualityOf(player.current)),
-    playbackSourceOpen: Vue.ref(false), playbackSourceSection: Vue.ref("source"), playbackMetadataTick: Vue.ref(0),
+    playbackSourceOpen: visible, playbackSourceSection: section, playbackMetadataTick: Vue.ref(0),
     beginLoading: () => 1, finishLoading: noop, refreshBitrateSettled: noop, playbackQualityLabel: (_source, id) => id,
-    savePreferredSource: (...args) => events.push(["preferred", ...args]), qtShowToast: noop,
+    savePreferredSource: (...args) => events.push(["preferred", ...args]), qtShowToast: noop, loadLyric: noop,
     openSourceSwitch: (...args) => events.push(["search", ...args]),
     showSourceCandidateDetail: (...args) => events.push(["detail", ...args]),
   });
-  return { page, player, events, pending, settingsChanged() { epoch++; }, selectionChanged() { revision++; } };
+  return { page, player, events, pending, visible, section, pageVisible, settingsChanged() { epoch++; }, selectionChanged() { revision++; } };
 }
+await check("source sheet opens after the trigger and coalesces repeated opening requests", async () => {
+  const host = actionHost();
+  host.page.openPlaybackSource();
+  assert.equal(host.visible.value, false, "the opening click completes before the new mask is mounted");
+  host.page.openPlaybackSource("quality");
+  await Vue.nextTick();
+  assert.equal(host.visible.value, true); assert.equal(host.section.value, "quality");
+  host.page.openPlaybackSource("source");
+  await Vue.nextTick();
+  assert.equal(host.section.value, "quality", "an already open panel keeps its opening snapshot");
+  assert.equal(host.events.length, 0, "opening never plays or selects a source");
+});
+await check("leaving or changing playback cancels deferred source-sheet opening", async () => {
+  const host = actionHost();
+  host.page.openPlaybackSource(); host.selectionChanged();
+  await Vue.nextTick();
+  assert.equal(host.visible.value, false, "a changed playback action cannot open a stale panel");
+  host.page.openPlaybackSource();
+  host.pageVisible.value = false;
+  host.page.closePlaybackSource();
+  host.pageVisible.value = true;
+  await Vue.nextTick();
+  assert.equal(host.visible.value, false, "a hide/show cycle invalidates the previous opening request");
+  host.pageVisible.value = false; host.page.openPlaybackSource();
+  await Vue.nextTick();
+  assert.equal(host.visible.value, false, "a hidden player cannot open a sheet");
+});
 await check("quality/source replacement preserves pause, queue identity, radio and progress", async () => {
   const host = actionHost();
+  const original = host.player.current, queue = host.player.queue;
   const job = host.page.applyPlaybackQuality("eco");
   assert.equal(host.events[0][0], "preflight", "test actually reaches the asynchronous engine boundary");
   host.pending.resolve("https://audio.invalid/new"); await job;
-  const play = host.events.find(item => item[0] === "play");
-  assert.equal(play[1].id, "a"); assert.equal(play[1].platform, "package_a");
-  assert.deepEqual(play.slice(3), [true, false, true, false], "restore position, radio active, start paused");
+  const replacement = host.events.find(item => item[0] === "replace");
+  assert.equal(replacement[1].id, "a"); assert.equal(replacement[1].platform, "package_a");
+  assert.deepEqual(replacement.slice(2), [false, 37, true]);
+  assert.equal(host.player.current, original); assert.equal(host.player.queue, queue);
   assert.equal(host.player.progress, 37); assert.equal(host.player.playing, false);
   host.events.length = 0;
   host.page.applySourceCandidate(song("b", "package_b"));
-  const sourcePlay = host.events.find(item => item[0] === "play");
-  assert.equal(sourcePlay[1].platform, "package_a"); assert.equal(sourcePlay[1].id, "a");
-  assert.equal(sourcePlay.at(-1), false); assert.equal(host.player.progress, 37);
+  const sourceReplacement = host.events.find(item => item[0] === "replace");
+  assert.equal(sourceReplacement[1].platform, "package_a"); assert.equal(sourceReplacement[1].id, "a");
+  assert.deepEqual(sourceReplacement.slice(2), [false, 37, true]); assert.equal(host.player.progress, 37);
+  assert.equal(host.player.current, original); assert.equal(host.player.queue, queue);
 });
 for (const reason of ["song", "settings", "pause", "quality"]) await check("stale quality reply never commits after " + reason + " changes", async () => {
   const host = actionHost(), job = host.page.applyPlaybackQuality("eco");
@@ -462,14 +529,15 @@ for (const reason of ["song", "settings", "pause", "quality"]) await check("stal
   host.pending.resolve("https://audio.invalid/stale"); await job;
   assert.equal(host.events.length, count, "late result cannot save preferences/quality or start playback");
 });
-await check("source panel rejects a selection made for a prior playback action", () => {
-  const host = actionHost(); host.page.openPlaybackSource("quality"); host.selectionChanged();
+await check("source panel rejects a selection made for a prior playback action", async () => {
+  const host = actionHost(); host.page.openPlaybackSource("quality"); await Vue.nextTick(); host.selectionChanged();
   host.page.onPlaybackQualityPicked("eco"); assert.equal(host.events.length, 0);
 });
-await check("returning from a fallback source keeps the original song available even when search excludes it", () => {
+await check("returning from a fallback source keeps the original song available even when search excludes it", async () => {
   const host = actionHost(song("fallback", "package_b"));
   host.player.current.url = "https://audio.invalid/fallback";
   host.page.openPlaybackSource();
+  await Vue.nextTick();
   host.page.onPlaybackSourcePicked("package_a");
   assert.equal(host.events.length, 1);
   const detail = host.events[0];
@@ -480,11 +548,14 @@ await check("returning from a fallback source keeps the original song available 
   assert.equal(host.player.current.url, "https://audio.invalid/fallback");
   assert.equal(host.player.progress, 37); assert.equal(host.player.playing, false);
   host.events.length = 0;
+  host.page.closePlaybackSource();
   host.page.openPlaybackSource();
+  await Vue.nextTick();
   host.page.onPlaybackSourcePicked("new_service");
   assert.deepEqual(host.events, [["search", false, "new_service"]]);
   host.events.length = 0;
-  host.page.openPlaybackSource(); host.selectionChanged();
+  host.page.closePlaybackSource();
+  host.page.openPlaybackSource(); await Vue.nextTick(); host.selectionChanged();
   host.page.onPlaybackSourcePicked("package_a"); assert.equal(host.events.length, 0);
 });
 
@@ -497,7 +568,7 @@ await check("native timeline receives a paused intent directly, without a transi
   });
   const host = Object.create(PlayerStore.prototype), current = song("a");
   Object.assign(host, { current, queue: [current], playing: false, progress: 37, playSeq: 1, radioActive: true,
-    stalledMap: new Map(), policyBlockedMap: new Map(), localPathByMid: new Map(), resolvedUrlMap: new Map(), history: [], lockedNextMid: "", mode: "repeat",
+    stalledMap: new Map(), policyBlockedMap: new Map(), localPathByMid: new Map(), resolvedUrlMap: new Map(), resolveRequests: new Map(), history: [], lockedNextMid: "", mode: "repeat",
     listenSession: { start: noop }, startProgressClock: noop, persist: noop, syncSongExtras: noop, preloadNextUrl: noop,
     refreshLocalPathIndex: noop, adoptLocalPathIfIndexed: noop, buildTimelineItem: value => ({ mediaId: value.platform + ":" + value.id, uri: "fixture" }),
     markProgress(value) { this.progress = value; } });
@@ -506,6 +577,179 @@ await check("native timeline receives a paused intent directly, without a transi
   assert.equal(host.playing, false); assert.equal(host.progress, 37);
   assert.equal(calls.length, 1); assert.equal(calls[0][2], false); assert.equal(calls[0][3], 37);
   assert.ok(host.pauseIntentAt > 0);
+});
+
+for (const playing of [false, true]) await check("current replacement avoids full-queue I/O and keeps duplicate/random/FM position: " + playing, () => {
+  const calls = [], storage = [], source = read("stores/player.ts");
+  const forbidden = () => { throw Error("replacement touched an unrelated collection or rebuilt the timeline"); };
+  const { PlayerStore } = evaluate(between(source, "class PlayerStore {", "\nconst player = reactive(new PlayerStore())"), ["PlayerStore"], {
+    UTSJSONObject, uni: { $emit: name => calls.push(["intent", name]), setStorageSync: (key, value) => storage.push([key, JSON.parse(value)]) },
+    PROGRESS_KEY: "qt-player-progress", preferredSource: () => song("chosen", "package_b"),
+    audioPlayer: { replaceCurrent: (...args) => { calls.push(["native", ...args]); return true; } },
+    desktopLyric: { notifyLyricChanged: () => calls.push(["lyrics"]) },
+  });
+  const current = song("duplicate"), first = song("duplicate");
+  const queue = [first, ...Array.from({ length: 2000 }, (_, index) => song(String(index))), current, song("last")];
+  const history = [current, first], timeline = queue.map(value => value.platform + ":" + value.id).reverse();
+  const host = Object.create(PlayerStore.prototype);
+  Object.assign(host, { current, queue, history, timelineIds: timeline, progress: 37, duration: 100, playing, playSeq: 1, radioActive: true,
+    radioSession: "same-session", lockedNextMid: "package_a:last", mode: "random",
+    resolveRequests: new Map([["package_a:duplicate", 1], ["package_a:last", 2]]),
+    localPathByMid: new Map(), localFirstUsed: new Map(), resolvedUrlMap: new Map(), stalledMap: new Map(), policyBlockedMap: new Map(),
+    listenSession: { resetSample: noop, start: forbidden }, markProgress(value) { this.progress = value; },
+    startProgressClock: noop, refreshNativeRating: noop, refreshCarLyric: noop,
+    effQualityOf: value => value.platform === "package_b" ? "eco" : "full",
+    pushTimeline: forbidden, persist: forbidden, syncSongExtras: forbidden, preloadNextUrl: forbidden, refreshLocalPathIndex: forbidden,
+  });
+  assert.equal(host.replaceCurrentPlayback({ ...current, url: "", urlFetchedAt: 0 }), true);
+  const call = calls.find(value => value[0] === "native");
+  assert.equal(call[1].mediaId, "package_a:duplicate");
+  assert.match(call[1].uri, /source=package_b%3Achosen/);
+  assert.deepEqual(call.slice(2), [playing, 37]);
+  assert.equal(host.current, current); assert.equal(host.queue, queue); assert.equal(host.queue[0], first);
+  assert.equal(host.currentIndex(), queue.length - 2); assert.equal(host.history, history); assert.equal(host.timelineIds, timeline);
+  assert.equal(host.mode, "random"); assert.equal(host.lockedNextMid, "package_a:last");
+  assert.equal(host.radioSession, "same-session"); assert.equal(host.radioActive, true); assert.equal(host.playing, playing);
+  assert.equal(host.playSeq, 2); assert.equal(host.resolveRequests.has("package_a:duplicate"), false);
+  assert.equal(host.resolveRequests.get("package_a:last"), 2);
+  assert.deepEqual(storage, [["qt-player-progress", { key: "package_a:duplicate", progress: 37, duration: 100 }]]);
+  const count = calls.length;
+  assert.equal(host.replaceCurrentPlayback(song("stale")), false); assert.equal(calls.length, count);
+  host.pushTimeline = (...args) => calls.push(["recover", ...args]);
+  const fallback = { replaceCurrent: () => false };
+  const { PlayerStore: Recovery } = evaluate(between(source, "class PlayerStore {", "\nconst player = reactive(new PlayerStore())"), ["PlayerStore"], {
+    UTSJSONObject, uni: { $emit: noop, setStorageSync: noop }, PROGRESS_KEY: "qt-player-progress",
+    preferredSource: () => null, audioPlayer: fallback, desktopLyric: { notifyLyricChanged: noop },
+  });
+  assert.equal(Recovery.prototype.replaceCurrentPlayback.call(host, { ...current, url: "" }), true);
+  assert.deepEqual(calls.find(value => value[0] === "recover"), ["recover", current, 37, playing]);
+});
+
+function resolveHost(localFirst = false) {
+  const source = read("stores/player.ts"), requests = [], localRequests = [], calls = [];
+  const current = song("a"), next = song("b"), mediaId = "package_a:a";
+  const host = { current, playing: true, resolveSequence: 0, resolveRequests: new Map(),
+    resolvedUrlMap: new Map(), stalledMap: new Map(), policyBlockedMap: new Map(), localFirstFailed: new Map(),
+    localFirstUsed: new Map(), localFirstTick: 0, resolveInFlightMid: "",
+    findSongByMediaId: key => key === mediaId ? current : key === "package_a:b" ? next : null,
+    fetchUrlWithTimeout() { const request = deferred(); requests.push(request); return request.promise; },
+    syncLocalFileMedia: noop, quality: "full",
+  };
+  const audio = {
+    isDlnaActive: () => false, dlnaPlaybackState: () => null,
+    resolveDone: (...args) => calls.push(["done", ...args]), resolveFail: (...args) => calls.push(["fail", ...args]),
+  };
+  const body = between(source, "    const resolveRequestedUrl =", "    audioPlayer.onResolveRequest(");
+  const { bindResolve } = evaluate("function bindResolve() {\n" + body + "\nreturn resolveRequestedUrl;\n}", ["bindResolve"], {
+    audioPlayer: audio, localFirstEnabled: () => localFirst,
+    localFileFor: () => { const request = deferred(); localRequests.push(request); return request.promise; },
+    URL_FETCH_BUDGET_MS: 10000, sourcePolicyRevision: () => "policy", preferredSource: () => null,
+    musicApi: { invalidatePlayUrl: noop, playRefererOf: () => "" },
+  });
+  const receive = bindResolve.call(host);
+  const resolve = (key, generation, refresh = false, requestId = generation > 0 ? "" : "loader") =>
+    receive(key, generation, refresh, requestId);
+  return { host, current, mediaId, requests, localRequests, calls, audio, resolve };
+}
+
+for (const generation of [0, 8]) await check("a late cast request cannot displace the current resolver: generation " + generation, async () => {
+  const env = resolveHost();
+  env.audio.isDlnaActive = () => generation > 0;
+  env.audio.dlnaPlaybackState = () => generation > 0 ? { generation, mediaId: env.mediaId } : null;
+  env.resolve(env.mediaId, generation);
+  env.resolve(env.mediaId, 7, true);
+  if (generation > 0) env.resolve(env.mediaId, 0);
+  assert.equal(env.requests.length, 1);
+  env.requests[0].resolve({ url: "https://audio.invalid/current", stalled: false });
+  await drain();
+  assert.deepEqual(env.calls, [["done", env.mediaId, "https://audio.invalid/current", generation, "", generation > 0 ? "" : "loader"]]);
+  assert.equal(env.host.resolveRequests.size, 0);
+});
+
+await check("late resolutions cannot overwrite a new source or clear an independent next-song request", async () => {
+  const env = resolveHost();
+  env.resolve(env.mediaId, 0); env.resolve("package_a:b", 0);
+  env.host.resolveRequests.delete(env.mediaId);
+  env.resolve(env.mediaId, 0);
+  env.requests[0].resolve({ url: "https://audio.invalid/old", stalled: false });
+  await drain();
+  assert.equal(env.calls.length, 0);
+  assert.equal(env.host.resolveRequests.size, 2);
+  env.requests[2].resolve({ url: "https://audio.invalid/new", stalled: false });
+  env.requests[1].resolve({ url: "https://audio.invalid/next", stalled: false });
+  await drain();
+  assert.deepEqual(env.calls.map(value => value.slice(0, 3)), [
+    ["done", env.mediaId, "https://audio.invalid/new"], ["done", "package_a:b", "https://audio.invalid/next"],
+  ]);
+  assert.equal(env.current.url, "https://audio.invalid/new");
+  assert.equal(env.host.resolveRequests.size, 0);
+});
+
+await check("obsolete local lookup cannot restart online resolution after a source replacement", async () => {
+  const env = resolveHost(true);
+  env.resolve(env.mediaId, 0); env.resolve(env.mediaId, 0);
+  env.localRequests[1].resolve(null); await drain();
+  env.localRequests[0].resolve("file:///old.mp3"); await drain();
+  assert.equal(env.calls.length, 0); assert.equal(env.requests.length, 1);
+  env.requests[0].resolve({ url: "https://audio.invalid/new", stalled: false });
+  await drain();
+  assert.equal(env.current.url, "https://audio.invalid/new");
+  assert.equal(env.host.localFirstUsed.size, 0);
+});
+
+await check("bridge delivery failures still release the active resolver and keep reentrant requests", async () => {
+  const env = resolveHost();
+  env.audio.resolveDone = () => { throw Error("native delivery failed"); };
+  env.resolve(env.mediaId, 0);
+  env.requests[0].resolve({ url: "https://audio.invalid/new", stalled: false }); await drain();
+  assert.deepEqual(env.calls, [["fail", env.mediaId, 0, "loader"]]);
+  assert.equal(env.host.resolveRequests.size, 0);
+  env.audio.resolveDone = () => { env.resolve(env.mediaId, 0); };
+  env.resolve(env.mediaId, 0);
+  env.requests[1].resolve({ url: "https://audio.invalid/retry", stalled: false }); await drain();
+  assert.equal(env.host.resolveRequests.size, 1, "finishing a delivery must not remove its synchronous replacement");
+  env.audio.resolveDone = (...args) => env.calls.push(["done", ...args]);
+  env.requests[2].resolve({ url: "https://audio.invalid/latest", stalled: false }); await drain();
+  assert.equal(env.host.resolveRequests.size, 0);
+});
+
+for (const playing of [false, true]) await check("Android replaces only the selected occurrence with pause/position intact: " + playing, () => {
+  const source = read("uni_modules/qt-audio-player/utssdk/app-android/index.uts");
+  const body = source.slice(source.indexOf("export function audioReplaceCurrent("))
+    .replaceAll(".toInt()", "").replaceAll(".toDouble()", "").replaceAll(".toLong()", "");
+  const original = { mediaId: "a", uri: "qt-resolve://a", title: "a", artist: "", album: "", coverUrl: "" };
+  const other = { ...original, mediaId: "b", uri: "qt-resolve://b" };
+  const timeline = [original, other, { ...original }];
+  const items = timeline.slice(), calls = [];
+  let selected = 2, intent = playing, position = 37;
+  const player = {
+    getCurrentMediaItem: () => items[selected], getCurrentMediaItemIndex: () => selected,
+    getMediaItemCount: () => items.length, getMediaItemAt: index => items[index],
+    replaceMediaItem: (index, value) => { calls.push(["replace", index]); items[index] = value; },
+    setPlayWhenReady: value => { intent = value; },
+    addMediaItem: (index, value) => { calls.push(["insert", index]); items.splice(index, 0, value); },
+    removeMediaItem: index => { calls.push(["remove", index]); items.splice(index, 1); },
+    seekTo: (index, milliseconds) => { selected = index; position = milliseconds / 1000; },
+    prepare: () => calls.push(["prepare"]),
+    play: () => { assert.equal(playing, true); calls.push(["play"]); intent = true; },
+  };
+  const versions = new Map();
+  const { audioReplaceCurrent } = evaluate(body, ["audioReplaceCurrent"], {
+    dlnaActive: () => false, gMediaPlayer: player, gLastTimelineItems: timeline, gLastTimelineIndex: 2,
+    gDlnaReturnRevision: 0, gCarLyricGen: 0, gAwaitPrepare: false,
+    gReloadVersions: { put: (key, value) => versions.set(key, value) }, gReloadSequence: { incrementAndGet: () => 1 },
+    gResolvedUrls: { remove: noop }, gCacheKeyByMid: { remove: noop }, buildPlaylistMediaItem: value => value,
+    requestAudioFocusIfNeeded: noop, startProgressPolling: noop,
+  });
+  const replacement = { ...original, uri: "qt-resolve://a?source=new" };
+  assert.equal(audioReplaceCurrent(replacement, playing, 37), true);
+  assert.equal(selected, 2); assert.equal(position, 37); assert.equal(intent, playing);
+  assert.equal(items.length, 3); assert.equal(items[0], replacement); assert.equal(items[2], replacement);
+  assert.equal(items[1], other); assert.equal(timeline[1], other); assert.equal(versions.get("a"), 1);
+  assert.deepEqual(calls.slice(0, 4), [["replace", 0], ["insert", 3], ["remove", 2], ["prepare"]]);
+  assert.equal(audioReplaceCurrent(replacement, playing, 37), true, "same URI still reloads the current item");
+  const before = calls.length;
+  assert.equal(audioReplaceCurrent(other, playing, 37), false); assert.equal(calls.length, before);
 });
 
 console.log("Playback source/player UI: " + passed + " production regressions passed");

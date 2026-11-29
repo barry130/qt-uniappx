@@ -5,7 +5,7 @@ import { loadMediaPalette } from "../services/media-image";
 
 /** One request per settled cover; hidden pages do not decode or commit late image results. */
 export function useCoverPalette(source: () => string, enabled: () => boolean) {
-  const palette = ref<MediaPalette | null>(null);
+  const palette = ref<MediaPalette | null>(enabled() ? cachedMediaPalette(source()) : null);
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stop: (() => void) | null = null;
@@ -17,11 +17,10 @@ export function useCoverPalette(source: () => string, enabled: () => boolean) {
   }
   function update(): void {
     cancel();
-    palette.value = null;
     const key = source();
-    if (!enabled() || key.length == 0 || disposed) return;
-    const cached = cachedMediaPalette(key);
-    if (cached != null) { palette.value = cached; return; }
+    if (!enabled() || key.length == 0 || disposed) { palette.value = null; return; }
+    palette.value = cachedMediaPalette(key);
+    if (palette.value != null) return;
     const request = generation;
     const current = (): boolean => !disposed && request == generation && enabled() && source() == key;
     timer = setTimeout(async () => {
@@ -33,7 +32,6 @@ export function useCoverPalette(source: () => string, enabled: () => boolean) {
       palette.value = value;
     }, 120);
   }
-  // Defer the immediate read until the page has initialized its cover fallback state.
   onMounted(() => { stop = watch(() => source() + "|" + enabled(), update, { immediate: true }); });
   onUnmounted(() => {
     disposed = true;

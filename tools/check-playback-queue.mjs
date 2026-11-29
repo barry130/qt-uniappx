@@ -91,7 +91,7 @@ const stateNodes = ast.statements.filter(node => ts.isVariableStatement(node)
 // sheet. The legacy public opening/scroll assertions are unchanged.
 const handlers = ast.statements.filter(node => ts.isFunctionDeclaration(node)
   && ['openQueue', 'isCurrent', 'syncQueueOccurrences', 'currentQueueOccurrenceIndex',
-    'queueRowIndex', 'isCurrentQueueRow'].includes(node.name?.text));
+    'queueRowIndex', 'isCurrentQueueRow', 'queueRowAction'].includes(node.name?.text));
 const publicProgram = ts.transpileModule(stateNodes.map(node => node.getText(ast)).join('\n')
   + '\n' + script.slice(queueStart, queueEnd) + '\n' + handlers.map(node => node.getText(ast)).join('\n'),
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
@@ -136,7 +136,8 @@ function playerView({ index = 30, count = 61, width = 375, height = 667, wide = 
   const stride = () => metricsNow().stridePx;
   const maxScroll = () => Math.max(0, Math.ceil(player.queue.length * stride()) - viewportHeight());
   const scope = {
-    ...math, ref: Vue.ref, computed: Vue.computed, player, layout, fontScale, pageAlive: true,
+    ...math, ref: Vue.ref, computed: Vue.computed, player, layout, fontScale, pageAlive: true, pageVisible: Vue.ref(true),
+    samePlaybackSong: (left, right) => left != null && right != null && left.id === right.id && left.platform === right.platform,
     tv: { enabled: false },
     theme: { skin: { text: '#191d26', textMuted: '#737b8e', surfaceMuted: '#eeeeee', danger: '#e05050' } },
     qtFontDual: () => '', qtFixedPaneStyle: () => '', qtSheetWidth: () => 420,
@@ -164,6 +165,12 @@ function playerView({ index = 30, count = 61, width = 375, height = 667, wide = 
     const view = viewport();
     if (view == null) { mounted = false; command = undefined; return; }
     assert.equal(view.props['scroll-with-animation'], false, 'queue recovery must not start an animated jump');
+    assert.ok(Number.parseFloat(paint(view).height) > 0, 'queue keeps a concrete nonzero list height');
+    const panel = byClass(render(), 'sheet')[0];
+    assert.ok(panel.children.includes(byClass(panel, 'sheet-head')[0]), 'queue header is fixed directly in the panel');
+    assert.ok(panel.children.includes(byClass(panel, 'queue-list-viewport')[0]), 'list is not nested inside another scroll owner');
+    assert.equal(descendants(panel).filter(node => node.type === 'scroll-view').length, 1);
+    assert.equal(byClass(panel, 'queue-tv-more').length, 0, 'row actions no longer render a boxed text button');
     const next = view.props['scroll-top'];
     if (!mounted) {
       // The first property arrives before the host has committed content height.
@@ -202,6 +209,11 @@ function playerView({ index = 30, count = 61, width = 375, height = 667, wide = 
     close() { byClass(render(), 'mask')[0]?.props.onClick(); commit(); },
     touch() { viewport().props.onTouchstart(); },
     scroll(top) { actualTop = Math.max(0, Math.min(top, maxScroll())); viewport().props.onScroll({ detail: { scrollTop: actualTop } }); },
+    async play(index) {
+      const row = byClass(render(), 'queue-row').find(node => byClass(node, 'queue-name')[0]?.children === 'track-' + index);
+      assert.ok(row, 'clicked queue row is rendered');
+      await row.props.onClick(); commit();
+    },
     layout, fontScale, player, commands, dispose() { scope.pageAlive = false; stops.forEach(stop => stop()); } };
 }
 let viewCases = 0;
@@ -245,7 +257,9 @@ for (const change of [{ windowWidth: 500 }, { paneWidth: 960, paneHeight: 600, w
 resized.fontScale.scale = 1.5; resized.settle();
 assert.ok(Math.abs(resized.actualTop() / resized.stride() - 20.25) < 0.00001);
 resized.player.current = resized.player.queue[45]; resized.commit(); resized.settle();
-revealed(resized, 45, 'an external playing-song change still reveals the new row');
+assert.ok(Math.abs(resized.actualTop() / resized.stride() - 20.25) < 0.00001, 'external playback changes preserve the browsing position');
+resized.close(); resized.open(); resized.settle();
+revealed(resized, 45, 'reopening locates the new playing song');
 resized.dispose();
 
 for (const batchTicks of [false, true]) {
@@ -258,7 +272,7 @@ for (const batchTicks of [false, true]) {
   const batched = playerView({ batchTicks, initialReply: true });
   batched.open(); batched.player.current = batched.player.queue[45]; batched.commit();
   batched.scroll(0); batched.settle();
-  revealed(batched, 45, 'a song change before first measurement preserves its intent through delayed zero replies and batched ticks');
+  revealed(batched, 30, 'a song change before first measurement preserves the original opening position');
   batched.dispose();
 }
 const reordered = playerView({ initialReply: true });
@@ -272,13 +286,13 @@ reordered.dispose();
 for (const batchTicks of [false, true]) {
   const movedTail = playerView({ index: 60, batchTicks });
   movedTail.open(); movedTail.settle();
-  const tailTarget = movedTail.actualTop();
   movedTail.touch(); movedTail.scroll(0);
   const nextQueue = [...movedTail.player.queue];
   [nextQueue[59], nextQueue[60]] = [nextQueue[60], nextQueue[59]];
   movedTail.player.queue = nextQueue; movedTail.commit(); movedTail.settle();
-  assert.equal(movedTail.actualTop(), tailTarget, 'same-target tail reorder must not cancel a current-song replay in the same flush');
-  revealed(movedTail, 60, 'tail reordering after manual browsing still reveals the actual playing song');
+  assert.equal(movedTail.actualTop(), 0, 'reordering the playing song does not pull a browsed queue back to the tail');
+  movedTail.close(); movedTail.open(); movedTail.settle();
+  revealed(movedTail, 60, 'reopening still locates the reordered playing occurrence');
   movedTail.dispose();
 }
 
@@ -311,8 +325,21 @@ touchDuringReplay.dispose(); viewCases++;
 const changedSong = playerView();
 changedSong.open(); changedSong.stepTick(); changedSong.stepReply();
 changedSong.player.current = changedSong.player.queue[45]; changedSong.commit(); changedSong.settle();
-revealed(changedSong, 45, 'an old replay cannot overwrite a newer playing-song command');
+revealed(changedSong, 30, 'a pending opening replay does not start following later playback changes');
 changedSong.dispose();
+
+for (const [width, height, wide] of [[375, 667, false], [960, 600, true]]) {
+  const selected = playerView({ width, height, wide });
+  selected.open(); selected.settle();
+  const before = selected.actualTop(), commands = selected.commands.length;
+  await selected.play(32); selected.settle();
+  assert.equal(selected.player.current.id, 'track-32');
+  assert.equal(selected.actualTop(), before, 'clicking a rendered song retains the exact list offset');
+  assert.equal(selected.commands.length, commands, 'row playback publishes no scroll command');
+  selected.close(); selected.open(); selected.settle();
+  revealed(selected, 32, 'a new opening locates the last selected song');
+  selected.dispose();
+}
 
 const remounted = playerView();
 remounted.open(); remounted.stepTick(); remounted.close();

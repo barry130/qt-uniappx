@@ -109,7 +109,7 @@ export function playbackQueueMetrics(width: number, height: number, wide: boolea
   const insetBottomPx = wide ? Math.max(0, dock) + 12 : 0;
   const panelBottomPx = wide ? 8 : Math.max(12 * unit, safeBottom);
   const panelLimitPx = Math.max(0, Math.floor(Math.min(height * 0.6, height - Math.max(0, status) - insetBottomPx - 24)));
-  const cap = Math.max(56, panelLimitPx - panelBottomPx - headerPx - 2);
+  const cap = Math.max(0, panelLimitPx - panelBottomPx - headerPx - 2);
   const viewportPx = Math.min(cap, Math.max(count > 0 ? stridePx : stridePx * 2, count * stridePx));
   const panelHeightPx = Math.min(panelLimitPx, headerPx + viewportPx + panelBottomPx + 2);
   return { stridePx, headerPx, insetBottomPx, panelBottomPx, viewportPx, panelHeightPx };

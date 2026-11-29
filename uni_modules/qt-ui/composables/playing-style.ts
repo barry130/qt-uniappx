@@ -3,7 +3,7 @@ export const PLAYING_STYLES = [
   { id: "classic", label: "经典唱片", description: "唱片与滚动歌词", icon: "disc" },
   { id: "rhythm", label: "歌词律动", description: "大字随唱词起伏", icon: "music" },
   { id: "gallery", label: "专辑画廊", description: "封面与完整歌词", icon: "disc" },
-  { id: "focus", label: "纯净歌词", description: "专注三行歌词", icon: "type" },
+  { id: "focus", label: "纯净歌词", description: "大字三行，滑动浏览", icon: "type" },
 ];
 export const PLAYING_BACKGROUNDS = [
   { id: "auto", label: "风格默认" }, { id: "theme", label: "跟随主题" },
@@ -25,6 +25,7 @@ export function resolvePlayingBackground(style: string, background: string): str
   return "theme";
 }
 export function playingBackgroundColor(kind: string): string {
+  if (kind == "cover") return "#17181d";
   if (kind == "burgundy") return "#542638";
   if (kind == "midnight") return "#172b46";
   if (kind == "forest") return "#203e36";

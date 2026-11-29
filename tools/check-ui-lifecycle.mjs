@@ -204,6 +204,112 @@ for (const kind of ['loading', 'notice-bar']) {
   });
 }
 
+function marqueeFixture(width = 52) {
+  const host = runtime(), animations = [];
+  const props = { text: '邓紫棋', widthPx: width, sizeRpx: 25, sizePx: 13, color: '#777777', weight: 400, active: true };
+  const layout = { isWide: false, windowWidth: 375, paneWidth: 375 }, fontScale = { scale: 1 };
+  let glyphWidth = 40, dead = false;
+  const motion = load('uni_modules/qt-ui/composables/marquee-motion.ts', ['marqueeOverflows', 'marqueeLoopDuration'], {});
+  const api = load('uni_modules/qt-ui/components/qt-marquee/qt-marquee.uvue',
+    ['viewportRef', 'trackRef', 'textRef', 'copyRef', 'overflowing', 'anim', 'timer', 'generation', 'mounted', 'disposed',
+      'resolvedLinePx', 'rootStyle', 'copyGapPx', 'textStyle', 'copyStyle', 'enabled', 'cancelWork', 'measure', 'measureCopyOffset', 'restart'],
+    { ...host.scope, ...motion, props, layout, fontScale, qtFontDual: () => 'font-size:13px;', logMsgErr: (_message, error) => { throw error; } },
+    text => text.startsWith('onMounted('));
+  function stylePx(style, property) {
+    const entry = style.split(';').find(item => item.startsWith(property + ':'));
+    return entry == null ? 0 : Number.parseFloat(entry.slice(property.length + 1));
+  }
+  function textBoxWidth() {
+    assert.equal(dead, false);
+    return glyphWidth + stylePx(api.textStyle.value, 'padding-left') + stylePx(api.textStyle.value, 'padding-right');
+  }
+  api.textRef.value = { getBoundingClientRect: () => ({ width: textBoxWidth() }) };
+  api.viewportRef.value = { getBoundingClientRect: () => ({
+    width: Math.min(stylePx(api.rootStyle.value, 'max-width'),
+      api.overflowing.value ? textBoxWidth() * 2 + api.copyGapPx.value : textBoxWidth()),
+  }) };
+  api.trackRef.value = {
+    getBoundingClientRect() { assert.equal(dead, false); return { left: 100 }; },
+    animate(keyframes, options) {
+      assert.equal(dead, false);
+      const animation = { keyframes, options, canceled: false };
+      animations.push(animation);
+      return { cancel: () => { animation.canceled = true; } };
+    },
+  };
+  api.copyRef.value = { getBoundingClientRect: () => ({ left: 100 + textBoxWidth() + stylePx(api.copyStyle.value, 'margin-left') }) };
+  return {
+    host, api, props, layout, fontScale, animations,
+    setText(text, measuredWidth) { props.text = text; glyphWidth = measuredWidth; api.restart(); },
+    async settle() { host.flushTicks(); await host.advance(100); host.flushTicks(); },
+    close() { host.close(); dead = true; },
+  };
+}
+
+await check('marquee measures visible text without charging its loop gap to short artists', async () => {
+  for (const wide of [false, true]) {
+    const fixture = marqueeFixture();
+    fixture.layout.isWide = wide;
+    fixture.layout.windowWidth = wide ? 1280 : 375;
+    fixture.layout.paneWidth = fixture.layout.windowWidth;
+    fixture.host.mount();
+    for (const measuredWidth of [40, 52, 52.5]) {
+      fixture.setText('邓紫棋', measuredWidth);
+      await fixture.settle();
+      assert.equal(fixture.api.overflowing.value, false, 'fitting text must stay single-copy even when less than a loop gap is left');
+      assert.equal(fixture.animations.length, 0);
+    }
+    fixture.setText('一位名字超过当前行宽的歌手', 240);
+    await fixture.settle();
+    assert.equal(fixture.api.overflowing.value, true);
+    assert.equal(fixture.animations.length, 1);
+    assert.equal(fixture.animations[0].keyframes[1].transform, `translateX(-${240 + fixture.api.copyGapPx.value}px)`);
+    fixture.setText('陈奕迅', 40);
+    assert.equal(fixture.api.overflowing.value, false, 'old copies are removed before measuring a replacement');
+    assert.equal(fixture.animations[0].canceled, true);
+    await fixture.settle();
+    assert.equal(fixture.animations.length, 1, 'switching back to a short artist cannot restart the old loop');
+    fixture.close();
+  }
+});
+
+await check('marquee stops after widening or hiding and ignores stale layout replies', async () => {
+  const fixture = marqueeFixture();
+  fixture.host.mount();
+  fixture.setText('一位名字超过当前行宽的歌手', 240);
+  await fixture.settle();
+  fixture.props.widthPx = 300;
+  fixture.api.restart();
+  await fixture.settle();
+  assert.equal(fixture.api.overflowing.value, false);
+  assert.equal(fixture.animations[0].canceled, true);
+  fixture.props.widthPx = 52;
+  fixture.api.restart();
+  await fixture.settle();
+  assert.equal(fixture.animations.length, 2);
+  fixture.props.active = false;
+  fixture.api.restart();
+  assert.equal(fixture.api.overflowing.value, false);
+  assert.equal(fixture.animations[1].canceled, true);
+  assert.equal(fixture.host.timers.size, 0);
+  fixture.props.active = true;
+  fixture.api.restart();
+  fixture.host.flushTicks();
+  const staleTimers = [...fixture.host.timers.keys()];
+  fixture.setText('林俊杰', 40);
+  staleTimers.forEach(id => fixture.host.fire(id, true));
+  await fixture.settle();
+  assert.equal(fixture.animations.length, 2);
+  fixture.setText('一位名字超过当前行宽的歌手', 240);
+  fixture.host.flushTicks();
+  const unmountedTimers = [...fixture.host.timers.keys()];
+  fixture.close();
+  unmountedTimers.forEach(id => fixture.host.fire(id, true));
+  fixture.host.flushTicks();
+  assert.equal(fixture.animations.length, 2);
+  assert.equal(fixture.host.timers.size, 0);
+});
+
 for (const page of ['daily', 'daily-recommend', 'playlist']) {
   await check(`${page}: late first/nested measurement replies cannot query or write a removed page`, async () => {
     for (const afterFirst of [false, true]) {

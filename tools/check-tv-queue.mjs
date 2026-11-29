@@ -488,6 +488,14 @@ async function queueWorkflowCase() {
       player.queue = [song('first'), song('second'), song('third')]; player.mode = mode; await player.play(player.queue[0]);
       player.progress = 63; player.playing = false;
       await b.mount(QUEUE, {}, true);
+      const panel = b.byClass('qpq-panel')[0], list = b.byClass('qpq-list')[0];
+      assert.equal(b.byClass('qpq-header')[0].parent, panel, 'header remains fixed in the queue panel');
+      assert.equal(list.parent, panel, 'virtual list owns its only native scroll viewport');
+      assert.equal(descendants(panel).filter(node => node.tag === 'scroll-view').length, 1);
+      assert.ok(parseFloat(b.css(list).height) > 0);
+      assert.equal(b.byClass('qpq-row').length, 3, 'short queues render all songs');
+      assert.equal(list.props.direction, 'none', 'fitting queues do not scroll');
+      assert.ok(!b.text().includes('更多'), 'queue rows use an icon without extra label or button border');
       const playing = player.current, revision = player.playbackRevision();
       const starts = () => b.nativeCalls.filter(call => ['audioSetPlaylist', 'audioPlay', 'audioSeek'].includes(call.name)).length;
       const initial = starts();
@@ -565,16 +573,27 @@ async function queueKeepFmCase() {
 async function queueBrowseCase() {
   const f = await queueFixture({ savedMode: 'touch' }), { b, player } = f;
   try {
-    player.queue = Array.from({ length: 50 }, (_, i) => ({ id: 'track-' + i, platform: 'local', name: 'track-' + i, singer: '', album: '', picUrl: '' }));
+    player.queue = Array.from({ length: 50 }, (_, index) => ({ id: 'track-' + index, platform: 'local', name: 'track-' + index, singer: '', album: '', picUrl: '', url: 'file:///sample.mp3', duration: 200 }));
     player.current = player.queue[0];
     await b.mount(QUEUE, {}, true);
     const list = b.byClass('qpq-list')[0];
+    const opening = list.props['scroll-top'];
+    await b.dispatch(b.byClass('qpq-row')[2]);
+    assert.equal(player.current.id, 'track-2');
+    assert.equal(list.props['scroll-top'], opening, 'clicking a song before any gesture does not jump the queue');
+    player.current = player.queue[3]; await b.flush();
+    assert.equal(list.props['scroll-top'], opening, 'automatic next-track also retains the open queue position');
     await b.dispatch(list, 'touchstart'); await b.dispatch(list, 'scroll', { scrollTop: 1200 });
     const command = list.props['scroll-top'];
     player.current = player.queue[1]; await b.flush();
     assert.equal(list.props['scroll-top'], command, 'changing songs does not pull back a manually browsed queue');
     await b.dispatch(b.byClass('qpq-action').find(node => node.props.id === 'qpq-locate'));
     assert.equal(list.props['scroll-top'], 0, 'explicit locate returns to the playing section');
+    await b.dispatch(b.byClass('qpq-action').find(node => node.props.id === 'qpq-close'));
+    player.current = player.queue[30];
+    await b.mount(QUEUE, {}, true);
+    assert.notEqual(b.byClass('qpq-list')[0], list, 'reopening mounts a fresh queue viewport');
+    assert.equal(b.byClass('qpq-list')[0].props['scroll-top'], 29 * parseFloat(b.css(b.byClass('qpq-row')[0]).height), 'reopening the queue locates the current track');
   } finally { await f.close(); }
 }
 

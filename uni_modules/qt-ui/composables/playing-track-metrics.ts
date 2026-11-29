@@ -23,7 +23,7 @@ export function playingTrackMetrics(width: number, windowWidth: number, wide: bo
   const naturalSourcePx = Math.max(hitPx, Math.ceil(textWidth(sourceLabel, sourceFontPx) + 8 + (wide ? 13 : 22 * unit)));
   const stacked = naturalSourcePx + naturalArtistPx + gapPx > width;
   const sourceWidthPx = Math.max(0, Math.min(width, naturalSourcePx));
-  const artistWidthPx = Math.max(0, Math.min(naturalArtistPx, (stacked ? width : width - sourceWidthPx - gapPx) - artistArrowPx - 4));
+  const artistWidthPx = Math.max(0, (stacked ? width : width - sourceWidthPx - gapPx) - artistArrowPx - 4);
   const metaRowPx = Math.max(36, Math.ceil(metaFontPx * 1.4 + 12));
   const titleLines = name.length == 0 ? 2 : Math.max(1, Math.min(2, Math.ceil(textWidth(name, titleFontPx) / Math.max(1, width - hitPx - gapPx))));
   const titleHeightPx = Math.max(hitPx, titleLinePx * titleLines);

@@ -1,7 +1,6 @@
 <template>
   <view v-if="queueVisible" class="qpq-mask qt-tv-skip" :class="layout.isWide ? 'qpq-mask-wide' : ''" :style="maskStyle" @click="close">
     <view ref="panelElement" class="qpq-panel qt-tv-skip" :class="layout.isWide ? 'qpq-panel-wide' : ''" :style="panelStyle" @click.stop>
-      <QtPopupScroll :max-height="Math.max(0, metrics.panelHeightPx - 2)" :content-key="String(player.queue.length)">
       <view class="qpq-header" :class="layout.isWide ? 'qpq-header-wide' : ''" :style="headerStyle">
         <text class="qpq-heading" :style="'color:' + theme.skin.text + ';' + qtFontDual(32, 17)">播放列表</text>
         <text class="qpq-count" :class="layout.isWide ? 'qpq-count-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12)">{{ player.queue.length }} 首</text>
@@ -10,11 +9,11 @@
         <view id="qpq-clear" class="qpq-action" :class="[actionClass, layout.isTv ? 'qpq-header-action-tv' : '']" :style="headerActionStyle" @click.stop="clearQueue"><QtIcon name="trash" :size="layout.isTv ? 24 : layout.isWide ? 18 : 30" :color="theme.skin.iconMuted" /><text v-if="layout.isTv" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12)">清空</text></view>
         <view id="qpq-close" class="qpq-action" :class="[actionClass, layout.isTv ? 'qpq-header-action-tv' : '']" :style="headerActionStyle" @click.stop="close"><QtIcon name="close" :size="layout.isTv ? 24 : layout.isWide ? 20 : 32" :color="theme.skin.iconMuted" /><text v-if="layout.isTv" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12)">关闭</text></view>
       </view>
-      <scroll-view v-if="player.queue.length > 0" class="qpq-list" direction="vertical" :show-scrollbar="true" :style="listStyle" :scroll-top="scrollTop" :scroll-with-animation="false" @scroll="onScroll" @touchstart="browsing = true">
+      <scroll-view v-if="player.queue.length > 0" class="qpq-list" :direction="windowRange.maxScrollPx > 1 ? 'vertical' : 'none'" :show-scrollbar="windowRange.maxScrollPx > 1" :style="listStyle" :scroll-top="scrollTop" :scroll-with-animation="false" @scroll="onScroll" @touchstart="cancelScroll">
         <view class="qpq-virtual" :style="'height:' + windowRange.contentHeightPx + 'px;'">
           <view v-for="row in rows" :key="row.id" :id="row.id" class="qpq-row" :class="layout.isWide ? 'qpq-row-wide' : ''" :style="rowStyle(row.index)" @click="playAt(row.index)">
             <view class="qpq-index" :class="layout.isWide ? 'qpq-index-wide' : ''">
-              <QtIcon v-if="row.index == player.currentIndex()" name="music" :size="layout.isWide ? 17 : 28" :color="theme.skin.accent" />
+              <QtIcon v-if="row.index == player.currentIndex()" :name="player.playing ? 'volume' : 'pause'" :size="layout.isWide ? 17 : 28" :color="theme.skin.accent" />
               <text v-else :style="'color:' + theme.skin.textSubtle + ';' + qtFontDual(23, 12)">{{ row.index + 1 }}</text>
             </view>
             <view class="qpq-copy">
@@ -30,7 +29,6 @@
       </scroll-view>
       <view v-else class="qpq-empty" :style="listStyle"><text :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(26, 14)">队列为空</text></view>
       <view :style="'height:' + metrics.panelBottomPx + 'px;flex-shrink:0;'" />
-      </QtPopupScroll>
     </view>
   </view>
   <QtQueueSave v-if="saveVisible" v-model:visible="saveVisible" />
@@ -52,7 +50,6 @@ import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { qtFontDual, fontScale } from "@/uni_modules/qt-ui/stores/font-scale";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtQueueSave from "@/uni_modules/qt-ui/components/qt-queue-save/qt-queue-save.uvue";
-import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
 import { deduplicatePlaybackQueue } from "@/uni_modules/qt-ui/composables/playback-queue";
 
 // This special anchored queue belongs to the current frame/workspace, never to a player-page route.
@@ -72,12 +69,12 @@ const actionStyle = computed((): string => layout.isTv ? 'width:56px;height:56px
 const headerActionStyle = computed((): string => layout.isTv ? 'width:56px;height:56px;flex-direction:column;' : '');
 const metrics = computed(() => playbackQueueMetrics(layout.paneWidth, layout.paneHeight, layout.isWide, qtStatusBarPx(), layout.safeBottomPx, qtPlayerBarHeightPx(), fontScale.scale, player.queue.length, layout.isTv));
 const maskStyle = computed((): string => "background-color:" + theme.skin.scrim + ";padding-bottom:" + metrics.value.insetBottomPx + "px;z-index:" + (actionSheetState.visible.value || saveVisible.value ? 998 : 1400) + ";");
-const panelStyle = computed((): string => "width:" + (layout.isWide ? qtSheetWidth("drawer") : layout.paneWidth) + "px;background-color:" + theme.skin.sheetSurface + ";border-color:" + theme.skin.border + ";max-height:" + metrics.value.panelHeightPx + "px;");
+const panelStyle = computed((): string => "width:" + (layout.isWide ? qtSheetWidth("drawer") : layout.paneWidth) + "px;background-color:" + theme.skin.sheetSurface + ";border-color:" + theme.skin.border + ";height:" + metrics.value.panelHeightPx + "px;max-height:" + metrics.value.panelHeightPx + "px;");
 const headerStyle = computed((): string => "height:" + metrics.value.headerPx + "px;border-bottom-color:" + theme.skin.divider + ";");
 const listStyle = computed((): string => "height:" + metrics.value.viewportPx + "px;");
 const scrollValue = ref(0);
 const scrollTop = ref(0);
-const browsing = ref(false);
+let scrollGeneration = 0;
 const windowRange = computed(() => playerQueueWindow(player.queue.length, metrics.value.stridePx, metrics.value.viewportPx, scrollValue.value, 5));
 type QueueEntry = { id: string; song: Song };
 type QueueRow = { index: number; id: string; song: Song };
@@ -115,23 +112,29 @@ function onScroll(event: any): void {
   scrollValue.value = Math.max(0, isFinite(value) ? value : 0);
 }
 function setScroll(value: number): void {
+  const generation = ++scrollGeneration;
   const target = playerQueueWindow(player.queue.length, metrics.value.stridePx, metrics.value.viewportPx, value, 0).scrollPx;
   scrollValue.value = target;
   // Native scroll position can differ from the last command after a manual gesture.
   if (scrollTop.value == target) {
     scrollTop.value = target + 0.1;
-    nextTick(() => { scrollTop.value = target; });
+    nextTick(() => { if (queueVisible.value && generation == scrollGeneration) scrollTop.value = target; });
   } else scrollTop.value = target;
 }
+function cancelScroll(): void { scrollGeneration++; }
 function revealCurrent(): void {
   setScroll(Math.max(0, player.currentIndex() - 1) * metrics.value.stridePx);
 }
-function locateCurrent(): void { browsing.value = false; revealCurrent(); }
-watch((): number => player.currentIndex(), () => { if (!browsing.value) revealCurrent(); }, { immediate: true });
+function locateCurrent(): void { revealCurrent(); }
 watch((): Song[] => player.queue, () => setScroll(scrollValue.value));
-watch((): string => layout.sizeEpoch + ":" + fontScale.scale, () => revealCurrent());
+watch((): number => metrics.value.stridePx, (stride: number, previous: number) => {
+  setScroll(previous > 0 ? scrollValue.value / previous * stride : scrollValue.value);
+});
+watch((): number => metrics.value.viewportPx, () => setScroll(scrollValue.value));
 function playAt(index: number): void {
-  if (index >= 0 && index < player.queue.length) player.play(player.queue[index]);
+  if (index < 0 || index >= player.queue.length) return;
+  cancelScroll();
+  player.play(player.queue[index]);
 }
 function restoreEntry(index: number): void {
   if (!layout.isTv || !queueVisible.value || entries.value.length == 0) return;
@@ -191,17 +194,18 @@ async function clearQueue(): Promise<void> {
 }
 function close(): void {
   if (!queueVisible.value) return;
+  cancelScroll();
   queueVisible.value = false;
   unregisterPlaybackQueueClose(close);
   emit("close");
 }
-onMounted(() => registerPlaybackQueueClose(close));
-onUnmounted(() => { queueVisible.value = false; unregisterPlaybackQueueClose(close); });
+onMounted(() => { registerPlaybackQueueClose(close); revealCurrent(); });
+onUnmounted(() => { cancelScroll(); queueVisible.value = false; unregisterPlaybackQueueClose(close); });
 </script>
 <style>
 .qpq-mask { position: absolute; left: 0; right: 0; top: 0; bottom: 0; justify-content: flex-end; z-index: 1400; }
 .qpq-mask-wide { align-items: flex-end; padding-right: 16px; }
-.qpq-panel { border-radius: 28rpx 28rpx 0 0; border-width: 1px; border-style: solid; overflow: hidden; flex-shrink: 0; }
+.qpq-panel { flex-direction: column; min-height: 0; border-radius: 28rpx 28rpx 0 0; border-width: 1px; border-style: solid; overflow: hidden; flex-shrink: 0; }
 .qpq-panel-wide { border-radius: 16px; }
 .qpq-header { flex-direction: row; align-items: center; padding: 0 24rpx; border-bottom-width: 1px; border-bottom-style: solid; flex-shrink: 0; }
 .qpq-header-wide { padding: 0 16px; }
@@ -209,8 +213,8 @@ onUnmounted(() => { queueVisible.value = false; unregisterPlaybackQueueClose(clo
 .qpq-count { margin-left: 12rpx; }
 .qpq-count-wide { margin-left: 8px; }
 .qpq-spacer { flex: 1; }
-.qpq-list { flex-shrink: 0; }
-.qpq-virtual { position: relative; }
+.qpq-list { flex-grow: 0; flex-shrink: 0; flex-basis: auto; min-height: 0; }
+.qpq-virtual { position: relative; width: 100%; flex-shrink: 0; }
 .qpq-row { position: absolute; left: 0; right: 0; flex-direction: row; align-items: center; padding: 0 16rpx; }
 .qpq-row-wide { padding: 0 10px; }
 .qpq-index { width: 48rpx; align-items: center; justify-content: center; flex-shrink: 0; margin-right: 10rpx; }
@@ -222,5 +226,5 @@ onUnmounted(() => { queueVisible.value = false; unregisterPlaybackQueueClose(clo
 .qpq-action-wide { width: 34px; height: 36px; }
 .qpq-action-tv { width: 56px; height: 56px; }
 .qpq-action-disabled { opacity: 0.45; }
-.qpq-empty { align-items: center; justify-content: center; }
+.qpq-empty { flex-shrink: 0; align-items: center; justify-content: center; }
 </style>

@@ -28,7 +28,7 @@ const contrast = (a, b) => {
   return (values[0] + 0.05) / (values[1] + 0.05);
 };
 assert.equal(mediaPaletteFromPixels([]), null);
-assert.equal(mediaPaletteFromPixels([255, 0, 0, 0]), null, "transparent art falls back to the application skin");
+assert.equal(mediaPaletteFromPixels([255, 0, 0, 0]), null, "transparent art uses the neutral media fallback");
 for (const pixel of [[210, 25, 45, 255], [110, 185, 206, 255], [18, 102, 55, 255], [255, 255, 255, 255], [0, 0, 0, 255]]) {
   const palette = mediaPaletteFromPixels(pixel);
   for (const surface of [palette.top, palette.middle, palette.surface]) {
@@ -132,6 +132,22 @@ assert.equal(requests.length, 3, "cached covers do not load another image");
 assert.equal(sampled.value.cover, "sampler:second");
 props.src = "sampler:fourth"; watchChange(); dispose(); flush();
 assert.equal(requests.length, 3, "unmount cancels the debounce before native decoding");
+
+props.src = "sampler:second"; props.enabled = true;
+const reopened = lifecycle.useCoverPalette(() => props.src, () => props.enabled);
+assert.equal(reopened.value.cover, props.src, "a cached atmosphere is available before the first render");
+mount(); flush();
+assert.equal(requests.length, 3, "reopening a cached cover does not start decoding");
+props.enabled = false; watchChange();
+assert.equal(reopened.value, null);
+props.enabled = true; watchChange();
+assert.equal(reopened.value.cover, props.src, "returning to the player restores the cached palette immediately");
+dispose();
+
+props.src = "sampler:uncached"; props.enabled = true;
+const uncached = lifecycle.useCoverPalette(() => props.src, () => props.enabled);
+assert.equal(uncached.value, null, "an uncached cover never borrows the last song's atmosphere");
+dispose();
 
 const page = readFileSync(new URL("../pages/player/index.uvue", import.meta.url), "utf8");
 const metricsCode = stripTypeScriptTypes(readFileSync(new URL("../uni_modules/qt-ui/composables/player-presentation.ts", import.meta.url), "utf8")

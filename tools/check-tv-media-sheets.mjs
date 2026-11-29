@@ -98,14 +98,12 @@ async function dlnaCase() {
     assert.equal(b.byClass('qo').length, 20, 'real native discovery arrives in the complete production list');
     assert.equal(b.css(walk(b.option('客厅接收器 19')).find(node => hasClass(node, 'qo-label'))).color, '#d93c43', 'UDN current selection is fixed-red, not accent');
     console.log('SETUP PASS dlna complete SFC/native discovery/current selection');
-    const list = b.byClass('cast-list')[0];
-    // Independent 480x360 huge budget: title39 + subtitle31 + gap3 fit
-    // 316px header text width; padding28/border1; footer56+28; inset12/borders2.
-    // Any status outside the scroll additionally consumes at least 93px.
-    const outside = b.byClass('cast-status').some(node => node.parent !== list) ? 93 : 0;
-    const whole = 102 + 84 + 12 + 2 + outside + parseFloat(b.css(list).height);
-    assert.ok(whole <= 309.6, '480x360 huge DLNA header/close/footer/status/body fit the actual whole Sheet budget');
-    assert.ok(parseFloat(b.css(list).height) >= 76, 'short-screen body still exposes a useful scrollable option viewport');
+    const list = b.byClass('qps-viewport')[0];
+    const whole = 102 + 84 + 12 + parseFloat(b.css(list).height);
+    assert.ok(whole <= 216, 'DLNA header, actions and document fit sixty percent of a short window');
+    assert.ok(parseFloat(b.css(list).height) > 0, 'fixed regions leave a nonzero body');
+    assert.ok(walk(list).includes(b.byClass('cast-status')[0]));
+    assert.equal(walk(b.byClass('qs-panel')[0]).filter(node => node.tag === 'scroll-view').length, 1);
     assert.ok(hasClass(list, 'qt-tv-scroll'), 'readonly native device scroll is an explicit remote target');
     tvFonts(b, ['cast-status-text', 'qs-title', 'qs-subtitle', 'qo-label', 'qo-description']);
     assert.ok(list.props['scroll-into-view'].endsWith('-19'), 'open and asynchronous device arrival reveal the actual current UDN');
@@ -130,8 +128,8 @@ async function dlnaCase() {
     assert.equal(service.dlnaUiState().visible.value, false, 'Back closes the highest real QtSheet owner');
     service.openDlna(); b.transport.discovery.at(-1)([dlnaDevice(1)], ''); await b.flush();
     b.tv.qtSetTvMode('touch'); b.setWindow({ windowWidth:390, windowHeight:844 }); await b.clock.runTimers(1000); await b.flush();
-    assert.equal(b.css(b.byClass('cast-list')[0]).height, '360px', 'same-mounted phone returns to original list height policy');
-    assert.equal(b.byClass('cast-status')[0].parent === b.byClass('cast-list')[0], false, 'same-mounted touch retains original fixed status outside the list');
+    assert.ok(parseFloat(b.css(b.byClass('qps-viewport')[0]).height) <= Math.floor(844 * 0.6));
+    assert.ok(walk(b.byClass('qps-viewport')[0]).includes(b.byClass('cast-status')[0]), 'touch status and devices share the body scroll');
   } finally { await b.close(); }
 }
 async function styleCase() {
@@ -146,7 +144,10 @@ async function styleCase() {
     assert.equal(prefs.usePlayingStyle().style, 'focus', 'real store restores the original style key');
     console.log('SETUP PASS style complete SFC/real saved preference');
     const scroll = walk(b.root).find(node => node.tag === 'scroll-view');
-    assert.ok(85 + 12 + 2 + parseFloat(b.css(scroll).height) <= 309.6, '480x360 huge style viewport shares the actual title/close and whole Sheet budget');
+    assert.ok(parseFloat(b.css(scroll).height) <= 216 && parseFloat(b.css(b.byClass('qs-panel')[0])['max-height']) <= 216, 'style document uses the shared sixty-percent panel budget');
+    assert.ok(!walk(scroll).includes(b.byClass('qs-footer')[0]));
+    assert.equal(b.byClass('qs-header')[0].parent, b.byClass('qs-panel')[0]);
+    assert.ok(!walk(scroll).includes(b.byClass('qs-header')[0]), 'style title stays fixed above its options');
     assert.ok(hasClass(scroll, 'qt-tv-scroll'), 'style sheet readonly vertical viewport is a native remote scroll target');
     assert.equal(scroll.props['scroll-into-view'], 'playing-style-focus', 'initial visible mount reveals the actual persisted style card');
     for (const node of b.byClass('qo-swatch')) {
@@ -187,10 +188,10 @@ async function styleCase() {
   const touch = await mediaFixture({ width:390, height:844, savedMode:'touch' }), touchProps = reactive({ visible:true, cover:'' });
   try {
     await touch.mount(component('qt-playing-style-sheet'), touchProps);
-    const scroll = touch.byClass('ps-scroll')[0];
+    const scroll = touch.byClass('qps-viewport')[0];
     assert.equal(scroll.props['scroll-into-view'], '', 'initial visible touch mount preserves the original non-immediate selection watcher');
     touchProps.visible = false; await touch.flush(); touchProps.visible = true; await touch.flush();
-    assert.equal(touch.byClass('ps-scroll')[0].props['scroll-into-view'], 'playing-styles', 'subsequent touch open retains the original two-column reveal anchor');
+    assert.equal(touch.byClass('qps-viewport')[0].props['scroll-into-view'], 'playing-styles', 'subsequent touch open retains the original two-column reveal anchor');
   } finally { await touch.close(); }
 }
 const collectionSong = (platform, id, name = '测试同名曲') => ({ platform, id, name, singer:'原歌手', album:'原专辑', duration:180, picUrl:'' });
@@ -204,11 +205,12 @@ async function collectCase() {
     assert.equal(b.byClass('qo').length, 2, 'real duplicate policy deduplicates repeated incoming IDs');
     assert.deepEqual(plain(service.collectChoiceState().selected.value), ['wyy:old'], 'real choice defaults to the existing song, not the incoming first candidate');
     console.log('SETUP PASS collect complete SFC/real duplicate grouping/default selection');
-    const scroll = b.byClass('choice-list')[0];
-    const head = 28 + 1 + Math.max(56, 39 + 2 * 31 + 3);
+    const scroll = b.byClass('qps-viewport')[0];
+    const head = 28 + 1 + Math.max(56, 39 + 31 + 3);
     const footer = 28 + 56;
-    assert.ok(head + footer + 12 + 2 + parseFloat(b.css(scroll).height) <= 309.6, '480x360 huge duplicate selection budgets actual long subtitle/header/close/footer/body together');
-    assert.ok(parseFloat(b.css(scroll).height) >= 76, 'short duplicate choice keeps a useful native option viewport');
+    assert.ok(head + footer + 12 + parseFloat(b.css(scroll).height) <= 216, 'duplicate choice reserves fixed regions within the sixty-percent cap');
+    assert.ok(parseFloat(b.css(scroll).height) > 0, 'duplicate choice keeps a nonzero body');
+    assert.equal(walk(b.byClass('qs-panel')[0]).filter(node => node.tag === 'scroll-view').length, 1);
     assert.ok(hasClass(scroll, 'qt-tv-scroll'), 'choice scroll participates in native directional navigation');
     assert.ok(scroll.props['scroll-into-view'].endsWith('-1'), 'initial choice reveals the existing second candidate');
     tvFonts(b, ['choice-group-title', 'qo-label', 'qo-description']);
@@ -223,8 +225,8 @@ async function collectCase() {
     assert.ok(b.text().includes('每组至少保留一个版本'));
     const save = b.button('保存选择'); assert.ok(hasClass(save, 'qt-tv-skip'), 'invalid save is not focusable');
     await b.dispatch(save); assert.equal(service.collectChoiceState().visible.value, true, 'disabled save keeps the actual pending Promise open');
-    const invalidHead = head, invalidFooter = 28 + 56 + 30 + 8;
-    assert.ok(invalidHead + invalidFooter + 12 + 2 + parseFloat(b.css(scroll).height) <= 309.6, 'real validation feedback grows footer and shrinks the same native viewport');
+    assert.ok(walk(scroll).includes(b.byClass('choice-validation')[0]), 'validation feedback remains accessible in the document');
+    assert.ok(head + footer + 12 + parseFloat(b.css(scroll).height) <= 216, 'validation does not enlarge the fixed buttons or collapse the document');
     await b.focus(boxes[0]); await b.remote('ok');
     assert.deepEqual(plain(service.collectChoiceState().selected.value), ['qq:new']);
     await b.focus(b.button('保存选择')); await b.remote('ok'); const plan = await pending;
@@ -236,7 +238,7 @@ async function collectCase() {
     await b.remote('back'); assert.equal(await second, null, 'highest QtSheet Back returns the original null cancellation contract');
     const third = service.chooseCollectSongs('触摸恢复', [], [existing, incoming]); await b.flush();
     b.tv.qtSetTvMode('touch'); b.setWindow({ windowWidth:390, windowHeight:844 }); await b.clock.runTimers(1000);
-    assert.equal(parseFloat(b.css(b.byClass('choice-list')[0]).height), 420, 'same-mounted phone restores original 420px duplicate viewport cap');
+    assert.ok(parseFloat(b.css(b.byClass('qps-viewport')[0]).height) <= Math.floor(844 * 0.6), 'phone uses the shared bounded document');
     await b.dispatch(b.button('取消')); assert.equal(await third, null);
   } finally { service.finishCollectChoice(false); await b.close(); }
 }
@@ -285,11 +287,17 @@ async function sourceCase() {
     assert.equal(b.byClass('qo').length, 4, 'original two enabled sources and current source subset render without a fake business registry');
     console.log('SETUP PASS source complete SFC/real native meta registry/policy/quality');
     const body = b.byClass('pso-body')[0];
-    assert.ok(28 + 39 + 62 + 3 + 1 + 12 + 2 + parseFloat(b.css(body).height) <= 309.6, '480x360 huge source sheet reserves actual two-line subtitle/header/close and body in one budget');
+    const panel = b.byClass('qs-panel')[0], header = b.byClass('qs-header')[0];
+    assert.equal(header.parent, panel, 'source sheet heading stays fixed');
+    assert.equal(body.parent, panel, 'independent columns use the reserved body slot');
+    assert.equal(b.byClass('qps-viewport').length, 0, 'columns are not nested inside a third scroll viewport');
+    assert.ok(102 + 12 + parseFloat(b.css(body).height) <= 216, 'source sheet reserves its fixed heading and safe area within sixty percent');
     for (const heading of b.byClass('pso-heading')) assert.ok(parseFloat(b.css(heading).height) >= 36, 'huge actual23.4px headings own their full line rather than fixed28px');
     const lists = b.byClass('pso-list');
     assert.ok(lists.every(node => hasClass(node, 'qt-tv-scroll')), 'source and quality columns are independent native remote scroll targets');
-    assert.ok(lists.every(node => parseFloat(b.css(node).height) >= 76), 'short whole-Sheet budget retains useful option viewports');
+    assert.equal(walk(panel).filter(node => node.tag === 'scroll-view').length, 2);
+    assert.ok(lists.every(node => parseFloat(b.css(node).height) > 0), 'short source sheet keeps both columns scrollable');
+    assert.ok(lists.every(node => parseFloat(b.css(node).height) + parseFloat(b.css(b.byClass('pso-heading')[0]).height) + 2 <= parseFloat(b.css(body).height)), 'each list fits below its fixed column heading');
     assert.ok(lists[0].props['scroll-into-view'].endsWith('-1') && lists[1].props['scroll-into-view'].endsWith('-1'), 'opening reveals the actual current source and quality in independent lists');
     tvFonts(b, ['pso-heading', 'qo-label']);
     assert.equal(b.option('包侧QQ音乐').props['data-qt-tv-id'], 'playback-source:qq');
@@ -357,15 +365,19 @@ async function localMixesCase() {
     const close = walk(panel).find(node => node.props['data-qt-tv-id'] === 'local-mix:close');
     assert.ok(close && parseFloat(b.css(close).width)>=56 && parseFloat(b.css(close).height)>=56,'close owns a genuine 56px native target');
     const playAll=b.byClass('local-mix-play-all')[0]; assert.ok(parseFloat(b.css(playAll).height)>=56,'original play-all target remains 56px on TV');
-    const list=b.byClass('local-mix-song-list')[0]; assert.ok(hasClass(list,'qt-tv-scroll'),'special drawer song viewport is a native remote scroll group');
+    const list=b.byClass('local-mix-song-list')[0];
     const row=b.byClass('local-mix-song-row')[2]; assert.equal(row.props['data-qt-tv-id'],'local-mix-song:recent:local:mix-2');
     assert.ok(b.byClass('local-mix-song-row').every(node=>parseFloat(b.css(node).height)>=91),'huge songs keep shared actual-font row budget');
     tvFonts(b,['local-mix-sheet-title','local-mix-sheet-subtitle','local-mix-play-all-text','local-mix-song-index','local-mix-song-name','local-mix-song-singer']);
     const viewport=b.byClass('qps-viewport')[0];
     assert.equal(viewport.tag,'scroll-view');
     assert.ok(parseFloat(b.css(viewport).height)>0 && parseFloat(b.css(viewport).height)<=216);
-    assert.ok(walk(viewport).includes(close) && walk(viewport).includes(playAll) && walk(viewport).includes(list),'short huge-font drawer keeps controls and native song viewport reachable within outer scroll');
-    assert.ok(parseFloat(b.css(list).height)>=56, 'short drawer retains a usable remote song viewport');
+    assert.ok(!walk(viewport).includes(close) && walk(viewport).includes(list), 'mix title and close stay fixed while songs scroll');
+    assert.equal(b.byClass('local-mix-sheet-head')[0].parent, panel);
+    assert.equal(playAll.parent, panel); assert.ok(!walk(viewport).includes(playAll), 'play-all stays at the drawer bottom');
+    assert.ok(hasClass(viewport, 'qt-tv-scroll'));
+    assert.equal(viewport.props['data-qt-tv-id'], 'local-mix:songs:recent');
+    assert.equal(walk(panel).filter(node => node.tag === 'scroll-view').length, 1, 'song rows have a single native document below the fixed heading');
     b.fonts.fontScale.setTier('normal'); await b.flush(); assert.equal(b.css(row).height,'76px','same-mounted standard TV font returns to the shared76px row');
     b.fonts.fontScale.setTier('huge'); await b.flush();
     await b.focus(row); await b.remote('menu'); await b.remote('ok',1); assert.equal(player.playbackRevision(),before);

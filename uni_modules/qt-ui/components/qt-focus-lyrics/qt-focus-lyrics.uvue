@@ -1,5 +1,20 @@
 <template>
-  <scroll-view direction="vertical" class="fl-scroll" :show-scrollbar="false">
+  <scroll-view v-if="!rhythm" ref="focusRef" direction="vertical" class="fl-focus" :style="'height:' + focusHeight + 'px;'" :show-scrollbar="false" :scroll-top="focusScrollTop" :scroll-with-animation="false" @scroll="onFocusScroll" @touchstart.stop="onBrowseStart" @touchend.stop="onBrowseEnd" @touchcancel.stop="onBrowseEnd">
+    <view v-if="lines.length > 0" class="fl-focus-spacer" :style="'height:' + leadingSpace + 'px;'" />
+    <view v-for="(line, index) in lines" :key="index + ':' + line.time + ':' + line.text" class="fl-focus-row" :style="'min-height:' + rowMinHeight + 'px;'" @longpress.stop="emit('copy', line, index)">
+      <view class="fl-focus-copy">
+        <text v-if="line.text.trim().length > 0 && line.words != null && line.words.length > 0" class="fl-focus-text" :style="focusTextStyle(index, false)">
+          <text v-for="(word, wordIndex) in line.words" :key="wordIndex" :style="focusWordStyle(index, word.startMs)">{{ word.text }}</text>
+        </text>
+        <text v-else class="fl-focus-text" :style="focusTextStyle(index, false)">{{ line.text.trim().length > 0 ? line.text : '···' }}</text>
+        <text v-if="line.romanization" class="fl-focus-text fl-focus-sub" :style="focusTextStyle(index, true)">{{ line.romanization }}</text>
+        <text v-if="line.translation" class="fl-focus-text fl-focus-sub" :style="focusTextStyle(index, true)">{{ line.translation }}</text>
+      </view>
+    </view>
+    <view v-if="lines.length > 0" class="fl-focus-spacer" :style="'height:' + trailingSpace + 'px;'" />
+    <view v-else class="fl-focus-empty" :style="'height:' + focusHeight + 'px;'"><text class="fl-text" :style="subStyle">{{ loading ? '正在加载歌词' : '纯音乐，请欣赏' }}</text></view>
+  </scroll-view>
+  <scroll-view v-else direction="vertical" class="fl-scroll" :show-scrollbar="false">
     <view class="fl-stage" :class="alignStart ? 'fl-stage-start' : ''" :style="'min-height:' + heightPx + 'px;'">
       <view v-for="row in rows" :key="row.index" class="fl-row" :class="layout.isWide ? 'fl-row-wide' : ''" @longpress.stop="emit('copy', row.line, row.index)">
         <view v-if="row.index == currentIndex && currentWords.length > 0" class="fl-words" :class="alignStart ? 'fl-words-start' : ''">
@@ -14,12 +29,12 @@
   </scroll-view>
 </template>
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
 import type { LyricLine, LyricWord } from "@/types/music";
 import { useQtLayout } from "../../composables/use-qt-layout";
 import { qtFontDual, useFontScaleStore } from "@/uni_modules/qt-ui/stores/font-scale";
 import { playingLyricNeighbours, playingWordPulse } from "../../composables/playing-style";
-const props = defineProps<{ lines: LyricLine[]; activeIndex: number; position: number; rhythm: boolean; ink: string; muted: string; heightPx: number; loading: boolean; alignStart?: boolean; sizeScale?: number }>();
+const props = defineProps<{ lines: LyricLine[]; activeIndex: number; position: number; rhythm: boolean; ink: string; muted: string; heightPx: number; loading: boolean; alignStart?: boolean; sizeScale?: number; active?: boolean }>();
 const emit = defineEmits<{ copy: [line: LyricLine, index: number] }>();
 const layout = useQtLayout();
 const fontScale = useFontScaleStore();
@@ -30,7 +45,7 @@ const fontScale = useFontScaleStore();
  */
 const resolvedSizeScale = computed((): number => {
   const value = props.sizeScale;
-  return value != null && value > 0 ? value : 1;
+  return value != null && isFinite(value) && value > 0 ? value : 1;
 });
 const currentIndex = computed((): number => Math.max(0, props.activeIndex));
 const currentWords = computed((): LyricWord[] => {
@@ -50,7 +65,7 @@ const rows = computed(() => playingLyricNeighbours(props.lines, props.activeInde
   .map(index => ({ index, line: props.lines[index] })));
 const currentSize = computed((): number => {
   const text = props.lines[currentIndex.value]?.text ?? "";
-  const density = text.length > 80 ? 0.68 : text.length > 40 ? 0.84 : 1;
+  const density = !props.rhythm ? 1 : text.length > 80 ? 0.68 : text.length > 40 ? 0.84 : 1;
   return (layout.isWide ? (props.rhythm ? 36 : 32) : (props.rhythm ? 52 : 60)) * density * fontScale.scale * resolvedSizeScale.value;
 });
 const subStyle = computed((): string => "color:" + props.muted + ";" + qtFontDual(Math.round(24 * resolvedSizeScale.value), Math.round(14 * resolvedSizeScale.value)));
@@ -66,8 +81,170 @@ function wordStyle(startMs: number, durationMs: number): string {
   return "font-size:" + Math.round(currentSize.value) + (layout.isWide ? "px;" : "rpx;")
     + "color:" + (elapsed >= startMs ? props.ink : props.muted) + ";transform:translateY(" + (-pulse * 5).toFixed(2) + "px);";
 }
+const focusHeight = computed((): number => Math.max(0, props.heightPx));
+const rowMinHeight = computed((): number => focusHeight.value / 3);
+const focusRef = ref<UniElement | null>(null);
+const rowHeights = ref<number[]>([]);
+const rowOffsets = computed((): number[] => {
+  let offset = 0;
+  return rowHeights.value.map((height: number): number => {
+    const start = offset;
+    offset += height;
+    return start;
+  });
+});
+const leadingSpace = computed((): number => Math.max(0, (focusHeight.value - (rowHeights.value[0] ?? rowMinHeight.value)) / 2));
+const trailingSpace = computed((): number => Math.max(0, (focusHeight.value - (rowHeights.value[rowHeights.value.length - 1] ?? rowMinHeight.value)) / 2));
+const focusScrollTop = ref(0);
+let actualScrollTop = 0;
+let scrollTarget = 0;
+let commandUntil = 0;
+let touching = false;
+let browsing = false;
+let mounted = false;
+let resumeTimer = 0;
+let scrollGeneration = 0;
+let measureGeneration = 0;
+let measureTimer = 0;
+let measuring = false;
+
+function focusTextStyle(index: number, secondary: boolean): string {
+  const current = index == currentIndex.value;
+  const unit = layout.isWide ? 1 : Math.max(1, layout.windowWidth) / 750;
+  const base = secondary ? (layout.isWide ? 14 : 24) : (layout.isWide ? 32 : 60);
+  const size = base * unit * fontScale.scale * resolvedSizeScale.value;
+  return "font-size:" + size + "px;line-height:" + (size * 1.5) + "px;color:"
+    + (current && !secondary ? props.ink : props.muted) + ";font-weight:" + (secondary ? 400 : 600) + ";text-align:left;";
+}
+function focusWordStyle(index: number, startMs: number): string {
+  const line = props.lines[index];
+  const elapsed = index != props.activeIndex || line == null ? -1 : (props.position - line.time) * 1000;
+  return focusTextStyle(index, false) + "color:" + (elapsed >= startMs ? props.ink : props.muted) + ";";
+}
+function cancelMeasure(): void {
+  measureGeneration++;
+  if (measureTimer != 0) clearTimeout(measureTimer);
+  measureTimer = 0;
+  measuring = false;
+}
+function measureRows(token: number, attempt: number): void {
+  if (!mounted || token != measureGeneration || props.active == false || props.rhythm) return;
+  const root = focusRef.value;
+  const elements = root != null ? root.querySelectorAll(".fl-focus-row") : [];
+  const heights: number[] = [];
+  if (root != null && root.getBoundingClientRect().width > 0 && elements.length == props.lines.length) {
+    for (let index = 0; index < elements.length; index++) {
+      const height = elements[index].getBoundingClientRect().height;
+      if (!isFinite(height) || height <= 0) break;
+      heights.push(height);
+    }
+  }
+  if (heights.length > 0 && heights.length == props.lines.length) {
+    if (!touching && !browsing) commandUntil = Date.now() + 400;
+    rowHeights.value = heights;
+    measuring = false;
+    nextTick((): void => {
+      if (mounted && token == measureGeneration) followCurrent();
+    });
+  } else if (attempt < 4) {
+    measureTimer = setTimeout((): void => {
+      measureTimer = 0;
+      measureRows(token, attempt + 1);
+    }, 80) as number;
+  } else {
+    measuring = false;
+  }
+}
+function scheduleMeasure(): void {
+  if (!mounted || props.active == false || props.rhythm || measuring || props.lines.length == 0 || focusHeight.value <= 0) return;
+  measuring = true;
+  const token = ++measureGeneration;
+  nextTick((): void => {
+    if (!mounted || token != measureGeneration) return;
+    measureTimer = setTimeout((): void => {
+      measureTimer = 0;
+      measureRows(token, 0);
+    }, 32) as number;
+  });
+}
+function clearResumeTimer(): void {
+  if (resumeTimer != 0) clearTimeout(resumeTimer);
+  resumeTimer = 0;
+}
+function followCurrent(): void {
+  if (!mounted || props.active == false || props.rhythm || touching || browsing) return;
+  if (props.lines.length > 0 && rowHeights.value.length != props.lines.length) {
+    scheduleMeasure();
+    return;
+  }
+  const index = Math.max(0, Math.min(props.lines.length - 1, currentIndex.value));
+  const rowHeight = rowHeights.value[index] ?? 0;
+  scrollTarget = Math.max(0, leadingSpace.value + (rowOffsets.value[index] ?? 0) - Math.max(0, (focusHeight.value - rowHeight) / 2));
+  if (props.lines.length == 0) scrollTarget = 0;
+  commandUntil = Date.now() + 400;
+  const token = ++scrollGeneration;
+  if (focusScrollTop.value == scrollTarget && Math.abs(actualScrollTop - scrollTarget) > 1) {
+    focusScrollTop.value = scrollTarget + 1;
+  }
+  nextTick(() => {
+    if (!mounted || token != scrollGeneration || props.active == false || props.rhythm || touching || browsing) return;
+    focusScrollTop.value = scrollTarget;
+  });
+}
+function resumeFollowing(): void {
+  clearResumeTimer();
+  if (touching || !mounted || props.active == false || props.rhythm) return;
+  resumeTimer = setTimeout(() => {
+    resumeTimer = 0;
+    browsing = false;
+    followCurrent();
+  }, 4000) as number;
+}
+function onBrowseStart(): void {
+  touching = true;
+  browsing = true;
+  scrollGeneration++;
+  clearResumeTimer();
+}
+function onBrowseEnd(): void {
+  touching = false;
+  resumeFollowing();
+}
+function onFocusScroll(event: UniScrollEvent): void {
+  actualScrollTop = Math.max(0, event.detail.scrollTop);
+  if (!mounted || props.active == false || props.rhythm || rowHeights.value.length != props.lines.length) return;
+  if (!browsing && (Date.now() < commandUntil || Math.abs(actualScrollTop - scrollTarget) <= 1)) return;
+  browsing = true;
+  scrollGeneration++;
+  if (!touching) resumeFollowing();
+}
+function resetFollowing(): void {
+  clearResumeTimer();
+  cancelMeasure();
+  scrollGeneration++;
+  touching = false;
+  browsing = false;
+  rowHeights.value = [];
+  followCurrent();
+}
+watch((): number => props.activeIndex, followCurrent);
+watch(() => [props.lines, props.rhythm, props.active, focusHeight.value, layout.sizeEpoch, layout.windowWidth, layout.paneWidth, layout.isWide, fontScale.scale, resolvedSizeScale.value], resetFollowing, { deep: true });
+onMounted((): void => { mounted = true; followCurrent(); });
+onBeforeUnmount((): void => {
+  mounted = false;
+  scrollGeneration++;
+  clearResumeTimer();
+  cancelMeasure();
+});
 </script>
 <style>
+.fl-focus { flex-shrink: 0; min-height: 0; align-self: stretch; overflow: hidden; }
+.fl-focus-spacer { flex-shrink: 0; }
+.fl-focus-row { flex-shrink: 0; justify-content: center; }
+.fl-focus-copy { flex-shrink: 0; min-width: 0; align-self: stretch; padding: 8px 0; }
+.fl-focus-text { align-self: stretch; flex-shrink: 0; }
+.fl-focus-sub { margin-top: 4px; }
+.fl-focus-empty { justify-content: center; align-items: center; }
 .fl-scroll { flex: 1; min-height: 0; }
 .fl-stage { justify-content: center; padding: 16rpx; }
 .fl-stage-start { padding-left: 0; padding-right: 0; }

@@ -109,7 +109,7 @@ export function playerQueueMetrics(width: number, height: number, wide: boolean,
   const panelHeightPx = Math.max(0, Math.floor(height * 0.6));
   const headerPx = wide ? 56 : 96 * unit;
   const handlePx = wide ? 0 : 36 * unit;
-  const viewportPx = Math.max(56, panelHeightPx - Math.max(0, safeBottom) - headerPx - handlePx - 2);
+  const viewportPx = Math.max(0, panelHeightPx - Math.max(0, safeBottom) - headerPx - handlePx - 2);
   return { stridePx, panelHeightPx, viewportPx };
 }
 

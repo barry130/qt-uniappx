@@ -5,7 +5,7 @@
       <!-- 首页公告栏同款无缝循环（m21532/m21548）：滚动时才挂载第二份同文副本，
            它在 overflow:hidden 视口外，挂载本身不可见；平移恰好一份宽度后由
            迭代边界无感复位 —— 不回扫、不停顿、不出现空白段。 -->
-      <text v-if="overflowing" class="mq-text" ref="copyRef" :style="textStyle">{{ text }}</text>
+      <text v-if="overflowing" class="mq-text" ref="copyRef" :style="copyStyle">{{ text }}</text>
     </view>
   </view>
 </template>
@@ -65,8 +65,9 @@ const rootStyle = computed((): string => {
 const copyGapPx = computed((): number => layout.isWide ? 20 : 40 * Math.max(layout.windowWidth, 1) / 750);
 const textStyle = computed((): string =>
   "color:" + props.color + ";font-weight:" + (props.weight == null ? 600 : props.weight) + ";" +
-  qtFontDual(props.sizeRpx, props.sizePx) + "line-height:" + resolvedLinePx.value + "px;padding-right:" + copyGapPx.value.toFixed(2) + "px;"
+  qtFontDual(props.sizeRpx, props.sizePx) + "line-height:" + resolvedLinePx.value + "px;"
 );
+const copyStyle = computed((): string => textStyle.value + "margin-left:" + copyGapPx.value.toFixed(2) + "px;");
 
 function enabled(): boolean {
   return !disposed && mounted && props.active != false;
@@ -101,7 +102,7 @@ function measure(token: number, attempts: number): void {
     logMsgErr("[Marquee] measure error", e);
   }
   // 隐藏/零宽的测量不算「放得下」结论，有界重试
-  if (!(textWidth > 0) || !(viewWidth > 0)) {
+  if (!Number.isFinite(textWidth) || !Number.isFinite(viewWidth) || !(textWidth > 0) || !(viewWidth > 0)) {
     if (attempts < 4) {
       timer = setTimeout(() => {
         timer = 0;
@@ -172,6 +173,7 @@ function measureCopyOffset(token: number, attempts: number): void {
 
 function restart(): void {
   cancelWork();
+  overflowing.value = false;
   if (!enabled() || props.text.length == 0) return;
   const token = generation;
   nextTick(() => {
@@ -195,7 +197,7 @@ onBeforeUnmount(() => {
 watch([
   () => props.text, () => props.widthPx, () => props.active,
   () => props.sizeRpx, () => props.sizePx, () => props.weight, () => props.lineHeightPx,
-  () => layout.isWide, () => layout.paneWidth, () => fontScale.scale,
+  () => layout.isWide, () => layout.windowWidth, () => layout.paneWidth, () => fontScale.scale,
 ], () => restart());
 </script>
 
