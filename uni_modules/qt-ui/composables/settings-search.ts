@@ -48,7 +48,6 @@ const TOPICS: SettingsTopic[] = [
   { entryKey: "ai-providers", title: "AI 引擎", keywords: "人工智能 规则 本地模型精选 服务端精选 每日推荐" },
   { entryKey: "ai-providers", title: "模型配置", keywords: "供应商 接口地址 协议 模型 密钥 API KEY OpenAI 证书校验 测试连接" },
   { entryKey: "ai-providers", title: "本地字幕模型", keywords: "实时字幕 语音识别 ASR Zipformer 下载 更新 播客 广播" },
-  { entryKey: "ai-providers", title: "离线转写模型", keywords: "Whisper SenseVoice 字幕 语音识别 下载" },
   { entryKey: "permissions", title: "权限管理", keywords: "授权 麦克风 录音 通知 悬浮窗 存储 文件 读取音乐" },
   { entryKey: "permissions", title: "电池优化白名单", keywords: "后台播放 被杀 后台保活 省电 播放中断" },
   { entryKey: "permissions", title: "自启动管理", keywords: "开机自启 后台运行 系统限制" },
