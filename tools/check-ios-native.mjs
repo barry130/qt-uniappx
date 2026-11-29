@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import { read, load, host, deferred, drain, noop, UTSJSONObject } from "./check-source-auth-session.mjs";
 import { preprocessPlatform } from "./platform-preprocess.mjs";
+import { computed, nextTick, ref, watch } from "vue";
+import { tvScriptFixture } from "./tv-script-fixture.mjs";
 
 let passed = 0;
 async function check(name, test) { await test(); passed++; console.log("  ok " + name); }
@@ -172,9 +174,18 @@ await check("late iOS permission results cannot overwrite a newer refresh or rev
 
 function localPage() {
   const b = host(), imports = [], scans = [];
+  const ui = tvScriptFixture({ ...b.vue, uni: b.uni });
+  const scope = { ...b.vue, ...ui, ref, computed, watch, nextTick, uni: b.uni };
+  const metrics = load(read("uni_modules/qt-ui/composables/qt-song-row-metrics.ts"),
+    ["qtLocalRowHeightPx", "qtLocalRowStyle"], {
+      ...scope, ...load(read("uni_modules/qt-ui/composables/qt-tv-tokens.ts"), ["QT_TV_TOKENS"]),
+    });
+  const list = load(read("uni_modules/qt-ui/composables/use-qt-fixed-list.ts"), ["useQtFixedList"], {
+    ...scope, ...load(read("uni_modules/qt-ui/composables/player-presentation.ts"), ["playerQueueWindow"]),
+  });
   const api = load(read("pages/local/index.uvue"), ["importFiles", "startScan", "allItems", "scanning", "viewMode"],
-    { ...b.vue, uni: b.uni, useThemeStore: () => ({ skin: {} }), useQtLayout: () => ({ isWide: false }),
-      usePlayerStore: () => ({ current: null }), useQtSongColumns: () => ({ twoColumn: false, cellStyle: "", rightCellStyle: "" }),
+    { ...scope, ...metrics, ...list, useThemeStore: () => ({ skin: {} }),
+      usePlayerStore: () => ({ current: null }), useQtSongColumns: () => ({ twoColumn: ref(false), cellStyle: "", rightCellStyle: "" }),
       supportsLocalAudioImport: () => true, importLocalAudio: () => { const d = deferred(); imports.push(d); return d.promise; },
       scanLocalAudio: cb => scans.push(cb), qtTrackPage: noop,
     });
@@ -194,7 +205,7 @@ for (const stage of ["import", "scan"]) await check(`iOS ${stage} callback after
     const pending = b.api.importFiles(); b.hooks.unload[0]();
     b.imports[0].resolve({ count: 2, message: "" }); await pending;
   } else {
-    b.api.startScan("all"); b.hooks.unmounted[0](); b.scans[0]([{ id: "song", path: "/song.mp3" }]);
+    b.api.startScan("all"); b.hooks.unmounted.forEach(callback => callback()); b.scans[0]([{ id: "song", path: "/song.mp3" }]);
   }
   assert.equal(b.api.allItems.value.length, 0); assert.equal(b.toasts.length, 0); assert.equal(b.storage.size, 0);
   if (stage == "import") assert.equal(b.scans.length, 0);

@@ -467,7 +467,7 @@ test('immersive-player-inset-handoff', () => {
       assert.ok(toolsBottom<=Math.min(stageBottom(nativeHeight),nativeHeight),'the complete bottom toolbar must remain above the native clipping edge');
     }
   };
-  assert.match(playerSource, /<qt-page-frame :full-width="true">/);
+  assert.match(playerSource, /<qt-page-frame\b[^>]*:full-width="true"[^>]*>/);
   verifyPortrait(845);
   h.setWindow({windowHeight:803,safeAreaInsets:{bottom:0}});
   verifyPortrait(803); // Native root changes first, shared snapshot is still845/42.

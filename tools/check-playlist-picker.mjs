@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
+import { parse } from '@vue/compiler-sfc';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const source = read('uni_modules/qt-ui/components/qt-playlist-picker/qt-playlist-picker.uvue');
@@ -29,7 +30,7 @@ function picker(batchMode = false) {
     useThemeStore: () => ({ dark: false, skin: {} }), qtSelectionColor: () => '#d93c43',
     useQtSelectionReveal: () => ({ anchor: { value: '' }, itemId: index => 'row-' + index }),
   };
-  const api = runInNewContext(runnable + '\n({props,newName,createError,selectedPlaylistIds,isSelected,submitCreate,confirm,close,togglePlaylist,onNameInput,listStyle});', context);
+  const api = runInNewContext(runnable + '\n({props,newName,createError,selectedPlaylistIds,isSelected,submitCreate,confirm,close,togglePlaylist,onNameInput});', context);
   return { ...api, emitted, calls, watchers, layout };
 }
 const one = picker();
@@ -77,18 +78,21 @@ batch.props.selectedIds.push('new-1');
 assert.equal(batch.isSelected('new-1'), true);
 batch.togglePlaylist(batch.props.playlists[1]);
 assert.deepEqual(batch.emitted, [['toggle', 'new-1']]);
-for (const wide of [true, false]) {
-  const list = picker(); list.layout.isWide = wide;
-  const height = () => Number(list.listStyle.value.match(/height:([\d.]+)px/)[1]);
-  const single = height();
-  list.props.playlists.push(...Array.from({ length: 40 }, (_, i) => ({ id: String(i), name: String(i) })));
-  assert.ok(height() > single && height() <= 300);
-  list.layout.windowHeight = 280;
-  assert.ok(height() >= 0 && height() < single, 'keyboard/short windows must reduce scroll viewport');
-}
+const pickerRoot = parse(source).descriptor.template.ast.children.find(node => node.type === 1);
+assert.equal(pickerRoot.tag, 'QtSheet', 'picker delegates its height cap and scrolling to the shared sheet');
+assert.ok(pickerRoot.props.some(prop => prop.name === 'bind' && prop.arg?.content === 'scroll-into-view' && prop.exp?.content === 'revealAnchor'));
+const pickerFooter = pickerRoot.children.find(node => node.props?.some(prop => prop.name === 'slot' && prop.arg?.content === 'footer'));
+const pickerList = pickerRoot.children.find(node => node.props?.some(prop => prop.name === 'class' && prop.value?.content === 'picker-list'));
+assert.ok(pickerFooter && pickerList, 'playlist content and fixed actions occupy separate sheet slots');
+const pickerNodes = node => [node, ...(node.children ?? []).flatMap(pickerNodes)];
+assert.equal(pickerNodes(pickerRoot).filter(node => node.tag === 'scroll-view' || node.tag === 'list-view').length, 0,
+  'picker never nests another scroll viewport inside the shared capped body');
+const footerButtons = pickerNodes(pickerFooter).filter(node => node.tag === 'QtButton').map(node =>
+  node.props.find(prop => prop.name === 'label')?.value?.content);
+assert.deepEqual(footerButtons, ['完成', '取消', '确定']);
 for (const page of ['artist', 'daily', 'daily-recommend', 'playlist', 'player']) {
   const hosts = [...read('pages/' + page + '/index.uvue').matchAll(/<QtPlaylistPicker\b[\s\S]*?\/>/g)];
   assert.ok(hosts.length > 0);
   for (const [host] of hosts) assert.ok(host.includes(':create-playlist='), page + ': every picker must support creation');
 }
-console.log('playlist picker: create/select/confirm/cancel, duplicate/failure retention, batch controlled selection, bounded compact/wide list and all hosts passed');
+console.log('playlist picker: create/select/confirm/cancel, duplicate/failure retention, batch controlled selection, shared capped body with fixed footer and all hosts passed');

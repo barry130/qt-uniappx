@@ -32,6 +32,7 @@ const canonicalLayout=runInNewContext(strip(read('uni_modules/qt-ui/composables/
 });
 const tvUi=tvScriptFixture(native,{modal:true,vueOverrides:{inject:()=>null,onUnmounted:native.onUnmounted}});
 const base={...tvUi,...native,...fonts,...selection,...canonicalLayout};
+Object.assign(base, runInNewContext(strip(read('uni_modules/qt-ui/composables/qt-control-styles.ts')) + '\n({qtControlChoiceStyle,qtControlTrackStyle});', base));
 // Use the real content-width contract: compact grid content deducts gutters even though its frame fills the window.
 const widths=runInNewContext(strip(read('uni_modules/qt-ui/composables/use-qt-widths.ts'))+'\n({qtContentWidth});',{
   ...native,qtLayout:()=>layout,qtRailWidth:()=>layout.isWide?(layout.windowWidth>=900?96:64):0,

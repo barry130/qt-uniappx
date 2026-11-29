@@ -195,6 +195,7 @@ for (const [templateIndex, fullTemplate] of fullTemplates.entries()) {
   if (wide) assert.equal(toggles,togglesBefore,'wide gallery panel has no cover page to fall back to');
   else assert.equal(toggles,togglesBefore+1,'portrait gallery falls back to the cover page like classic');
 }
+layout.isWide = true;
 props.rhythm = false;
 props.lines = fullLines;
 props.activeIndex = 18;

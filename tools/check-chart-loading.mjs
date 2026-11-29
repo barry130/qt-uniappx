@@ -200,6 +200,7 @@ function pageRuntime(runtime, host = {}, nativeWhole = false) {
     'uni_modules/qt-ui/composables/fold-geometry.ts', 'uni_modules/qt-ui/composables/use-qt-layout.ts', 'uni_modules/qt-ui/composables/use-qt-widths.ts',
     'uni_modules/qt-ui/stores/theme.ts', 'uni_modules/qt-ui/stores/font-scale.ts',
     'uni_modules/qt-ui/composables/qt-option-metrics.ts',
+    'uni_modules/qt-ui/composables/qt-control-styles.ts',
     'uni_modules/qt-ui/composables/selection.ts',
     'uni_modules/qt-ui/composables/use-qt-selection-reveal.ts',
     'uni_modules/qt-ui/stores/toast.ts', 'services/toast.uts',

@@ -86,6 +86,7 @@ assert.ok(iconScript);
 const iconProps = reactive({ name: 'skip-back', size: 32, color: '#000000' });
 const icon = runInNewContext(code(iconScript) + '\n({sizeStyle})', {
   computed, defineProps: () => iconProps, useQtLayout: () => layout,
+  useThemeStore: () => ({ skin: { iconMuted: '#888888' } }),
   qtRpx: n => n * layout.windowWidth / 750, iconSrc: () => '',
 });
 for (const [width, height] of [[640, 360], [1280, 800], [360, 800], [430, 932], [360, 800]]) {

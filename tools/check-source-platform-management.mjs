@@ -47,7 +47,7 @@ const publicPageNames = [...new Set(PAGE_NAMES)];
 const pageSource = read(PAGE_PATH);
 const template = pageSource.slice(pageSource.indexOf('<template>') + 10, pageSource.lastIndexOf('</template>', pageSource.indexOf('<script setup')));
 const compilePageRender = components => new Function('Vue', compile(template, { mode: 'function',
-  isCustomElement: tag => !['qt-reorder-list', 'QtReorderList', 'qt-action-sheet', 'QtActionSheet', ...Object.keys(components)].includes(tag),
+  isCustomElement: tag => !['qt-reorder-list', 'QtReorderList', 'qt-action-sheet', 'QtActionSheet', 'qt-sheet', 'QtSheet', ...Object.keys(components)].includes(tag),
 }).code)({ ...Vue, resolveComponent: name => components[name] ?? ({ name, render: () => null }) });
 const renderPage = compilePageRender({});
 const descendants = node => node == null || typeof node !== 'object' ? [] : [node,

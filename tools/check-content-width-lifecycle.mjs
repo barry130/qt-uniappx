@@ -30,7 +30,7 @@ function harness() {
   const top = ref('/pages/home/index');
   const getCurrentPages = () => [{ route: top.value.slice(1) }];
   const chrome = runInNewContext(runnable(read('uni_modules/qt-ui/composables/qt-page-chrome.ts')) + '\n({qtIsSettingsRoute,qtIsProfileRoute})', { ref, getCurrentPages });
-  const workspace = runInNewContext(runnable(read('uni_modules/qt-ui/composables/qt-wide-workspace.ts')) + '\n({qtWideWorkspace,qtOpenWideTool,qtCloseWideTool,qtPaneOn,qtWideToolActive,qtWideToolRoute,qtWideToolHostRoute,qtIsWideToolHost,qtWideWorkspaceRefresh,qtWideWorkspaceRefreshTick})', {
+  const workspace = runInNewContext(runnable(read('uni_modules/qt-ui/composables/qt-wide-workspace.ts')) + '\n({QT_WIDE_TOOL_ROUTES,qtWideWorkspace,qtOpenWideTool,qtCloseWideTool,qtPaneOn,qtWideToolActive,qtWideToolRoute,qtWideToolHostRoute,qtIsWideToolHost,qtWideWorkspaceRefresh,qtWideWorkspaceRefreshTick})', {
     ref, reactive, qtLayout: () => layout, qtTopRoute: () => top.value,
   });
   const tool = {
@@ -173,7 +173,8 @@ for (const hostRoute of ['/pages/home/index', '/pages/profile/index']) {
     assert.ok(fn, 'page binds its explicit host predicate');
     const predicate = runInNewContext(runnable(fn) + '\n' + wrapper, { qtPaneOn: h.workspace.qtPaneOn });
     assert.equal(predicate('/pages/settings/index'), host == '/pages/home/index');
-    assert.equal((page.match(new RegExp(wrapper + "\\('/pages/", 'g')) ?? []).length, 9, 'every tool slot uses the host-bound predicate');
+    const hostedRoutes = [...page.matchAll(new RegExp(wrapper + "\\('(/pages/[^']+)'\\)", 'g'))].map(match => match[1]);
+    assert.deepEqual(hostedRoutes.sort(), [...h.workspace.QT_WIDE_TOOL_ROUTES].sort(), 'every supported tool slot uses the host-bound predicate exactly once');
   }
   const settings = h.create('/pages/settings/index', true, '/pages/settings/index', false);
   for (const order of [[home, profile, settings], [settings, profile, home]]) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { parse } from '@vue/compiler-sfc';
 import { qtSelectionColor, qtSelectionIndex, qtSelectionScrollOffset } from '../uni_modules/qt-ui/composables/selection.ts';
 const read = path => readFileSync(fileURLToPath(new URL('../' + path, import.meta.url)), 'utf8');
 let cases = 0;
@@ -230,8 +231,26 @@ const popupScroll = read(base + 'components/qt-popup-scroll/qt-popup-scroll.uvue
 assert.ok(popupScroll.includes(':direction="scrollable ? \'vertical\' : \'none\'"') && popupScroll.includes(':show-scrollbar="scrollable"'), 'short content cannot be dragged or display a scrollbar');
 assert.match(popupScroll, /\.qps-viewport\s*\{[^}]*flex-shrink:\s*1;[^}]*min-height:\s*0;/, 'popup content yields height to the fixed footer');
 assert.match(shell, /\.qs-footer\s*\{[^}]*flex-shrink:\s*0;/, 'footer keeps its natural height within the capped panel');
-assert.match(shell, /<\/QtPopupScroll>\s*<view class="qs-footer"/, 'sheet footer stays outside the scroll viewport');
-assert.ok(shell.includes('if (!props.dismissible) return; emit("update:visible"'), 'busy sheets must block close before any model update');
+const shellTemplate = parse(shell).descriptor.template.ast;
+const shellPanel = shellTemplate.children.find(node => node.tag === 'view').children.find(node =>
+  node.props?.some(prop => prop.name === 'class' && prop.value?.content.includes('qs-panel')));
+const shellFooter = shellPanel.children.find(node =>
+  node.props?.some(prop => prop.name === 'class' && prop.value?.content === 'qs-footer'));
+const shellBody = shellPanel.children.find(node =>
+  node.tag === 'slot' && node.props?.some(prop => prop.name === 'name' && prop.value?.content === 'body'));
+assert.ok(shellFooter && shellBody, 'fixed footer and customizable body must be direct panel children');
+assert.ok(shellPanel.children.indexOf(shellFooter) > shellPanel.children.indexOf(shellBody), 'footer follows the body outside either scroll viewport');
+const closeDeclaration = shell.match(/function close\(\): void \{[^\n]+\}/)?.[0];
+assert.ok(closeDeclaration);
+for (const [visible, dismissible] of [[true, false], [false, true], [false, false], [true, true]]) {
+  const emitted = [];
+  const close = runInNewContext(stripTypeScriptTypes(closeDeclaration) + '\nclose;', {
+    props: { visible, dismissible }, emit: (...args) => emitted.push(args),
+  });
+  close();
+  assert.deepEqual(emitted, visible && dismissible ? [['update:visible', false], ['close']] : [],
+    'hidden or busy sheets cannot emit close or change the visible model');
+}
 // 用户 2026-11-13：取消键下不再留一整行空白——动作条贴弹层底边，安全区由同色垫条补齐；确认弹窗压过迷你播放栏。
 assert.ok(sheet.includes(':footer-flush="true"') && sheet.includes('as-cancel-inset') && sheet.includes('cancelInsetPx'), 'action-sheet cancel sits flush with the panel bottom and pads the safe area itself');
 assert.ok(shell.includes('const bottomInset = computed((): number => props.footerFlush ? 0 :'), 'qt-sheet drops its own bottom padding when the footer owns the safe inset');
@@ -255,7 +274,8 @@ assert.ok(shell.includes('const bottomInset = computed((): number => props.foote
   eq(style.value, 'background-color:#888;');
   eq(fixedReads, reads);
   assert.match(shell, /\.qs-mask \{ position: absolute;/, 'wide sheets retain local host positioning and stacking');
-  assert.ok(sheet.includes('const bottom = cancelInsetPx.value;'), 'scroll budget and rendered cancel inset use one value');
+  assert.ok(sheet.includes(':footer-height="footerHeight"') && sheet.includes(':style="\'height:\' + cancelInsetPx + \'px;\'"'),
+    'the tested footer budget and rendered cancel inset remain wired to the shared sheet');
   const hostedLayout = { ...layout, isWide: false };
   const hosted = runInNewContext(stripTypeScriptTypes(binding[0]) + '\nmaskStyle;', {
     layout: hostedLayout, inWorkspace: true, inOverlay: false, computed: fn => ({ get value() { return fn(); } }), theme: { skin: { scrim: '#888' } },

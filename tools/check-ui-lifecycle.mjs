@@ -310,13 +310,12 @@ await check('marquee stops after widening or hiding and ignores stale layout rep
   assert.equal(fixture.host.timers.size, 0);
 });
 
-for (const page of ['daily', 'daily-recommend', 'playlist']) {
+for (const page of ['daily', 'playlist']) {
   await check(`${page}: late first/nested measurement replies cannot query or write a removed page`, async () => {
     for (const afterFirst of [false, true]) {
       const h = runtime(), replies = [];
       const api = load(`pages/${page}/index.uvue`,
-        ['headAlive', 'headTimers', 'headOffset', 'clearHeadTimers', 'disposeHeadMeasure', 'retryMeasureHead', 'measureHeadOffset',
-          ...(page === 'daily-recommend' ? ['alive', 'loadSeq', 'running', 'displayContext', 'displayIdentity', 'disposeRecommendationPage'] : [])], {
+        ['headAlive', 'headTimers', 'headOffset', 'clearHeadTimers', 'disposeHeadMeasure', 'retryMeasureHead', 'measureHeadOffset'], {
           ...h.scope, layout: { isWide: false }, loading: ref(false), songs: ref([{}]), tracks: ref([{}]),
           uni: { $off: noop, createSelectorQuery: () => ({
             select() { return this; }, boundingClientRect(fn) { replies.push(fn); return this; }, exec: noop,
@@ -338,6 +337,31 @@ for (const page of ['daily', 'daily-recommend', 'playlist']) {
     }
   });
 }
+
+await check('daily recommendations: all departure hooks invalidate loading and release event subscriptions once', () => {
+  for (const hook of ['before', 'unload', 'unmount']) {
+    const host = runtime(), removed = [];
+    const api = load('pages/daily-recommend/index.uvue',
+      ['alive', 'loadSeq', 'running', 'displayContext', 'displayIdentity', 'disposeRecommendationPage'], {
+        ...host.scope, uni: { $off: (event, handler) => removed.push([event, handler]) },
+        SOURCE_POLICY_CHANGED_EVENT: 'policy', SOURCE_PACKS_CHANGED_EVENT: 'packs',
+        SOURCE_AUTH_CHANGED_EVENT: 'auth', RECOMMENDATION_SOURCE_CHANGED_EVENT: 'recommendations',
+        onSourcePolicyChanged: noop, onSourceAuthChanged: noop, onRecommendationSourceChanged: noop,
+      });
+    const pendingSequence = api.loadSeq;
+    host.hooks[hook].forEach(callback => callback());
+    assert.equal(api.alive, false);
+    assert.equal(api.loadSeq, pendingSequence + 1);
+    assert.equal(api.running, false);
+    assert.equal(api.displayContext, null);
+    assert.equal(api.displayIdentity, null);
+    assert.deepEqual(removed.map(([event]) => event), ['policy', 'packs', 'auth', 'recommendations']);
+    assert.ok(removed.every(([, handler]) => handler === noop));
+    host.close();
+    assert.equal(api.loadSeq, pendingSequence + 1);
+    assert.equal(removed.length, 4);
+  }
+});
 
 await check('desktop lyrics: all four late track replies neither write geometry nor restart retries', async () => {
   const functions = ['measureSizeTrack', 'measureWidthTrack', 'measureStrokeTrack', 'measureBgOpTrack'];
@@ -407,6 +431,7 @@ await check('player teardown cancels sheet/cover entry and rejects pending progr
     'tvLyricBrowsing', 'tvLyricSongKey', 'tvLyricDataGeneration', 'tvLyricRevealSeq', 'endTvLyricBrowsing', 'onTvLyricRemote', 'disposeTvLyricRemote',
     'pitchSheetVisible', 'pitchListenersActive', 'stopPitchListeners',
     'sheetVisible', 'sheetSelectHandler', 'closeActionSheet',
+    'playbackSourceOpen', 'playbackPanelOpenSeq', 'closePlaybackSource',
   ], {
     ...tvUi, ...h.scope, tv: tvUi.useQtTv(), player: { current: { id: 'live' } }, refreshProgFallback: noop,
     uni: { createSelectorQuery: () => ({
@@ -423,6 +448,8 @@ await check('player teardown cancels sheet/cover entry and rejects pending progr
   }, text => text.startsWith('watch((): string => (player.current == null'));
   api.armSheet();
   api.sheetVisible.value = true;
+  api.playbackSourceOpen.value = true;
+  const openingSequence = api.playbackPanelOpenSeq;
   api.measureProgTrackRetry(0);
   const timers = [...h.timers.keys()];
   assert.equal(timers.length, 2);
@@ -433,6 +460,8 @@ await check('player teardown cancels sheet/cover entry and rejects pending progr
   assert.equal(api.coverShown.value, false);
   assert.equal(api.sheetIn.value, false);
   assert.equal(api.sheetVisible.value, false);
+  assert.equal(api.playbackSourceOpen.value, false);
+  assert.equal(api.playbackPanelOpenSeq, openingSequence + 1, 'teardown invalidates deferred source-sheet opens');
   assert.equal(api.sheetSelectHandler, null);
   assert.equal(api.queueScrollSeq, 1, 'teardown invalidates delayed queue scroll commands');
   assert.equal(api.queueOpeningIndex, -1, 'teardown discards an unmeasured queue-open intent');

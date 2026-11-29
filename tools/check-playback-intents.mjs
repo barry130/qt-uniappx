@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import { verify } from 'node:crypto';
+import { nextTick } from 'vue';
 import { preprocessPlatform } from './platform-preprocess.mjs';
 import { listFixture } from './check-tv-list-hosts.mjs';
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
@@ -33,20 +34,23 @@ for (const result of [song('sub'), null]) await check('stale local substitute ca
 await check('quality result after a new selection never writes quality or starts playback', async () => {
   const page = read('pages/player/index.uvue'), d = defer(), events = [];
   let revision = 1;
+  let qualityRequests = 0;
   const a = song('a'), b = song('b', 'qq');
   const player = { current: a, queue: [a, b], playbackRevision: () => revision, effQualityOf: () => '320', resolvedUrlOf: () => '',
     setSourceQuality: (...args) => events.push(args), play: (...args) => events.push(args) };
   const code = between(page, 'let qualityRequestSeq', '\nfunction onDiscTap()');
   const { switchQuality, onPlaybackQualityPicked } = load(code, ['switchQuality', 'onPlaybackQualityPicked'], {
-    player, sourceRegistry: { sourceQualities: () => [{ id: 'flac', name: 'flac' }], has: () => true },
-    musicApi: { playUrl: () => d.promise, playConfigEpoch: () => 1, playSourceOf: value => value,
+    player, nextTick, sourceRegistry: { sourceQualities: () => [{ id: 'flac', name: 'flac' }], has: () => true },
+    musicApi: { playUrl: () => { qualityRequests++; return d.promise; }, playConfigEpoch: () => 1, playSourceOf: value => value,
       playbackInfoOf: value => ({ source: value, quality: '320', size: 0 }) },
     playbackInfo: { get value() { return { source: player.current }; } },
     playbackRequestedQuality: { value: '320' },
     pageAlive: true, pageVisible: { value: true }, playingLocalFile: { value: false }, playingPodcast: { value: false },
     playbackSourceSection: { value: '' }, playbackSourceOpen: { value: false }, beginLoading: () => 1, finishLoading: noop,
   });
-  switchQuality(); onPlaybackQualityPicked('flac'); player.current = b; revision++;
+  switchQuality(); await nextTick(); onPlaybackQualityPicked('flac');
+  assert.equal(qualityRequests, 1);
+  player.current = b; revision++;
   d.resolve('https://audio.invalid/a.flac'); await drain(); assert.equal(events.length, 0); assert.equal(a.url, undefined);
 });
 await check('failure advances in single-repeat mode and does not seek/resume the failed item', () => {

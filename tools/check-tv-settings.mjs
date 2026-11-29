@@ -274,7 +274,9 @@ export async function tvSettingsFixture({ width = 375, height = 800, television 
   return { root, mount, dispatch, close, flush, tv, audio, theme, fonts, action, load, storage, storageWrites,
     nativeCalls, routes, toastCalls, permissions, device, audioBoundary, warnings, lifecycle, measurements, clock,
     byClass: name => byClass(root, name), text: () => textOf(root), cell: title => cell(root, title),
-    option: label => option(root, label), button: label => button(root, label), css, plain,
+    option: label => option(root, label),
+    field: label => byClass(root, 'qo-field').find(row => byClass(row, 'qo-label').some(node => textOf(node) === label)),
+    button: label => button(root, label), css, plain,
   };
 }
 

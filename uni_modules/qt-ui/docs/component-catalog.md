@@ -102,6 +102,7 @@ TV 继续复用下方全部组件族。共享布局 `isTv` 控制字体/尺寸�
 | [qt-playlist-picker](<../components/qt-playlist-picker/qt-playlist-picker.uvue>) | 收藏目标，草稿 / 即时多选分离 |
 | [qt-collect-choice-host](<../components/qt-collect-choice-host/qt-collect-choice-host.uvue>) | 收藏业务出口，复用 Sheet / Option / Checkbox / Button，展示新旧重复版本 |
 | [qt-batch-bar](<../components/qt-batch-bar/qt-batch-bar.uvue>) | 批量动作，尺寸对齐宿主 |
+| [qt-song-list-actions](<../components/qt-song-list-actions/qt-song-list-actions.uvue>) | 歌曲数量与常规操作组合；countText / secondaryLabel / secondaryIcon，发出 secondary / play / select，复用主题、字号及图标；宿主负责吸顶与批量状态 |
 | [qt-local-row](<../components/qt-local-row/qt-local-row.uvue>) | 本地歌曲，选择与播放 current 分离；根节点与列表宿主共用 qtLocalRowStyle 的明确行高，随字号变化；歌曲视图通过 useQtFixedList 只挂载可见范围 |
 | [qt-song-row](<../components/qt-song-row/qt-song-row.uvue>) | 歌曲行，保原 play 事件；根节点与列表正文共用 qtSongRowStyle 的明确行高，宿主留白单独计入步长；最近播放通过 useQtFixedList 从首帧明确行位置 |
 | [qt-song-row-lite](<../components/qt-song-row-lite/qt-song-row-lite.uvue>) | 轻行、平台签、选择事件与收藏 |
