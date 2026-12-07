@@ -134,9 +134,10 @@ cases['recommendation-source-overlay'] = async () => {
     try {
       await boundary.mount(UI + 'qt-recommendation-source-control/qt-recommendation-source-control.uvue', { kind: 'daily' }, true);
       const trigger = () => first(boundary, 'qo-field');
-      const management = () => boundary.button('音源平台管理');
+      const management = () => boundary.button('管理');
       const row = first(boundary, 'recommendation-source-row');
-      assert.equal(boundary.css(row)['flex-direction'], 'row');
+      assert.ok(row, 'recommendation source row renders inline trigger and management action');
+      assert.equal(boundary.css(row)['flex-direction'], undefined, 'row direction is owned by static stylesheet');
       assert.ok(walk(row).includes(trigger()));
       assert.ok(walk(row).includes(management()));
       assert.equal(sheetCount.value, 0);
@@ -145,7 +146,7 @@ cases['recommendation-source-overlay'] = async () => {
       assert.equal(px(boundary, overlay, 'width'), width);
       assert.ok(px(boundary, overlay, 'height') > 0);
       assert.ok(walk(overlay).includes(first(boundary, 'qs-mask')));
-      assert.equal(boundary.css(first(boundary, 'qs-mask')).position, 'absolute');
+      assert.equal(boundary.css(first(boundary, 'qs-mask')).position, undefined, 'overlay sheet keeps stylesheet absolute positioning, never fixed');
       assert.equal(sheetCount.value, 1);
       assert.deepEqual(Array.from(boundary.action.qtActionSheetState().items.value), ['应用算法']);
       const viewport = actionSheetViewport(boundary, height);

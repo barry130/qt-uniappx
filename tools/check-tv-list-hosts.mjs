@@ -17,7 +17,7 @@ const noop = () => {};
 const UI = 'uni_modules/qt-ui/';
 const walk = node => [node, ...node.children.flatMap(walk)];
 const hasClass = (node, name) => String(node.props.class ?? '').split(/\s+/).includes(name);
-const textOf = node => node.text + node.children.map(textOf).join('');
+const textOf = node => (node.tag === '#comment' ? '' : node.text) + node.children.map(textOf).join('');
 const plain = value => JSON.parse(JSON.stringify(value));
 // Independent task-owned SDK mechanics; frozen settings helper is never edited.
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -55,7 +55,7 @@ function node(tag, text = '') {
     getBoundingClientRect() { return { left:20, top:40, width:300, height:100, right:320, bottom:140 }; } };
 }
 function detach(n) { if (n.parent) n.parent.children.splice(n.parent.children.indexOf(n), 1); n.parent = null; }
-const renderer = Vue.createRenderer({ createElement:tag => node(tag), createText:text => node('#text', text), createComment:text => node('#comment', text),
+const renderer = Vue.createRenderer({ createElement:tag => node(tag), createText:text => node('#text', text), createComment:() => node('#comment', ''),
   setText(n, text) { n.text = text; }, setElementText(n, text) { n.text = text; n.children = []; },
   insert(n, parent, before = null) { detach(n); const index = before ? parent.children.indexOf(before) : -1;
     if (index < 0) parent.children.push(n); else parent.children.splice(index, 0, n); n.parent = parent; },
@@ -69,7 +69,7 @@ function css(n) {
 async function flushVue() { for (let i = 0; i < 20; i++) await Promise.resolve(); await Vue.nextTick(); }
 export async function tvListHostFixture({ width = 1280, height = 720, platform = 'APP-ANDROID', savedMode = 'tv',
   initialStorage = {}, boundaryOverrides = {}, realFrame = false, routeOptions = {}, nativeAvailable = false,
-  television = false, files = {}, sdkOverrides = {}, nativeAudio = null } = {}) {
+  television = false, files = {}, virtualFiles = {}, sdkOverrides = {}, nativeAudio = null } = {}) {
   const root = node('fixture-root'), cache = new Map(), storage = new Map(Object.entries(initialStorage));
   if (savedMode) storage.set('qt-tv-presentation', savedMode);
   const storageWrites = [], nativeCalls = [], routes = [], toastCalls = [], warnings = [], measurements = [], titles = [], ioCalls = [];
@@ -174,9 +174,10 @@ export async function tvListHostFixture({ width = 1280, height = 720, platform =
     let path = request.startsWith('@/') ? resolve(ROOT, request.slice(2)) : request.startsWith('.') ? resolve(dirname(from), request) : resolve(ROOT, request);
     const key = relative(ROOT, path).replaceAll('\\', '/').replace(/\.(ts|uts|uvue)$/, '');
     if (overrides[key]) return overrides[key];
-    if (!existsSync(path)) path = ['.ts', '.uts', '.uvue'].map(ext => path + ext).find(existsSync) ?? path;
+    const virtualSource = virtualFiles[request] ?? virtualFiles[path] ?? virtualFiles[key];
+    if (virtualSource == null && !existsSync(path)) path = ['.ts', '.uts', '.uvue'].map(ext => path + ext).find(existsSync) ?? path;
     if (cache.has(path)) return cache.get(path).exports;
-    const text = platformSource(readFileSync(path, 'utf8').replaceAll('\r\n', '\n'), platform);
+    const text = platformSource((virtualSource ?? readFileSync(path, 'utf8')).replaceAll('\r\n', '\n'), platform);
     let program = text;
     if (path.endsWith('.uvue')) {
       const custom = tag => ['view', 'text', 'image', 'scroll-view', 'list-view', 'list-item', 'sticky-section', 'sticky-header', 'input', 'textarea', 'slider', 'video', 'web-view'].includes(tag);

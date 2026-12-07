@@ -34,12 +34,18 @@
       ]"
       :style="toastStyle(item)"
     >
-      <QtIcon
-        :name="iconName(item)"
-        :size="iconSize"
-        :color="iconColor(item)"
-        :stroke-width="2.4"
-      />
+      <view
+        class="qt-toast-badge"
+        :class="layout.isWide ? 'qt-toast-badge-wide' : ''"
+        :style="badgeStyle(item)"
+      >
+        <QtIcon
+          :name="iconName(item)"
+          :size="iconSize"
+          :color="iconColor(item)"
+          :stroke-width="2.4"
+        />
+      </view>
       <text
         class="qt-toast-text"
         :class="layout.isWide ? 'qt-toast-text-wide' : ''"
@@ -116,18 +122,25 @@ function iconColor(item: QtToastItem): string {
   return theme.skin.accent;
 }
 
+function badgeBg(item: QtToastItem): string {
+  if (item.kind == "error") return theme.skin.dangerSoft;
+  if (item.kind == "success") return theme.skin.successSoft;
+  return theme.skin.accentSoft;
+}
+
 /**
  * 底色/边框走内联（内联压过 class），三种变体才不需要复合选择器覆盖。
- * 出错档沿用原来的浅红底 + 红边，成功档用极淡的成功色底，普通档走常规面板色。
+ * 统一使用 sheetSurface 胶囊底，配语义细边框与圆形图标徽章，深浅主题都清爽克制。
  */
 function toastStyle(item: QtToastItem): string {
+  const bg = theme.skin.sheetSurface || theme.skin.surfaceStrong;
   if (item.kind == "error") {
-    return "background-color:" + theme.skin.dangerSoft + ";border-color:" + theme.skin.danger + ";";
+    return "background-color:" + bg + ";border-color:" + theme.skin.danger + ";";
   }
   if (item.kind == "success") {
-    return "background-color:" + theme.skin.successSoft + ";border-color:" + theme.skin.success + ";";
+    return "background-color:" + bg + ";border-color:" + theme.skin.success + ";";
   }
-  return "background-color:" + theme.skin.surfaceStrong + ";border-color:" + theme.skin.border + ";";
+  return "background-color:" + bg + ";border-color:" + theme.skin.border + ";";
 }
 
 /** 正文一律前景色：整段红/绿太吵（同 PC），颜色只交给图标 */
@@ -138,12 +151,22 @@ function textStyle(item: QtToastItem): string {
 /**
  * 图标也跟着字号缩放：正文用 qtFontDual 已经自适应，图标如果固定 28/14
  * 在大字号下会显得明显偏小（用户 m05974 反馈「toast 没随字体自适应」）。
- * QtIcon 的 size 单位是 px，窄屏基准 28rpx 换算成 px 再乘缩放系数。
+ * QtIcon 的 size 在窄屏按 rpx、宽屏按 px 传入，外层圆形徽章同步按缩放系数计算 px 尺寸。
  */
 const iconSize = computed((): number => {
-  const base = layout.isWide ? 14 : qtRpx(28);
+  const base = layout.isWide ? 13 : 24;
   return Math.round(base * fontScale.scale);
 });
+
+const badgeSize = computed((): number => {
+  if (layout.isTv) return Math.max(36, Math.round(iconSize.value * 1.2 + 12));
+  const base = layout.isWide ? 22 : qtRpx(40);
+  return Math.max(18, Math.round(base * fontScale.scale));
+});
+
+function badgeStyle(item: QtToastItem): string {
+  return "width:" + badgeSize.value + "px;height:" + badgeSize.value + "px;background-color:" + badgeBg(item) + ";";
+}
 </script>
 
 <style>
@@ -163,8 +186,8 @@ const iconSize = computed((): number => {
   /* Vapor 禁百分比 max-width，px/rpx 上限可以（同 qt-action-sheet 的 max-height） */
   max-width: 560rpx;
   margin-bottom: 12rpx;
-  padding: 12rpx 24rpx;
-  border-radius: 16rpx;
+  padding: 14rpx 28rpx 14rpx 18rpx;
+  border-radius: 999rpx;
   /* border-style 必须显式写，否则 Vapor 下边框不绘制 */
   border-width: 1px;
   border-style: solid;
@@ -175,18 +198,28 @@ const iconSize = computed((): number => {
 .qt-toast-wide {
   max-width: 352px;
   margin-bottom: 8px;
-  padding: 6px 12px;
-  border-radius: 8px;
+  padding: 8px 16px 8px 10px;
+  border-radius: 999px;
+}
+.qt-toast-badge {
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 999rpx;
+}
+.qt-toast-badge-wide {
+  border-radius: 999px;
 }
 .qt-toast-leaving {
   opacity: 0;
 }
 .qt-toast-text {
-  margin-left: 12rpx;
+  margin-left: 14rpx;
   font-size: 24rpx;
+  font-weight: 500;
 }
 .qt-toast-text-wide {
-  margin-left: 6px;
+  margin-left: 8px;
   font-size: 13px;
 }
 </style>

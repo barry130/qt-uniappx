@@ -406,7 +406,15 @@ async function localMixesCase() {
   const localItems = songs.slice(1).map(song => ({ id:song.id, title:song.name, singer:song.singer, album:song.album, duration:song.duration,
     uri:'content://owned-audio/' + song.id, path:'/owned-media/' + song.id + '.flac' }));
   const native = installNativeBoundary(), sdk = { ...native.sdk, statLocalFile:path => localItems.some(item => item.uri === path) ? 1 : -1 };
+  const localMixesHost = `<template><qt-page-frame><QtLocalMixes :mixes="mixes" :card-width="cardWidth" :content-width="contentWidth" /></qt-page-frame></template>
+<script setup lang="ts">
+import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
+import QtLocalMixes from "@/uni_modules/qt-ui/components/qt-local-mixes/qt-local-mixes.uvue";
+import type { LocalMix } from "@/services/local-mixes";
+defineProps<{ mixes: LocalMix[]; cardWidth: number; contentWidth: number }>();
+</script>`;
   const b = await mediaFixture({ width:480, height:360, initialStorage:{ 'qt-local-audio-v1':localItems },
+    virtualFiles:{ 'virtual/local-mixes-host.uvue':localMixesHost },
     boundaryOverrides:{ 'uni_modules/qt-app-native':sdk, 'uni_modules/qt-js-engine':sdk } });
   const business = b.load('services/local-mixes.ts'), player = b.load('stores/player.ts').usePlayerStore();
   const mixes = business.buildLocalMixes(stats.concat(stats[0]), liked, ['kept-list'], now);
@@ -418,7 +426,7 @@ async function localMixesCase() {
     assert.equal(business.buildLocalMixes(stats, liked, [], now).some(mix => mix.key === 'favorite_picks'), false, 'deleted-playlist likes do not reappear as favorite recommendations');
     assert.equal(business.shouldShowLocalMixes(false, mixes), false); assert.equal(business.shouldShowLocalMixes(true, mixes.slice(0,1)), false); assert.equal(business.shouldShowLocalMixes(true, mixes.slice(0,2)), true);
     assert.deepEqual(plain(mixes[0].coverUrls), ['content://owned-art/1','unifile://usr/art.jpg','/static/cover.png','https://owned-cover.invalid/4.png'], 'real builder skips bare native paths and retains four accepted cover URIs');
-    b.fonts.fontScale.setTier('huge'); await b.mount('F:/qtMusic/_tmp/tv-media-sheets/local-mixes-host.uvue', props); b.audio.audioPlayer.setGapless(false);
+    b.fonts.fontScale.setTier('huge'); await b.mount('virtual/local-mixes-host.uvue', props); b.audio.audioPlayer.setGapless(false);
     assert.equal(b.byClass('local-mix-card').length,5, 'actual QtPageFrame mounts the full original local-mixes SFC');
     const rail = b.byClass('local-mixes-rail')[0], cards = b.byClass('local-mix-card');
     assert.equal(b.css(rail).width,'288px'); assert.ok(cards.every(node => b.css(node).width === '156px'), 'consumer-provided widths remain authoritative in a narrow TV pane');

@@ -241,7 +241,7 @@ function harness() {
     const labelOf = (item) => host.descendants(item).filter((child) => host.classes(child).includes('qsn-label')).map((child) => child.text).join('');
     const view = { props, root, find, host,
       entry(label) { return find('qsn-item').find((item) => labelOf(item) === label); },
-      active() { return find('qsn-item').find((item) => host.styleOf(item)['background-color'] === scope.useThemeStore().skin.accentSoft); },
+      active() { return find('qsn-item').find((item) => host.styleOf(item)['background-color'] === scope.useThemeStore().skin.surfaceMuted); },
       scroll() { return host.descendants(root).find((item) => item.tag === 'scroll-view'); },
       render() {
         return { scrollIntoView: this.scroll()?.props['scroll-into-view'] ?? '',

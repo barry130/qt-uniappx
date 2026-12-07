@@ -1,5 +1,12 @@
 # Qt UI · 音乐 HD 设计系统
 
+## 2026-12-06 静奢视觉升级与外观扩展
+
+- **11 套双色预设皮肤**：默认 `Linen` 升级为暖纸白 / 黑胶暗房；新增 `obsidian`（静奢墨韵）、`brass`（黑胶香槟）、`celadon`（青瓷宣纸）、`slate`（雾蓝石板），保留原有 7 个皮肤 ID 与 `THEME_V2_KEY` 存档格式。
+- **4 项外观可选项**：`ThemeStore` 新增 `cardStyle`（无框色面 / 极细微框）、`accentStyle`（跟随皮肤 / 静奢黑白 / 经典暗红 / 黑胶鎏金）、`coverRadius`（唱片锐角 / 柔和圆角）与 `wallpaperOpacity`（通透 / 均衡 / 护眼），并在 `pages/theme/index.uvue` 提供顶部实时预览工坊与微缩皮肤预览卡；设置搜索同步索引新增外观关键词。
+- **首页与全站质感统一**：`qt-home-discovery` 升级为中性画廊卡与磨砂标题药丸，首页竖屏歌曲支持整行点播，本地合辑标题字号与首页对齐；底部导航、侧栏与我的页状态点改用 `skin.danger`，迷你播放条/播放栏/歌单详情/播放页同步接入封面圆角与静奢配色细节。
+- **验证范围**：`npm run check`、`npm run check:home-discovery`、`npm run check:settings-search` 与改动关联的 `check:tv-*` 回归通过；真机 Vapor CSS 效果需在 HBuilderX 实机构建后验收。
+
 ## 当前交互约定（2026-11-29）
 
 - **选择与导航**：下拉入口共用 `QtOption kind="field" size="sm"` 的边框、文字和箭头，不强制等宽；短值用 `fitContent`，标题和字段放得下就保持同行。最近播放和设置的搜索放在标题栏右侧。
@@ -37,7 +44,7 @@ QtSwitch 开启使用固定选中红色实色轨道，关闭使用适配深浅�
 
 与 qt-pc「主题」选择器统一为中性底槽、独立选中表面和轻阴影。公共 `qt-control-styles` 提供底槽与表面样式，QtButton、QtOption、QtSegmented 共用；布尔设置统一复用 QtSwitch。设置选中仍使用 `qtSelectionColor`，普通动作文字使用皮肤 accent，危险动作使用 danger。
 
-QtSegmented 的选项直接复用 `QtOption kind="segment"`，支持整组 disabled，保留实例焦点 ID、横向滚动和当前项定位。QtButton 新增 danger，primary 为浅表面与主题色文字；`wrap` 在手机、宽屏、TV 都生效，高度按字体与触控下限计算，`fullWidth` 沿用根节点横向伸展。开关开启使用 `qtSelectionColor` 实色轨道，关闭使用适配深浅色的不透明中性灰轨道，白色滑块通过左右位置共同区分状态；不再仅靠状态点表达开启。手机、宽屏及 TV 共用该配色，尺寸、禁用与业务回调保持原有契约。
+QtSegmented 的选项直接复用 `QtOption kind="segment"`，支持整组 disabled，保留实例焦点 ID、横向滚动和当前项定位。QtButton 新增 danger，primary 为实心主色 + onAccent 文字（每屏 / 每个弹层只放一个主操作），非主操作用 secondary / outline / ghost；`wrap` 在手机、宽屏、TV 都生效，高度按字体与触控下限计算，`fullWidth` 沿用根节点横向伸展。开关开启使用 `qtSelectionColor` 实色轨道，关闭使用适配深浅色的不透明中性灰轨道，白色滑块通过左右位置共同区分状态；不再仅靠状态点表达开启。手机、宽屏及 TV 共用该配色，尺寸、禁用与业务回调保持原有契约。
 
 确认弹窗、批量操作、搜索、播客订阅、账号退出、分享和头像预览复用 QtButton，页面只保留布局与原有业务回调。普通按钮手机圆角 16rpx、宽屏 8px、TV 12px；sm 触控高度至少 88rpx / 44px，md/lg 为 96rpx / 48px，TV 至少 56px。弹窗 60% 限高、内部滚动和关闭权限保持。本次仅人工核对源码并同步已有回归源码，未运行测试、类型检查、构建或设备验收。
 
@@ -57,7 +64,7 @@ QtSheet 的 `estimatedBodyHeight` 仅估算正文，公共壳从可用预算中�
 
 设置总览归为音源与账号、播放与下载、外观与偏好、智能功能、系统与存储五组；完整总览的摘要统一放在标题下，中栏仍只保留导航名称。系统日志和首页返回选项继续按账号与平台能力过滤。两列布局按含组头的估算高度切分，分组不叠加列外边距。我的页面统一卡片圆角、弱化图标底色与装饰阴影。
 
-`qt-card` 内边距手机 32rpx / 宽屏 20px、圆角 24rpx / 12px，仍以脚本换算 px 避免 Vapor rpx 重算问题。`qt-empty` 使用中性图标底和现有 QtButton，描述完整换行；歌曲行只调整封面与文字间距，虚拟列表行高契约不变。播放页 FM 入口与广播字幕区同步圆角和字重。各组件保留 TV 下限、共享断点与用户主题。
+`qt-card` 内边距手机 32rpx / 宽屏 20px、圆角 24rpx / 12px，仍以脚本换算 px 避免 Vapor rpx 重算问题；default / muted 变体不画描边，只靠表面色分层，`outline` 保留描边（2026-12-01）。`qt-empty` 使用中性图标底和现有 QtButton，描述完整换行；歌曲行只调整封面与文字间距，虚拟列表行高契约不变。播放页 FM 入口与广播字幕区同步圆角和字重。各组件保留 TV 下限、共享断点与用户主题。
 
 本轮只人工核对源码与差异，更新既有设置布局回归源码，未运行测试、构建或设备验收。
 
@@ -233,7 +240,7 @@ Android 内置输入控件的生命周期兼容放在 `services/native-input-lif
 
 设置入口和窄屏标题统一为“音源平台管理”，继续使用 [原管理页](<../../pages/source-auth/index.uvue>) 的 `/pages/source-auth/index` 路由和 `source-auth` 设置键。页面只有一套平台卡片：拖动右侧手柄调整优先级，点标题展开平台启用、参与聚合搜索、账号登录、meta/play 授权和播放/下载音质。[音源包管理](<../../pages/source-pack/index.uvue>) 只维护安装、更新、包激活和卸载，不重复展示平台开关。默认浏览音源仍独立选择；宽屏保持 rail | 设置总览 | 内容三栏和 `redirectTo`，页面保持 `flow` / `max-width=720`。
 
-复用 QtCard / QtSwitch / QtButton，并由通用 [QtReorderList](<components/qt-reorder-list/qt-reorder-list.uvue>) 承载可变高度卡片排序。平台卡片使用无阴影的边框容器，避免 Android 原生命中问题。手柄与标题/登录动作分离；拖动期间禁止父滚动，松手后一次提交完整目录顺序并等待真实引擎应用，不在每帧触摸时写设置。取消或过期测量不保存，禁用平台仍可排序，遗留账号卡是不可跨越的固定锚点。原 [策略服务](<../../services/source-policy.ts>) 保留不可用 ID 与原 enabled 状态；`enabled=null` 是默认，`enabled=[]` 是在线平台全关，本地音乐和播客不受影响。关闭平台不清除账号、授权或音质，也不开始播放。
+复用 QtCard / QtSwitch / QtButton，并由通用 [QtReorderList](<components/qt-reorder-list/qt-reorder-list.uvue>) 承载可变高度卡片排序。平台卡片使用无阴影、无描边的表面容器（2026-12-01 起 QtCard 默认不画描边），避免 Android 原生命中问题。手柄与标题/登录动作分离；拖动期间禁止父滚动，松手后一次提交完整目录顺序并等待真实引擎应用，不在每帧触摸时写设置。取消或过期测量不保存，禁用平台仍可排序，遗留账号卡是不可跨越的固定锚点。原 [策略服务](<../../services/source-policy.ts>) 保留不可用 ID 与原 enabled 状态；`enabled=null` 是默认，`enabled=[]` 是在线平台全关，本地音乐和播客不受影响。关闭平台不清除账号、授权或音质，也不开始播放。
 
 每卡的“参与聚合搜索”使用 QtSwitch，与平台启用和账号授权独立；平台关闭时该开关不可编辑，保存的参与意愿保留。原 [聚合服务](<../../services/aggregate-sources.ts>) 同键兼容：未配置、旧空数组为默认全部；新显式全关保存 `{"version":1,"sources":[]}`，读取为 `[]`，不发起在线聚合搜索或热词请求。非空白名单仍保留旧数组格式和暂不可用 ID。保存失败保持旧选择，不发成功事件。账号登录按钮继续单行左右滚动，不改为换行。
 
@@ -453,6 +460,14 @@ Vapor 禁用 CSS 变量且文字样式不继承，所以缩放只能逐 `<text>`
   默认档已从 1.0 上调为 **1.15**，即开箱渲染比历史上大 15%，`scale = 1.0` 现在是「小」档。
 
 设置入口在「主题」页的「文字大小」卡片。完整说明见 [`docs/design.md`](docs/design.md) §6.8。
+
+### 全局字体与内置默认字体（2026-12-07）
+
+`stores/font-scale.ts` 同步管理全局字体风格（`studio` 雅致新黑默认 / `system` 系统黑体 / `light` 轻盈细体 / `serif` 雅致宋体 / `custom` 自定义 `.ttf`/`.otf`），并由 `qtFont*` 助手与手动排版组件统一注入单字体名 `font-family`。
+
+- **内置默认字体 `QtStudioSans`**：基于 IBM Plex Sans SC `Text` 字重（SIL OFL 1.1）子集化并重命名，覆盖 GB2312 + Big5 一级常用字 + 日文假名 + 全量 ASCII/Latin-1 + 项目用字，产物位于 `static/fonts/qt-studio-sans.ttf`（2.22 MB）及 `static/fonts/OFL-1.1.txt`。
+- **加载与容错**：通过 `ensureBuiltinFontLoaded()` 调用 `uni.loadFontFace({ global: true, family: "QtStudioSans", source: "url('/static/fonts/qt-studio-sans.ttf')" })`，带并发去重、未加载自动回退系统字体，并在 `App.onLaunch` / `App.onShow` / 外观页 `onShow` 自动重试。
+- **入口与重置**：外观页「字体风格」卡片（1+2+2 布局）支持预设切换与自定义字体导入，设置搜索已收录相关关键词；缓存页「恢复默认设置」会清理 `qt-ui-font-style` / `qt-ui-font-custom-source` / `qt-ui-font-custom-name` 并调用 `fontScale.resetAll()` 回到默认 `studio`。
 
 平台红线、整改进度与剩余问题清单见 [`docs/ui-review.md`](docs/ui-review.md)。
 

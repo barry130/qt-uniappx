@@ -9,6 +9,54 @@ import * as Vue from 'vue';
 import { tvListHostFixture } from './check-tv-list-hosts.mjs';
 
 const cases = {};
+const VIRTUAL_HOSTS = {
+  'virtual/card-host.uvue': `<template><qt-page-frame><scroll-view :style="scrollStyle"><QtCard :title="title" :description="description"><view class="fixture-existing-slot"><QtButton label="原有插槽动作" :wrap="true" @click="emit('slot-click')" /></view></QtCard></scroll-view></qt-page-frame></template>
+<script setup lang="ts">
+import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
+import QtCard from "@/uni_modules/qt-ui/components/qt-card/qt-card.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+defineProps<{ title: string; description: string; scrollStyle: string }>();
+const emit = defineEmits<{ "slot-click": [] }>();
+</script>`,
+  'virtual/feedback-host.uvue': `<template><qt-page-frame><QtFeedbackCard :title="title" :content="content" :type-text="typeText" :type-color="typeColor" :status-text="statusText" :status-color="statusColor" :time-text="timeText" :show-public="showPublic" :in-column="inColumn" @tap="emit('tap')" /></qt-page-frame></template>
+<script setup lang="ts">
+import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
+import QtFeedbackCard from "@/uni_modules/qt-ui/components/qt-feedback-card/qt-feedback-card.uvue";
+defineProps<{ title: string; content: string; typeText: string; typeColor: string; statusText: string; statusColor: string; timeText: string; showPublic: boolean; inColumn: boolean }>();
+const emit = defineEmits<{ tap: [] }>();
+</script>`,
+  'virtual/install-host.uvue': `<template><qt-page-frame><QtButton label="打开播放包安装引导" @click="open" /><QtButton label="背景动作" @click="emit('background')" /></qt-page-frame></template>
+<script setup lang="ts">
+import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+import { openPackInstallSheet } from "@/services/pack-install-sheet";
+const emit = defineEmits<{ settled: [result: string]; background: [] }>();
+function open(): void {
+  void openPackInstallSheet().then((result: string): void => {
+    emit("settled", result);
+  });
+}
+</script>`,
+  'virtual/guide-host.uvue': `<template><qt-page-frame><QtButton data-qt-tv-id="fixture-open-guide" label="打开数据包指路" @click="openGuide" /><QtButton data-qt-tv-id="fixture-guide-background" label="背景动作" @click="emit('background')" /><QtMetaPackGuide v-if="!removed" :visible="visible" @go="emit('go')" @dismiss="onDismiss" /></qt-page-frame></template>
+<script setup lang="ts">
+import { ref } from "vue";
+import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+import QtMetaPackGuide from "@/uni_modules/qt-ui/components/qt-meta-pack-guide/qt-meta-pack-guide.uvue";
+const props = defineProps<{ removeOnDismiss?: boolean }>();
+const emit = defineEmits<{ go: []; dismiss: []; background: [] }>();
+const visible = ref(false);
+const removed = ref(false);
+function openGuide(): void {
+  visible.value = true;
+}
+function onDismiss(): void {
+  visible.value = false;
+  if (props.removeOnDismiss == true) removed.value = true;
+  emit("dismiss");
+}
+</script>`,
+};
 const noop = () => {};
 const walk = node => node == null ? [] : [node, ...node.children.flatMap(walk)];
 const classes = node => String(node.props.class ?? '').split(/\s+/);
@@ -39,7 +87,7 @@ export async function documentFixture({ width = 1280, height = 720, savedMode = 
   const sdk = { publicDataDir:() => '', dataDir:() => '/owned-documents', queryPermissionStates:() => [], statLocalFile:() => -1,
     readEmbeddedTags:() => null, readTextFile:(_path, reply) => reply(false, '', 'fixture file absent'), exists:(_path, reply) => reply(true, '0', ''),
     start:() => false, isRunning:() => false, isHealthy:() => false, ...engineOverrides };
-  b = await tvListHostFixture({ width, height, savedMode, initialStorage, realFrame:true,
+  b = await tvListHostFixture({ width, height, savedMode, initialStorage, realFrame:true, virtualFiles:VIRTUAL_HOSTS,
     boundaryOverrides:{ 'services/music-api':undefined, 'services/http':undefined,
       'services/config':{ API_BASE_URL:'https://owned.invalid/api/' },
       'services/app-version':{ getCurrentVersionCode:() => 1, getCurrentVersionName:() => 'fixture' },
@@ -135,7 +183,7 @@ cases['card-full-template'] = async () => {
     const b = await documentFixture({ width:480, height:360, initialStorage:{ 'qt-ui-font-scale':tier } });
     let clicks = 0;
     try {
-      await b.mount('../_tmp/tv-documents/card-host.uvue', { title, description, scrollStyle:'height:200px;width:288px;', 'onSlot-click':() => { clicks++; } });
+      await b.mount('virtual/card-host.uvue', { title, description, scrollStyle:'height:200px;width:288px;', 'onSlot-click':() => { clicks++; } });
       const card = b.byClass('qt-card')[0], heading = b.byClass('qt-card-title')[0], note = b.byClass('qt-card-description')[0];
       assert.ok(b.byClass('qt-page-frame').length === 1, 'actual production Frame, not a page mock');
       assert.equal(textOf(heading), title); assert.equal(textOf(note), description); assert.equal(b.byClass('fixture-existing-slot').length, 1);
@@ -145,13 +193,13 @@ cases['card-full-template'] = async () => {
       assert.equal(b.css(heading)['align-self'], 'stretch'); assert.equal(b.css(note)['align-self'], 'stretch');
       assert.equal(heading.props['max-lines'], undefined); assert.equal(note.props['max-lines'], undefined);
       assert.equal(b.css(card).height, undefined, 'generic card retains natural slot/content height');
-      assert.equal(b.css(card).padding, '14px', 'existing 288px Frame column keeps 258px QtCard inner budget');
+      assert.equal(b.css(card).padding, '20px', 'wide/TV QtCard uses current 20px inner padding');
       assert.ok(px(b, b.button('原有插槽动作'), 'min-height') >= 56, 'existing QtButton remains slot action owner');
       await b.dispatch(b.button('原有插槽动作')); assert.equal(clicks, 1, 'default slot action passes through once, no invented card event');
       b.tv.qtSetTvMode('touch'); await b.flush();
       assert.equal(b.css(heading)['line-height'], undefined); assert.equal(b.css(note)['line-height'], undefined);
       assert.equal(b.css(heading)['align-self'], undefined); assert.equal(b.css(note)['align-self'], undefined);
-      assert.equal(b.css(card).padding, '17.92px', 'known original 480px compact padding');
+      assert.equal(b.css(card).padding, '20.48px', 'current 480px compact QtCard padding (32rpx)');
       assert.deepEqual(b.runtimeErrors, []); assert.equal(b.warnings.length, 0);
     } finally { await b.close(); }
   }
@@ -162,7 +210,7 @@ cases['feedback-full-template-tap'] = async () => {
   for (const inColumn of [false, true]) for (const tier of ['tiny', 'small', 'normal', 'large', 'huge']) {
     const b = await documentFixture({ width:480, height:360, initialStorage:{ 'qt-ui-font-scale':tier } }); let taps = 0;
     try {
-      await b.mount('../_tmp/tv-documents/feedback-host.uvue', { title, content, typeText:'功能建议', typeColor:'#6d7fd8', statusText:'待处理', statusColor:'#5b8b68', timeText:'2026-11-15 10:00', showPublic:true, inColumn, onTap:() => { taps++; } });
+      await b.mount('virtual/feedback-host.uvue', { title, content, typeText:'功能建议', typeColor:'#6d7fd8', statusText:'待处理', statusColor:'#5b8b68', timeText:'2026-11-15 10:00', showPublic:true, inColumn, onTap:() => { taps++; } });
       const card = b.byClass('fb-item')[0], heading = b.byClass('fb-title')[0], body = b.byClass('fb-content')[0];
       assert.equal(textOf(heading), title); assert.equal(textOf(body), content);
       assert.equal(b.css(b.byClass('fb-head')[0])['flex-direction'], 'column', 'TV badges and long title have separate native lines, not a compressed inline row');
@@ -193,7 +241,7 @@ cases['install-public-offer-document'] = async () => {
   const notes = '本次官方播放音源包发布说明：原有线路、格式与故障提示保持完整。'.repeat(45);
   const b = await installFixture({ notes, height:240 }), settled = [];
   try {
-    await b.mount('../_tmp/tv-documents/install-host.uvue', { onSettled:result => settled.push(result) });
+    await b.mount('virtual/install-host.uvue', { onSettled:result => settled.push(result) });
     await b.dispatch(b.button('打开播放包安装引导')); await b.flush();
     assert.ok(b.byClass('qpis-content').length === 1, 'real original global service offer opens original component within production Frame');
     assert.deepEqual(settled, []); assert.equal(textOf(b.byClass('qpis-info-notes')[0]), notes, 'real parsed manifest notes appear unchanged');
@@ -248,7 +296,7 @@ cases['install-public-busy-success'] = async () => {
   let pendingDownload = null, background = 0;
   const b = await installFixture({ height:360, engineReply:smokeEngineReply, downloadHandler:options => { pendingDownload = options; } }), settled = [];
   try {
-    await b.mount('../_tmp/tv-documents/install-host.uvue', { onSettled:result => settled.push(result), onBackground:() => { background++; } });
+    await b.mount('virtual/install-host.uvue', { onSettled:result => settled.push(result), onBackground:() => { background++; } });
     await b.dispatch(b.button('打开播放包安装引导')); await microtasksUntil(b, () => b.byClass('qpis-content').length === 1, 'public offer visible');
     b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvFocus('native:custom:play-install-now'), true);
     await remote(b, 'ok'); await microtasksUntil(b, () => pendingDownload != null, 'original pickSmokeSongs and applyUpdate reached native download boundary');
@@ -291,7 +339,7 @@ cases['install-public-failures-rollback'] = async () => {
     };
     const b = await installFixture(options), settled = [];
     try {
-      await b.mount('../_tmp/tv-documents/install-host.uvue', { onSettled:result => settled.push(result) });
+      await b.mount('virtual/install-host.uvue', { onSettled:result => settled.push(result) });
       await b.dispatch(b.button('打开播放包安装引导')); await b.flush();
       await b.dispatch(b.button('立即安装')); await microtasksUntil(b, () => b.toastCalls.length > 0, scenario + ' original failure toast');
       assert.deepEqual(settled, [], scenario + ' leaves original promise open for retry/manual');
@@ -323,7 +371,7 @@ cases['guide-public-modal-document'] = async () => {
   const b = await documentFixture({ width:480, height:360, initialStorage:{ 'qt-ui-font-scale':'huge' } });
   let go = 0, dismiss = 0, background = 0;
   try {
-    await b.mount('../_tmp/tv-documents/guide-host.uvue', { onGo:() => { go++; }, onDismiss:() => { dismiss++; }, onBackground:() => { background++; } });
+    await b.mount('virtual/guide-host.uvue', { onGo:() => { go++; }, onDismiss:() => { dismiss++; }, onBackground:() => { background++; } });
     b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvFocus('native:custom:fixture-open-guide'), true);
     await remote(b, 'ok'); await b.flush();
     b.tv.qtTvRefreshFocus();
@@ -368,7 +416,7 @@ cases['guide-tv-touch-lifecycle'] = async () => {
   for (const tier of ['tiny','small','normal','large','huge']) {
     const b = await documentFixture({ width:480, height:360, initialStorage:{ 'qt-ui-font-scale':tier } }); let go = 0, dismiss = 0;
     try {
-      await b.mount('../_tmp/tv-documents/guide-host.uvue', { removeOnDismiss:true, onGo:() => { go++; }, onDismiss:() => { dismiss++; } });
+      await b.mount('virtual/guide-host.uvue', { removeOnDismiss:true, onGo:() => { go++; }, onDismiss:() => { dismiss++; } });
       await b.dispatch(b.button('打开数据包指路')); b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvHasModal(), true);
       for (const name of ['mg-title','mg-sub','mg-body']) { const text = b.byClass(name)[0]; assert.ok(px(b, text, 'font-size') >= 20); assert.ok(px(b, text, 'line-height') >= px(b, text, 'font-size') * 1.4); }
       assert.equal(b.css(b.byClass('mg-card')[0]).width, '424px'); assert.ok(px(b, b.byClass('qps-viewport')[0], 'height') <= 216);

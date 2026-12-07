@@ -156,6 +156,9 @@ async function historyTouchGeometryCase() {
     fixture.fonts.useFontScaleStore().setTier('huge'); await fixture.flush();
     expectGeometry(76, 2, 3);
     fixture.setWindow({ windowWidth:1280, windowHeight:800 }); await fixture.clock.runTimers(1000);
+    expectGeometry(90, 4, 3);
+    assert.equal(fixture.byClass('cell-right').length, 0, 'profile three-column split caps right pane at 1280px so history stays single-column');
+    fixture.setWindow({ windowWidth:1600, windowHeight:800 }); await fixture.clock.runTimers(1000);
     expectGeometry(90, 4, 2);
     assert.equal(fixture.byClass('cell-right').length, 2, 'odd tail keeps an explicitly sized empty right cell');
     await fixture.dispatch(fixture.byClass('history-search')[0]);
@@ -192,7 +195,7 @@ async function historyWindowCase() {
     fixture.fonts.useFontScaleStore().setTier('huge'); await fixture.flush();
     assert.equal(list.props['scroll-top'], 8000, 'font change preserves the first visible song');
     assert.equal(fixture.css(visibleRow(100)).top, '8000px');
-    fixture.setWindow({ windowWidth:1280, windowHeight:800 }); await fixture.clock.runTimers(1000);
+    fixture.setWindow({ windowWidth:1600, windowHeight:800 }); await fixture.clock.runTimers(1000);
     assert.equal(list.props['scroll-top'], 4900, 'two-column reflow preserves the song index');
     assert.equal(fixture.css(visibleRow(100)).top, '4900px');
     await fixture.dispatch(fixture.byClass('history-search')[0]);

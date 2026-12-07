@@ -132,8 +132,8 @@ TV 继续复用下方全部组件族。共享布局 `isTv` 控制字体/尺寸�
 | [qt-feedback-card](<../components/qt-feedback-card/qt-feedback-card.uvue>) | 反馈卡片 |
 | [qt-rich-text](<../components/qt-rich-text/qt-rich-text.uvue>) | 原生富文本显示 |
 | [qt-marquee](<../components/qt-marquee/qt-marquee.uvue>) | 单文本自然贴文，仅实际文字超出可用宽度时无缝循环；循环间距只属于副本，短文字保持静止，重测及隐藏先清除旧动画与副本 |
-| [qt-button](<../components/qt-button/qt-button.uvue>) | action 按钮，primary/secondary/ghost/outline/danger；label、icon、size、disabled、wrap、fullWidth；字体参与最小高度计算，空 label 支持纯图标 |
-| [qt-card](<../components/qt-card/qt-card.uvue>) | 主题卡片；手机 32rpx / 宽屏 20px 内边距，圆角 24rpx / 12px；标题、说明按字体倍率展示 |
+| [qt-button](<../components/qt-button/qt-button.uvue>) | action 按钮，primary（实心主色 CTA）/secondary/ghost/outline/danger；label、icon、size、disabled、wrap、fullWidth；字体参与最小高度计算，空 label 支持纯图标 |
+| [qt-card](<../components/qt-card/qt-card.uvue>) | 主题卡片；手机 32rpx / 宽屏 20px 内边距，圆角 24rpx / 12px；default / muted 不画描边（2026-12-01），outline 只描边不铺底；标题、说明按字体倍率展示 |
 | [qt-icon](<../components/qt-icon/qt-icon.uvue>) | 全站图标出口；默认 skin.iconMuted、2px 描边，自动跟随深浅色与自定义皮肤；color 只在语义状态或媒体对比场景覆盖；size 为紧凑 rpx / 宽屏 px，内部按当前窗口换算 |
 | [qt-loading](<../components/qt-loading/qt-loading.uvue>) | 加载反馈 |
 | [qt-empty](<../components/qt-empty/qt-empty.uvue>) | 空态 / 可操作错误态；中性图标、完整描述，action/ghost 复用 QtButton，事件不变 |

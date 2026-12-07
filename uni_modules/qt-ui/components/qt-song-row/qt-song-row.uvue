@@ -3,13 +3,19 @@
     class="row"
     :class="layout.isWide ? 'row-wide' : ''"
     :data-qt-tv-id="rowTvId"
-    :style="'background-color:' + themeStore.skin.surface + ';' + qtSongRowStyle() + (layout.isTv ? 'padding:0 28px;' : '')"
+    :style="rowStyle"
     :hover-class="layout.isWide ? 'row-hover' : 'none'"
     @click="emit('play')"
     @longpress="onLongPress"
   >
+    <view
+      v-if="isPlaying && !selecting"
+      class="row-playing-bar"
+      :class="layout.isWide ? 'row-playing-bar-wide' : ''"
+      :style="'background-color:' + (themeStore.skin.accent || '#c43b41') + ';'"
+    />
     <view class="cover-wrap" :class="layout.isWide ? 'cover-wrap-wide' : ''">
-      <image class="cover" :class="layout.isWide ? 'cover-wide' : ''" :style="'background-color:' + themeStore.skin.coverPlaceholder + ';'" :src="song.picUrl" mode="aspectFill" />
+      <image class="cover" :class="layout.isWide ? 'cover-wide' : ''" :style="coverStyle" :src="song.picUrl" mode="aspectFill" />
       <view v-if="selecting || selected" class="select-mark" :style="layout.isTv ? 'width:56px;height:56px;' : ''">
         <QtCheckbox :checked="selected == true" :size="layout.isWide ? 'sm' : 'md'" @change="onCheckChange" />
       </view>
@@ -19,12 +25,12 @@
       <view class="name-row">
         <text
           class="name" :class="layout.isWide ? 'name-wide' : ''"
-          :style="('color:' + (disliked ? themeStore.skin.textMuted : themeStore.skin.text) + ';') + qtFontDual(29, 17) + qtSongLineStyle(29, 17)"
+          :style="('color:' + (disliked ? themeStore.skin.textMuted : (isPlaying ? (themeStore.skin.accent || themeStore.skin.text) : themeStore.skin.text)) + ';font-weight:' + (isPlaying && !disliked ? '600' : '500') + ';') + qtFontDual(29, 17) + qtSongLineStyle(29, 17)"
           :max-lines="1"
           >{{ song.name }}</text
         >
-        <view v-if="showBadge" class="pbadge" :class="layout.isWide ? 'pbadge-wide' : ''" :style="('color:' + badgeColor + ';border-color:' + badgeColor + ';') + (layout.isTv ? 'height:32px;padding:0 6px;justify-content:center;' : '')"
-          ><text class="pbadge-text" :class="layout.isWide ? 'pbadge-text-wide' : ''" :style="('color:' + badgeColor + ';') + qtFontDual(19, 11) + qtSongLineStyle(19, 11)">{{ shortName(song.platform) }}</text></view
+        <view v-if="showBadge" class="pbadge" :class="layout.isWide ? 'pbadge-wide' : ''" :style="('background-color:' + (isPlaying && !disliked ? (themeStore.skin.surface || 'transparent') : (themeStore.skin.surfaceMuted || 'transparent')) + ';') + (layout.isTv ? 'height:32px;padding:0 8px;justify-content:center;' : '')"
+          ><text class="pbadge-text" :class="layout.isWide ? 'pbadge-text-wide' : ''" :style="('color:' + (isPlaying && !disliked ? (themeStore.skin.accent || themeStore.skin.textSubtle) : themeStore.skin.textSubtle) + ';') + qtFontDual(19, 11) + qtSongLineStyle(19, 11)">{{ shortName(song.platform) }}</text></view
         >
       </view>
       <text
@@ -39,14 +45,14 @@
         <QtIcon
           class="act-heart"
           :name="liked ? 'heart-fill' : 'heart'"
-          :size="layout.isWide ? 24 : 38"
+          :size="layout.isWide ? 20 : 34"
           :color="liked ? themeStore.skin.accent : themeStore.skin.iconMuted"
         />
       </view>
       <view class="act-hit" :class="layout.isWide ? 'act-hit-wide' : ''" :data-qt-tv-id="rowTvId + ':more'" :style="actionStyle" @click.stop="openSheet">
         <QtIcon
           name="more"
-          :size="36"
+          :size="layout.isWide ? 20 : 34"
           :color="themeStore.skin.iconMuted"
         />
       </view>
@@ -62,7 +68,7 @@ import { useDownloadsStore } from "@/stores/downloads";
 import { useDislikesStore } from "@/stores/dislikes";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
-import { platformShort, platformColor } from "@/services/platform";
+import { platformShort } from "@/services/platform";
 import { qtShowActionSheet } from "@/services/action-sheet";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtCheckbox from "@/uni_modules/qt-ui/components/qt-checkbox/qt-checkbox.uvue";
@@ -89,13 +95,24 @@ const dislikes = useDislikesStore();
 const themeStore = useThemeStore();
 const layout = useQtLayout();
 const rowTvId = computed((): string => props.tvId != null ? props.tvId : props.song.platform + ":" + props.song.id);
+const isPlaying = computed((): boolean => {
+  const cur = player.current;
+  return cur != null && cur.id == props.song.id && cur.platform == props.song.platform;
+});
+const rowStyle = computed((): string => {
+  let style = qtSongRowStyle() + (layout.isTv ? "padding:0 28px;" : "");
+  if (isPlaying.value && !props.selecting) {
+    style += "background-color:" + (themeStore.skin.accentSoft || themeStore.skin.surfaceMuted || "rgba(196,59,65,0.08)") + ";";
+  }
+  return style;
+});
 const actionStyle = computed((): string => layout.isTv ? "width:56px;height:56px;margin-left:8px;" : "");
+const coverStyle = computed((): string => "background-color:" + themeStore.skin.coverPlaceholder + ";border-color:" + (themeStore.skin.border || "rgba(0,0,0,0.06)") + ";border-radius:" + (layout.isWide ? (themeStore.coverRadius == "soft" ? "10px;" : "6px;") : (themeStore.coverRadius == "soft" ? "18rpx;" : "10rpx;")));
 const liked = computed(() => player.isLiked(props.song));
 const downloaded = computed(() => downloads.has(props.song));
 // 不喜欢列表：命中任何规则（歌或歌手）→ 行置灰提示
 const disliked = computed(() => dislikes.isDisliked(props.song));
 
-const badgeColor = computed(() => platformColor(props.song.platform));
 
 /**
  * 歌曲菜单走全局 host（services/action-sheet.ts）：原生渲染里 absolute 锚定
@@ -221,10 +238,19 @@ function shareSong(song: Song): void {
 </script>
 <style>
 .row {
+  position: relative;
   padding: 20rpx 32rpx;
   flex-direction: row;
   align-items: center;
   border-radius: 16rpx;
+}
+.row-playing-bar {
+  position: absolute;
+  left: 0;
+  top: 26rpx;
+  bottom: 26rpx;
+  width: 6rpx;
+  border-radius: 3rpx;
 }
 .cover-wrap {
   position: relative;
@@ -234,6 +260,8 @@ function shareSong(song: Song): void {
   width: 88rpx;
   height: 88rpx;
   border-radius: 16rpx;
+  border-width: 1px;
+  border-style: solid;
 }
 /* 歌名与平台小签同行：小签随歌名走，歌名长时自行省略（与 lite 同款布局） */
 .name-row {
@@ -253,14 +281,12 @@ function shareSong(song: Song): void {
   font-size: 23rpx;
   text-overflow: ellipsis;
 }
-/* 平台简写描边小签：同 qt-song-row-lite 的 lite-tag */
+/* 平台简写小签：无边框柔色胶囊（避免每行一个硬描边抢歌名）；同 qt-song-row-lite 的 lite-tag */
 .pbadge {
   flex-shrink: 0;
   margin-left: 12rpx;
-  padding: 0 8rpx;
-  border-width: 1px;
-  border-style: solid;
-  border-radius: 6rpx;
+  padding: 2rpx 10rpx;
+  border-radius: 999rpx;
 }
 .pbadge-text {
   font-size: 19rpx;
@@ -305,14 +331,15 @@ function shareSong(song: Song): void {
 }
 
 .row-wide { padding: 12px 24px; border-radius: 12px; }
+.row-playing-bar-wide { top: 16px; bottom: 16px; width: 3px; border-radius: 2px; }
 .cover-wrap-wide { margin-right: 16px; }
 .cover-wide { width: 58px; height: 58px; border-radius: 10px; }
 .info-wide { margin-left: 0; }
 .name-wide { font-size: 17px; }
 .meta-wide { margin-top: 4px; font-size: 14px; }
 .actions-wide { min-width: 78px; }
-.pbadge-wide { margin-left: 8px; padding: 0 5px; border-radius: 4px; }
+.pbadge-wide { margin-left: 8px; padding: 1px 7px; border-radius: 999px; }
 .pbadge-text-wide { font-size: 11px; }
 /* 桌面指针反馈：只在宽屏启用（手机上 hover-class 会在点按瞬间闪一下，观感不对） */
-.row-hover { background-color: rgba(255, 255, 255, 0.06); }
+.row-hover { background-color: rgba(128, 128, 128, 0.10); }
 </style>

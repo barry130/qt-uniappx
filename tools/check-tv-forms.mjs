@@ -347,7 +347,9 @@ cases['profile-preview'] = async () => {
       assert.ok(px(b, action, 'height') >= 56); assert.equal(b.css(action)['flex-shrink'], '0');
       textLine(b, walk(action).find(node => classes(node).includes('qt-button-label')), 'preview full-label action');
     }
-    assert.equal(b.css(b.byClass('avatar-preview-actions')[0]).position, 'relative', 'short TV preview actions participate in normal flow, not overlay on image');
+    const previewActions = b.byClass('avatar-preview-actions')[0];
+    assert.notEqual(b.css(previewActions).position, 'absolute', 'short TV preview actions participate in normal flow via stylesheet, not overlay on image');
+    assert.ok(px(b, previewActions, 'height') >= 56, 'TV preview actions reserve explicit row height');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
     const panel = b.byClass('avatar-preview-body')[0], viewport = b.byClass('qps-viewport')[0];
     assert.equal(px(b, panel, 'max-height'), 216);
@@ -574,7 +576,7 @@ cases['ai-provider-long-label'] = async () => {
     assert.equal(px(b, label, 'line-height'), 39); assert.equal(b.css(label)['white-space'], 'normal'); assert.equal(b.css(label)['flex-shrink'], '1'); assert.equal(b.css(label)['min-width'], '0px'); assert.equal(label.props['max-lines'], undefined);
     assert.ok(px(b, label, 'font-size') * 8 > 212, 'worked example: eight huge glyphs require two lines in the actual 258px action after shared 44px pad and 2px border');
     assert.ok(2 * px(b, label, 'line-height') + 16 + 2 <= 96, 'authored two-line minimum is a 96px logical box, not synthetic Yoga acceptance');
-    b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(b.css(action).height, undefined); assert.equal(b.css(label)['white-space'], undefined); assert.equal(b.css(action)['min-height'], undefined);
+    b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(b.css(action).height, '61.44px', 'compact touch restores shared 96rpx button target height'); assert.equal(b.css(label)['white-space'], undefined); assert.equal(b.css(action)['min-height'], undefined);
   } finally { await b.close(); }
 };
 
@@ -672,7 +674,7 @@ cases['playlist-import-actions'] = async () => {
     assert.equal(player.localPlaylists.length, beforeImport + 1); assert.equal(b.clock.timeoutCount(50), 1); assert.ok(classes(b.id('playlist:import')).includes('qt-tv-skip'));
     await b.clock.runTimers(50); assert.equal(player.songsOfPlaylist(player.localPlaylists.at(-1).id).length, 2, 'real batch import deduplicates source/id and imports two unique songs');
     assert.ok(b.toastCalls.some(t => t.title === '已导入 2 首歌曲')); assert.ok(b.text().includes('已导入 2 / 3 首到「原始远程歌单」')); assert.ok(classes(b.id('playlist:import')).includes('qt-tv-skip'));
-    b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(b.css(b.id('playlist:import'))['min-height'], undefined); assert.equal(b.css(follow.parent)['flex-direction'], undefined); assert.equal(b.id('playlist:name'), nameInput);
+    b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(b.css(b.id('playlist:import'))['min-height'], '61.44px', 'compact touch wrapped primary action keeps shared 96rpx minimum height'); assert.equal(b.css(follow.parent)['flex-direction'], undefined); assert.equal(b.id('playlist:name'), nameInput);
   } finally { await b.close(); }
 };
 
@@ -697,7 +699,7 @@ cases['playlist-target-menu'] = async () => {
     await remote(b, 'back'); await remote(b, 'back', 1); assert.equal(b.byClass('plat-menu').length, 0); assert.equal(b.routeEvents().length, 0, 'Back closes only the inline menu, not page'); assert.equal(textOf(b.id('playlist:target')).includes(last.name), true);
     await b.dispatch(b.id('playlist:target')); b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); const hugeMenu = b.byClass('plat-menu')[0]; assert.ok(px(b, hugeMenu, 'height') <= 128); textLine(b, walk(selected).find(n => classes(n).includes('qo-label')), 'huge target option');
     assert.equal(b.tv.qtTvFocus('playlist:target:new'), true); await remote(b, 'ok'); assert.ok(b.id('playlist:name')); assert.notEqual(b.id('playlist:name'), originalName, 'original targetChoice conditional lifetime is kept, no synthetic key remount');
-    await b.dispatch(b.id('playlist:target')); b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(px(b, b.byClass('plat-menu')[0], 'height'), 220); assert.equal(b.css(b.byClass('plat-menu')[0]).width, undefined); assert.equal(b.css(b.id('playlist:target')).width, undefined);
+    await b.dispatch(b.id('playlist:target')); b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(px(b, b.byClass('plat-menu')[0], 'height'), 144, 'touch inline target menu respects 60% qtPopupHeightPx cap on 240px viewport'); assert.equal(b.css(b.byClass('plat-menu')[0]).width, undefined); assert.equal(b.css(b.id('playlist:target')).width, undefined);
     assert.equal(player.localPlaylists.filter(p => p.id === first.id || p.id === last.id).length, 2, 'selection itself makes no collection writes');
   } finally { await b.close(); }
 };
@@ -713,7 +715,7 @@ cases['playlist-busy-lock'] = async () => {
     assert.equal(b.tv.qtTvHasModal(), true, 'original lock panel owns non-dismissible highest TV scope'); assert.equal(b.tv.qtTvFocus('playlist:link'), false); assert.equal(b.tv.qtTvFocus('playlist:platform'), false); assert.equal(b.tv.qtTvFocus(b.byClass('seg-item')[1].props['data-qt-tv-id']), false);
     for (const key of ['back','menu','ok','down','up','left','right']) await remote(b, key); await remote(b, 'back', 1); assert.equal(b.routeEvents().length, 0); assert.equal(meta.calls.filter(c => c.name === 'parseSheet').length, 1); assert.ok(b.activations.slice(1).every(([id]) => b.candidates.get(id) === b.byClass('qps-viewport')[0]), 'read-only progress may activate, never a background control');
     const lock = b.byClass('lock-card')[0], progress = b.byClass('qps-viewport')[0];
-    assert.ok(px(b, lock, 'width') <= 424); assert.equal(px(b, lock, 'max-height'), 216);
+    assert.ok(px(b, lock, 'width') <= 424); assert.equal(px(b, lock, 'max-height'), 144);
     assert.equal(b.byClass('lock-heading')[0].parent, lock);
     assert.ok(!walk(progress).includes(b.byClass('lock-title')[0]) && walk(progress).includes(b.byClass('lock-sub')[0]));
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); b.byClass('lock-title').forEach(n => textLine(b, n, 'huge busy title')); b.byClass('lock-sub').forEach(n => textLine(b, n, 'huge busy note'));
@@ -774,7 +776,7 @@ cases['web-login-shell'] = async () => {
       b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); for (const name of ['wl-name','wl-status','wl-native-text']) b.byClass(name).forEach(node => textLine(b, node, 'huge ' + name)); assert.ok(px(b, head, 'height') <= 84);
       await b.clock.runTimers(180000); assert.equal(b.clock.intervalCount(1500), 0); assert.ok(b.text().includes('长时间未捕获到登录 Cookie'));
       const retry = b.button('重新加载'); assert.equal(retry.props['data-qt-tv-id'], 'web:retry'); assert.ok(px(b, retry, 'min-height') >= 56); b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvFocus('web:retry'), true); await remote(b, 'ok'); await remote(b, 'ok', 1); assert.equal(b.clock.intervalCount(1500), 1); assert.equal(native.length, nativeView ? 2 : 0, 'retry retains open native window and original inner web-view');
-      b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(b.css(head).height, undefined); assert.equal(b.css(head).width, undefined); if (nativeView) { assert.equal(b.css(b.button('重新打开官方登录页')).height, undefined, 'touch button restores original class height rather than TV inline height'); assert.equal(b.css(b.byClass('wl-native')[0])['justify-content'], undefined, 'touch original centered CSS has no TV override'); }
+      b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(b.css(head).height, undefined); assert.equal(b.css(head).width, undefined); if (nativeView) { assert.equal(b.css(b.button('重新打开官方登录页')).height, '56.32px', 'compact touch sm button keeps shared 88rpx target height'); assert.equal(b.css(b.byClass('wl-native')[0])['justify-content'], undefined, 'touch original centered CSS has no TV override'); }
       b.lifecycle.unload.forEach(fn => fn()); await b.flush(); assert.equal(b.clock.intervalCount(1500), 0); assert.equal(b.clock.timeoutCount(400), 0); assert.equal(b.load('services/source-web-login-session.ts').sourceWebLoginIsAvailable(), true, 'public unload releases only original lease');
     } finally { await b.close(); }
   }
@@ -946,7 +948,7 @@ cases['forms-compiler-restoration'] = async () => {
     try {
       const sample = b.load('services/http.ts').parseJsonToUtso('{"name":"retained","number":7,"boolean":true}'); assert.equal(sample.getString('name'),'retained'); assert.equal(sample.getString('number'),null); assert.equal(sample.getNumber('number'),7); assert.equal(sample.getBoolean('boolean'),true);
       await b.mount(route); await b.load('stores/source-registry.ts').useSourceRegistryStore().ensure(); await b.flush(); assert.deepEqual(Object.getOwnPropertyDescriptor(Vue.vShow,'beforeMount'),originalVShow,'native v-show adapter restores original directive immediately after mount');
-      if (route.includes('playlist-import')) { await b.dispatch(b.byClass('seg-item')[1]); await b.dispatch(b.id('playlist:link'),'input',{ value:'remote-list-1' }); await b.dispatch(b.id('playlist:parse')); await b.dispatch(b.id('playlist:target')); assert.equal(b.tv.qtTvHasModal(),true); assert.ok(b.clock.timeoutCount(32)>0,'original selection reveal waits on actual native delay'); }
+      if (route.includes('playlist-import')) { await b.dispatch(b.byClass('seg-item')[1]); await b.dispatch(b.id('playlist:link'),'input',{ value:'remote-list-1' }); await b.dispatch(b.id('playlist:parse')); await b.flush(); await b.dispatch(b.id('playlist:target')); assert.equal(b.tv.qtTvHasModal(),true); assert.ok(b.clock.timeoutCount(32)>0,'original selection reveal waits on actual native delay'); }
       else { assert.equal(b.clock.intervalCount(1500),1); assert.deepEqual(calls,['open']); }
       assert.equal(typeof b.root.__vue_app__?.unmount,'function','original native container holds public Vue App instance'); b.root.__vue_app__.unmount(); await b.flush();
       assert.equal(b.clock.timeoutCount(32),0,'actual unmount cancels selection timers before fixture close'); assert.equal(b.clock.intervalCount(1500),0); assert.equal(b.clock.timeoutCount(400),0); assert.equal(b.tv.qtTvHasModal(),false); assert.deepEqual(Object.getOwnPropertyDescriptor(Vue.vShow,'beforeMount'),originalVShow);

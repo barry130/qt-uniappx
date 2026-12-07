@@ -782,7 +782,7 @@ async function overviewDensityCase() {
     await pane.mount(OVERVIEW, { inPane: true, activeRoute: '/pages/theme/index' });
     assert.equal(pane.byClass('cols').length, 0); assert.equal(pane.byClass('cell-summary').length, 0); assert.equal(pane.byClass('cell-value').length, 0);
     for (const row of pane.byClass('cell')) assert.equal(css(row)['min-height'], '76px', 'TV pane keeps its single-column row floor without summaries');
-    assert.equal(css(pane.cell('外观与皮肤'))['background-color'], pane.theme.useThemeStore().skin.accentSoft, 'current-page navigation highlight survives');
+    assert.equal(css(pane.cell('外观与皮肤'))['background-color'], pane.theme.useThemeStore().skin.surfaceMuted, 'current-page navigation highlight survives');
     await pane.dispatch(pane.cell('播放设置'));
     assert.equal(pane.routes.at(-1).url, '/pages/play-settings/index', 'the public route business remains unchanged');
   } finally { await pane.close(); }

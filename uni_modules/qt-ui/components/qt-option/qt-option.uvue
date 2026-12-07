@@ -17,6 +17,9 @@
     <view v-if="kind == 'field'" class="qo-caret" :class="layout.isWide ? 'qo-caret-wide' : ''">
       <QtIcon name="chevron-down" :size="layout.isWide ? (size == 'sm' ? 14 : 16) : (size == 'sm' ? 24 : 28)" :color="theme.skin.iconMuted" />
     </view>
+    <view v-if="kind == 'segment' && selected" class="qo-seg-bar-anchor">
+      <view class="qo-seg-bar" :class="layout.isWide ? 'qo-seg-bar-wide' : ''" :style="'background-color:' + red + ';'" />
+    </view>
   </view>
 </template>
 <script setup lang="ts">
@@ -66,13 +69,15 @@ const kindClass = computed((): string => {
   return base + (layout.isWide ? " qo-row-dense qo-row-dense-wide" : " qo-row-dense");
 });
 const optionStyle = computed((): string => {
-  if (props.kind == "segment") return qtControlChoiceStyle(theme.skin, props.selected);
+  if (props.kind == "segment") return "background-color:transparent;border-color:transparent;";
   if (props.kind == "menu") {
-    return (props.selected ? qtControlTrackStyle(theme.skin) : "background-color:transparent;")
+    const selectedFill = theme.dark ? "background-color:rgba(255,115,120,0.14);" : "background-color:rgba(217,60,67,0.08);";
+    return (props.selected ? selectedFill : "background-color:transparent;")
       + (layout.isTv ? "min-height:76px;" : "");
   }
   if (props.kind == "field") {
     return "background-color:" + theme.skin.surface + ";border-color:" + theme.skin.border + ";"
+      + (props.fitContent && props.size == "sm" ? "border-radius:999px;" : "")
       + (props.fitContent ? "align-self:flex-start;flex-shrink:1;" : "")
       + (layout.isTv ? "min-height:56px;padding:0 16px;" : "");
   }
@@ -80,9 +85,16 @@ const optionStyle = computed((): string => {
     const floor = layout.isTv ? Math.max(76, props.rowMinHeightPx) : props.rowMinHeightPx;
     return "border-bottom-color:" + theme.skin.divider + ";" + (floor > 0 ? "min-height:" + floor + "px;padding-top:0;padding-bottom:0;" : "");
   }
-  const box = props.kind == "chip" ? "min-height:" + qtOptionChipMinHeightPx() + "px;" : layout.isTv && props.kind == "card" ? "min-height:76px;" : layout.isTv && props.kind == "swatch" ? "width:56px;height:56px;" : "";
-  const padding = layout.isTv && props.kind == "chip" ? "padding-top:8px;padding-bottom:8px;padding-left:22px;padding-right:22px;" : "";
-  return box + padding + qtControlChoiceStyle(theme.skin, props.selected) + (!props.selected ? qtControlTrackStyle(theme.skin) : "");
+  if (props.kind == "chip") {
+    const box = "min-height:" + qtOptionChipMinHeightPx() + "px;";
+    const padding = layout.isTv ? "padding-top:8px;padding-bottom:8px;padding-left:22px;padding-right:22px;" : "";
+    const fill = props.selected
+      ? (theme.dark ? "background-color:rgba(255,115,120,0.16);border-color:transparent;" : "background-color:rgba(217,60,67,0.10);border-color:transparent;")
+      : "background-color:transparent;border-color:transparent;";
+    return box + padding + fill;
+  }
+  const box = layout.isTv && props.kind == "card" ? "min-height:76px;" : layout.isTv && props.kind == "swatch" ? "width:56px;height:56px;" : "";
+  return box + qtControlChoiceStyle(theme.skin, props.selected) + (!props.selected ? qtControlTrackStyle(theme.skin) : "");
 });
 // Keep breathing room inside the text body. Native min-height otherwise adds
 // the root's vertical padding on top of the requested touch-target floor.
@@ -94,7 +106,9 @@ const bodyStyle = computed((): string => {
   return props.kind == "row" && (layout.isTv || props.rowMinHeightPx > 0) ? "padding-top:8px;padding-bottom:8px;" : "";
 });
 const labelStyle = computed((): string => {
-  const color = props.disabled ? theme.skin.textSubtle : props.selected ? red.value : props.color.length > 0 ? props.color : theme.skin.text;
+  const muted = theme.skin.textMuted != null && theme.skin.textMuted.length > 0 ? theme.skin.textMuted : theme.skin.text;
+  const idleColor = props.kind == "segment" || props.kind == "chip" ? muted : theme.skin.text;
+  const color = props.disabled ? theme.skin.textSubtle : props.selected ? red.value : props.color.length > 0 ? props.color : idleColor;
   const segment = props.kind == "segment";
   const smallField = props.kind == "field" && props.size == "sm";
   const wideFont = segment || smallField ? 14 : 15;
@@ -124,16 +138,19 @@ function pick(): void { if (!props.disabled) emit("select"); }
    去掉 104rpx 最小高度撑出来的空隙。必须排在 .qo-row / .qo-row-wide 之后才生效。 */
 .qo-row-dense { min-height: 0; padding: 22rpx 32rpx; }
 .qo-row-dense-wide { min-height: 0; padding: 11px 20px; }
-.qo-chip { min-height: 64rpx; padding: 12rpx 24rpx; border-radius: 16rpx; border-width: 1rpx; border-style: solid; }
-.qo-chip-wide { min-height: 36px; padding: 6px 14px; border-radius: 8px; border-width: 1px; }
-.qo-segment { justify-content: center; border-radius: 18rpx; }
-.qo-segment-wide { border-radius: 8px; }
+.qo-chip { min-height: 64rpx; padding: 12rpx 24rpx; border-radius: 999rpx; border-width: 1rpx; border-style: solid; }
+.qo-chip-wide { min-height: 36px; padding: 6px 14px; border-radius: 999px; border-width: 1px; }
+.qo-segment { position: relative; justify-content: center; border-radius: 0; }
+.qo-segment-wide { border-radius: 0; }
+.qo-seg-bar-anchor { position: absolute; left: 0; right: 0; bottom: 0; flex-direction: row; justify-content: center; pointer-events: none; }
+.qo-seg-bar { width: 38rpx; height: 5rpx; border-radius: 3rpx; }
+.qo-seg-bar-wide { width: 22px; height: 3px; border-radius: 2px; }
 .qo-card { padding: 24rpx; border-radius: 20rpx; border-width: 2rpx; border-style: solid; }
 .qo-card-wide { padding: 14px; border-radius: 10px; border-width: 1px; }
 .qo-field { min-height: 88rpx; padding: 0 24rpx; border-radius: 20rpx; border-width: 1px; border-style: solid; align-self: stretch; }
 .qo-field-wide { min-height: 44px; padding: 0 14px; border-radius: 10px; }
-.qo-menu { min-height: 88rpx; padding: 0 28rpx; border-radius: 16rpx; align-self: stretch; }
-.qo-menu-wide { min-height: 44px; padding: 0 14px; border-radius: 8px; }
+.qo-menu { min-height: 88rpx; padding: 0 28rpx; border-radius: 20rpx; align-self: stretch; }
+.qo-menu-wide { min-height: 44px; padding: 0 14px; border-radius: 10px; }
 .qo-caret { margin-left: 20rpx; flex-shrink: 0; }
 .qo-caret-wide { margin-left: 12px; }
 .qo-visual { flex-direction: column; align-items: stretch; padding: 7px; }

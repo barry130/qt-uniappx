@@ -845,6 +845,8 @@ async function podcastCase() {
     assert.equal(player.playbackRevision(), resumedRevision); assert.equal(player.current.id, 'https://rss.fixture.invalid/audio-29.mp3', 'removing the subscription preserves the original current audio and queue');
     assert.ok(b.text().includes('已取消订阅') && b.text().includes('还没有订阅任何播客'));
     b.tv.qtSetTvMode('touch'); await b.flush();
+    assert.equal(b.css(b.byClass('sub-btn')[0]).height, '45px', 'huge touch small button grows to fit enlarged 14px*1.5 label');
+    b.fonts.useFontScaleStore().setTier('normal'); await b.flush();
     assert.equal(b.css(b.byClass('sub-btn')[0]).height, '44px'); assert.equal(b.css(b.byClass('hero-title')[0])['line-height'], undefined, 'touch restores dual-font CSS with the shared subscription target');
     b.setWindow({ windowWidth:390, windowHeight:844, screenWidth:390, screenHeight:844 }); await b.clock.runTimers(500);
     await b.dispatch(b.byClass('sub-input')[0], 'input', { value:'https://rss.fixture.invalid/phone.xml' }); await b.dispatch(b.byClass('sub-btn')[0]);

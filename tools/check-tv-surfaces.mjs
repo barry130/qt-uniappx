@@ -413,8 +413,12 @@ async function fullPlayerFmMenuCase() {
     radio.queueClaimed = true; await host.flush();
     assert.ok(menu()); assert.ok(host.text().includes('私人 FM'));
     assert.equal(host.focus('player-fm-menu'), true); await host.key('ok');
-    assert.deepEqual([...host.action.qtActionSheetState().items.value], ['推荐设置', '退出 FM（恢复原来的播放列表）']);
+    const sheetContent = host.byClass('as-content')[0];
+    assert.ok(sheetContent, 'FM menu opens the local QtActionSheet');
+    assert.deepEqual(byClass(sheetContent, 'qo-label').map(nativeText), ['推荐设置', '退出私人 FM']);
+    assert.ok(nativeText(sheetContent).includes('回到原来的播放列表'));
     assert.equal(host.player.current.id, 'seek-song');
+    await host.key('back');
     host.player.radioActive = false; await host.flush();
     assert.equal(menu(), undefined, 'ordinary songs do not show FM controls');
   } finally { await host.close(); }
@@ -814,8 +818,10 @@ export async function runTvSurfaceChecks() {
     await Vue.nextTick(); await drain();
     const rows = byClass(b.render(), 'queue-row');
     assert.equal(rows.length, 2);
-    const more = button(rows[1], '更多');
+    const more = byClass(rows[1], 'queue-more')[0];
     assert.ok(more, 'TV inner queue offers visible More for the selected duplicate occurrence');
+    assert.ok(String(more.props['data-qt-tv-id'] ?? '').startsWith('player-queue-more:'));
+    assert.ok(styleText(more).includes('width:56px;height:56px;'), 'TV inner queue More retains 56px remote target');
     more.props.onClick(event()); await Vue.nextTick(); await drain();
     const sheet = descendants(b.render()).find(node => ['QtActionSheet', 'qt-action-sheet'].includes(node.type?.name));
     assert.ok(sheet?.props.visible);
@@ -940,7 +946,7 @@ export async function runTvSurfaceChecks() {
       byClass(b.render(), 'control-side').find(node => descendants(node).some(child => child.props?.name === 'list')).props.onClick(event());
       await Vue.nextTick(); await drain();
       const oldRow = byClass(b.render(), 'queue-row')[1];
-      button(oldRow, '更多').props.onClick(event()); await Vue.nextTick(); await drain();
+      byClass(oldRow, 'queue-more')[0].props.onClick(event()); await Vue.nextTick(); await drain();
       const sheet = descendants(b.render()).find(node => ['QtActionSheet', 'qt-action-sheet'].includes(node.type?.name));
       if (change === 'remove' || change === 'ambiguous') b.player.queue = [b.player.queue[0]];
       else if (change === 'identity') b.player.queue[1].id = 'replaced';
@@ -973,7 +979,7 @@ export async function runTvSurfaceChecks() {
     byClass(root, wide ? 'control-side' : 'control-hit').find(node => descendants(node).some(child => child.props?.name === 'list')).props.onClick(event());
     await Vue.nextTick(); await drain();
     const rows = byClass(b.render(), 'queue-row');
-    button(rows[2], '更多').props.onClick(event()); await Vue.nextTick(); await drain();
+    byClass(rows[2], 'queue-more')[0].props.onClick(event()); await Vue.nextTick(); await drain();
     let sheet = descendants(b.render()).find(node => ['QtActionSheet', 'qt-action-sheet'].includes(node.type?.name));
     const moveIndex = sheet.props.actions.findIndex(action => action.name === '移到上一位');
     assert.ok(moveIndex >= 0, 'ordinary phone/tablet queue exposes reorder through visible More');

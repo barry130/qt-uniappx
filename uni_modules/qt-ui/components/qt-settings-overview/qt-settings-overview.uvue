@@ -44,7 +44,7 @@
               <text class="cell-value cell-summary" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
             </view>
             <text v-else class="cell-title" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + overviewFont(28, 17)">{{ c.title }}</text>
-            <view v-if="c.dot" class="cell-dot" />
+            <view v-if="c.dot" class="cell-dot" :style="'background-color:' + (theme.skin.danger || '#d14348') + ';'" />
             <view v-if="!isFieldCell(c.key)" class="cell-right">
               <text v-if="!stackedCell()" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
               <QtIcon name="chevron-right" :size="28" :color="theme.skin.iconMuted" />
@@ -71,7 +71,7 @@
               <text class="cell-value cell-summary" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
             </view>
             <text v-else class="cell-title" :class="layout.isWide ? 'cell-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + overviewFont(28, 17)">{{ c.title }}</text>
-            <view v-if="c.dot" class="cell-dot" />
+            <view v-if="c.dot" class="cell-dot" :style="'background-color:' + (theme.skin.danger || '#d14348') + ';'" />
             <view v-if="!isFieldCell(c.key)" class="cell-right">
               <text v-if="!stackedCell()" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
               <QtIcon name="chevron-right" :size="28" :color="theme.skin.iconMuted" />
@@ -101,7 +101,7 @@
             <text class="cell-value cell-summary" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
           </view>
           <text v-else class="cell-title" :class="[layout.isWide ? 'cell-title-wide' : '', inPane ? 'cell-title-pane' : '']" :style="('color:' + (cellActive(c.key) ? theme.skin.accent : theme.skin.text) + ';') + overviewFont(28, 17)">{{ c.title }}</text>
-          <view v-if="c.dot" class="cell-dot" />
+          <view v-if="c.dot" class="cell-dot" :style="'background-color:' + (theme.skin.danger || '#d14348') + ';'" />
           <!-- 中间栏不显示行尾摘要：400px 宽下「倍速 1x · 播完本曲关闭」这类串必然折行挤掉标题 -->
           <view v-if="!inPane && !isFieldCell(c.key)" class="cell-right">
             <text v-if="!stackedCell()" class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + overviewFont(24, 14)">{{ c.value }}</text>
@@ -218,7 +218,12 @@ const aiMode = ref<AiEngineMode>(readAiMode());
 const layout = useQtLayout();
 const tv = useQtTv();
 const theme = useThemeStore();
-const groupStyle = computed<string>(() => "background-color:" + (props.inPane == true ? "transparent" : theme.skin.surface) + ";border-color:" + (props.inPane == true ? "transparent" : theme.skin.border) + ";");
+/** 分组卡默认无框色面；用户开启「极细微框」时增加 1px 轮廓描边 */
+const groupStyle = computed<string>(() => {
+  if (props.inPane == true) return "background-color:transparent;";
+  const border = theme.cardStyle == "outlined" ? "border-width:1px;border-style:solid;border-color:" + theme.skin.border + ";" : "";
+  return "background-color:" + theme.skin.surface + ";" + border;
+});
 const cellStyle = computed<string>(() => "border-bottom-color:" + theme.skin.divider + ";" + (tv.enabled ? "height:auto;min-height:" + qtTvTokens().rowPx + "px;" : ""));
 function overviewFont(compact: number, wide: number): string {
   return qtFontDual(compact, wide) + (layout.isTv ? "line-height:" + Math.round(qtFontValuePx(wide) * 1.4) + "px;" : "");
@@ -271,7 +276,7 @@ function fieldLabel(cell: SettingsCell): string {
 function cellStyleFor(key: string): string {
   let style = cellStyle.value;
   if (!tv.enabled && (stackedCell() || isFieldCell(key))) style += "height:auto;min-height:" + (layout.isWide ? 72 : qtRpx(112)) + "px;";
-  if (cellActive(key)) style += "background-color:" + theme.skin.accentSoft + ";";
+  if (cellActive(key)) style += "background-color:" + theme.skin.surfaceMuted + ";";
   return style;
 }
 
@@ -332,7 +337,7 @@ const groups = computed((): SettingsGroup[] => [
   {
     id: "appearance",
     cells: [
-      { key: "theme", icon: "edit", title: "外观与皮肤", value: "宽屏 / 壁纸 / 主题", dot: false, go: goTheme },
+      { key: "theme", icon: "edit", title: "外观与皮肤", value: themeSummary(), dot: false, go: goTheme },
       { key: "tv-mode", icon: "sliders", title: "电视/遥控器展示设置", value: tvModeSummary(), dot: false, go: showTvMode },
       { key: "dislikes", icon: "ban", title: "不喜欢列表", value: dislikesCountText(), dot: false, go: goDislikes },
       { key: "home-back", icon: "chevron-left", title: "首页返回按键", value: homeBackSummary(), dot: false, go: showHomeBackMode },
@@ -574,6 +579,11 @@ function goTheme(): void {
   goSubpage("/pages/theme/index");
 }
 
+function themeSummary(): string {
+  const modeText = theme.mode == "system" ? "跟随系统" : theme.dark ? "深色" : "浅色";
+  return theme.skin.name + " · " + modeText;
+}
+
 /** 展示档位不等于原生按键桥能力；缺桥时仍可手动选择大屏展示。 */
 function tvModeSummary(): string {
   const mode = tv.mode == "auto" ? "自动（识别为" + (tv.detected ? "电视" : "触控") + "）"
@@ -761,9 +771,6 @@ function goLogs(): void {
   margin-right: 24rpx;
   border-radius: 24rpx;
   overflow: hidden;
-
-  border-width: 1px; border-style: solid;
-
 }
 .group-title {
   padding: 24rpx 28rpx 12rpx;
@@ -782,7 +789,7 @@ function goLogs(): void {
 }
 /* 桌面指针反馈：只在宽屏启用 */
 .cell-hover {
-  background-color: rgba(255, 255, 255, 0.06);
+  background-color: rgba(128, 128, 128, 0.10);
 }
 .cell-icon {
   margin-right: 20rpx;
@@ -805,7 +812,7 @@ function goLogs(): void {
   width: 16rpx;
   height: 16rpx;
   border-radius: 8rpx;
-  background-color: #ff4b4b;
+  margin-right: 12rpx;
 }
 .cell-value {
 

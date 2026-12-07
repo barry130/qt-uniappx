@@ -193,10 +193,10 @@ cases['listen-drawer-budget'] = async () => {
     assert.equal(px(b, first(b, 'detail-header'), 'min-height'), 81, 'header reserves a 56px close control, 24px padding and divider');
     assert.equal(first(b, 'detail-scroll').tag, 'scroll-view', 'the native document retains its own scroll position');
     assert.equal(px(b, panel, 'max-height'), 216, 'the entire drawer stays within sixty percent of the pane');
-    const viewport = first(b, 'qps-viewport');
-    assert.equal(viewport.tag, 'scroll-view');
-    assert.ok(px(b, viewport, 'height') > 0 && px(b, viewport, 'height') <= 216);
-    assert.ok(px(b, first(b, 'detail-scroll'), 'height') + 81 <= 216);
+    const scroll = first(b, 'detail-scroll');
+    assert.equal(scroll.tag, 'scroll-view');
+    assert.ok(px(b, scroll, 'height') > 0 && px(b, scroll, 'height') <= 216);
+    assert.ok(px(b, scroll, 'height') + 81 <= 216);
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
     assert.equal(px(b, first(b, 'detail-header'), 'min-height'), 81);
     b.tv.qtSetTvMode('touch'); await b.flush();

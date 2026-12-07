@@ -103,7 +103,7 @@
                   class="qt-page-frame-chip qt-page-frame-barchip"
                   :style="chipBoxInline"
                   @click="onChipTap(chipIndex)"
-                ><text class="qt-page-frame-chip-text" :style="barChipTextStyle(chipIndex)">{{ chipText }}</text></view>
+                ><text class="qt-page-frame-chip-text" :style="barChipTextStyle(chipIndex)">{{ chipText }}</text><view v-if="chipOn(chipIndex)" class="qt-page-frame-barchip-bar-anchor"><view class="qt-page-frame-barchip-bar" :style="'background-color:' + qtSelectionColor(theme.dark) + ';'" /></view></view>
               </view>
             </scroll-view>
           </view>
@@ -166,6 +166,7 @@
             <view
               v-if="layout.isWide && (headerChips.length > 0 || paneHeadText.length > 0)"
               class="qt-page-frame-chipbar-area"
+              :style="headerChips.length > 0 ? 'border-bottom-width:1px;border-bottom-style:solid;border-bottom-color:' + theme.skin.divider + ';' : ''"
             >
               <scroll-view
                 v-if="headerChips.length > 0"
@@ -185,19 +186,19 @@
                     :data-qt-tv-id="'header-chip:' + chipIndex"
                     :style="chipBoxInline"
                     @click="onChipTap(chipIndex)"
-                  ><text class="qt-page-frame-chip-text" :style="barChipTextStyle(chipIndex)">{{ chipText }}</text></view>
+                  ><text class="qt-page-frame-chip-text" :style="barChipTextStyle(chipIndex)">{{ chipText }}</text><view v-if="chipOn(chipIndex)" class="qt-page-frame-barchip-bar-anchor"><view class="qt-page-frame-barchip-bar qt-page-frame-barchip-bar-wide" :style="'background-color:' + qtSelectionColor(theme.dark) + ';'" /></view></view>
                 </view>
               </scroll-view>
               <view
                 v-if="paneHeadText.length > 0"
                 class="qt-page-frame-pane-btn"
                 data-qt-tv-id="pane-head-action"
-                :style="'background-color:' + theme.skin.accentSoft + ';' + (layout.isTv ? 'height:56px;padding:0 22px;border-radius:12px;' : '')"
+                :style="'background-color:' + theme.skin.accent + ';' + (layout.isTv ? 'height:56px;padding:0 22px;border-radius:12px;' : '')"
                 @click="onPaneHeadTap"
               >
-                <QtIcon name="play" :size="12" :color="theme.skin.accent" />
-                <text class="qt-page-frame-pane-btn-text" :style="('color:' + theme.skin.text + ';') + qtFontDual(28, 15) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(15) * 1.35) + 'px;' : '')">{{ paneHeadText }}</text>
-                <text v-if="paneHeadCount >= 0" class="qt-page-frame-pane-btn-count" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 12) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(12) * 1.35) + 'px;' : '')">({{ paneHeadCount }})</text>
+                <QtIcon name="play" :size="12" :color="theme.skin.onAccent" />
+                <text class="qt-page-frame-pane-btn-text" :style="('color:' + theme.skin.onAccent + ';') + qtFontDual(28, 15) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(15) * 1.35) + 'px;' : '')">{{ paneHeadText }}</text>
+                <text v-if="paneHeadCount >= 0" class="qt-page-frame-pane-btn-count" :style="('color:' + theme.skin.onAccent + ';opacity:0.78;') + qtFontDual(24, 12) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(12) * 1.35) + 'px;' : '')">({{ paneHeadCount }})</text>
               </view>
             </view>
             <!-- 托管工具页两段式挂载：切换 = 卸载旧面板 + 整页新建，一次同步 flush
@@ -586,7 +587,8 @@ const barStyle = computed((): string => {
   // 内容区高走 qtRpx(88)：与 .qt-page-frame-back 的 88rpx 同源，宽窗口下随整页放大
   // （原来写死 44px，720dp 窗口上标题栏只占 3.4% 高度、看起来极小）。
   const barBody = qtRpx(88);
-  return "height:" + (sb + barBody) + "px;padding-top:" + sb + "px;background-color:" + theme.skin.background + ";border-bottom-color:" + theme.skin.divider + ";";
+  const dividerRule = headerChips.value.length > 0 && !searching.value ? "border-bottom-width:1px;border-bottom-style:solid;" : "";
+  return "height:" + (sb + barBody) + "px;padding-top:" + sb + "px;background-color:" + theme.skin.background + ";border-bottom-color:" + theme.skin.divider + ";" + dividerRule;
 });
 
 /**
@@ -676,8 +678,8 @@ const chipLineRpx = computed((): number => {
 });
 /** chip 盒子高（rpx）：行高 + 上下 4rpx 呼吸位，下限 52rpx（与搜索框同档） */
 const chipBoxRpx = computed((): number => {
-  const h = chipLineRpx.value + 8;
-  return h > 52 ? h : 52;
+  const h = chipLineRpx.value + 12;
+  return h > 56 ? h : 56;
 });
 /** chip 行 / 内行高（rpx）：盒子高 + 12rpx 留白，下限 64rpx */
 const chipRowRpx = computed((): number => {
@@ -700,11 +702,12 @@ function barChipTextStyle(index: number): string {
   const on = chipOn(index);
   const base = "color:" + (on ? qtSelectionColor(theme.dark) : theme.skin.textMuted)
     + ";font-weight:" + (on ? "600" : "400") + ";";
+  const family = fontScale.fontFamily != null && fontScale.fontFamily.length > 0 ? "font-family:" + fontScale.fontFamily + ";" : "";
   // 宽屏走固定 px（rpx 在宽窗口膨胀数倍，真机 1920 宽下 28rpx ≈ 72px 巨字）；
   // 降档机制（CHIP_FONT_TIERS_RPX）是窄屏标题栏「塞进一行」的事，宽屏宽度富余不参与。
   if (layout.isWide) {
     return base + "font-size:" + Math.round(wideChipFontPx.value * 100) / 100
-      + "px;line-height:" + Math.round(wideChipLinePx.value * 100) / 100 + "px;";
+      + "px;line-height:" + Math.round(wideChipLinePx.value * 100) / 100 + "px;" + family;
   }
   return base + "line-height:" + chipLineRpx.value + "rpx;"
     + qtFont(chipFontRpx.value);
@@ -1313,7 +1316,7 @@ const snavStyle = computed((): string => {
   margin-left: 8rpx;
   padding-left: 20rpx;
   padding-right: 8rpx;
-  border-radius: 34rpx;
+  border-radius: 999rpx;
   border-width: 1px;
   border-style: solid;
 }
@@ -1357,6 +1360,28 @@ const snavStyle = computed((): string => {
   border-width: 1px;
   border-style: solid;
   flex-shrink: 0;
+}
+.qt-page-frame-barchip {
+  position: relative;
+}
+.qt-page-frame-barchip-bar-anchor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  flex-direction: row;
+  justify-content: center;
+  pointer-events: none;
+}
+.qt-page-frame-barchip-bar {
+  width: 34rpx;
+  height: 5rpx;
+  border-radius: 3rpx;
+}
+.qt-page-frame-barchip-bar-wide {
+  width: 20px;
+  height: 3px;
+  border-radius: 2px;
 }
 /* 选中态（.qt-page-frame-chip-on 只作标记，底色/描边/字色由内联 chipStyle 给）。
    注意：标题栏 tab（.qt-page-frame-barchip 里的 text）的行高/字号都由

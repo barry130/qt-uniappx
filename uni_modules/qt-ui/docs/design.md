@@ -1,5 +1,15 @@
 # Qt UI 设计文档
 
+## 2026-12-06 静奢色彩基调、外观与皮肤工坊及编辑部发现卡
+
+默认浅色主题 `Linen` 采用暖纸白画布（`#f4f1ea`）+ 暖象牙白卡片（`#fcfbf8`）+ 暖墨黑文字（`#181715`）+ 哑光暗红强调（`#c43b41`），深色对应黑胶暗房（`#0e0f12` / `rgba(23,25,31,0.94)` / `#f3f1ec` / `#d64e54`）。`stores/theme.ts` 扩展至 11 套浅深双色预设皮肤（在原 7 套基础上新增静奢墨韵 `obsidian`、黑胶香槟 `brass`、青瓷宣纸 `celadon`、雾蓝石板 `slate`），并引入亮度对比计算 `contrastOnAccent()`，确保金、白等浅色主强调色自动匹配深墨文字。
+
+`ThemeStore` 新增四项向后兼容的持久化外观选项：`cardStyle`（`flat` 无框色面 / `outlined` 极细微框）、`accentStyle`（`skin` / `mono` / `crimson` / `brass`）、`coverRadius`（`sharp` 唱片锐角 / `soft` 柔和圆角）和 `wallpaperOpacity`（`light` / `medium` / `strong`）。组件侧以属性直读方式接入，兼容精简测试替身；默认采用无框色面分层，并在开启 `outlined` 时给普通平面卡片补上 1px `skin.border` 微框。
+
+外观与皮肤页（`pages/theme/index.uvue`）顶部新增实时预览工坊卡，联动呈现当前皮肤、容器边框、主强调色、封面圆角与壁纸遮罩浓度；皮肤选择条复用 `QtOption kind="card" preview` 渲染三层微缩界面样张。首页发现卡（`qt-home-discovery`）由高饱和色块转为 `skin.surface` 画廊卡片与中性墨色副文，保留全部 10 卡顺序、尺寸边界与 TV 焦点契约。`qt-tab-bar`、`qt-side-nav`、`qt-profile-overview` 的提醒圆点统一接入 `skin.danger`，宽屏播放栏滑块补充深浅双套 Vapor 轨道样式，播放页黑胶唱盘细化暗色沟槽与鎏金中轴。
+
+已通过 `npm run check`、`npm run check:home-discovery`、`npm run check:settings-search` 及所有改动相关的 TV 回归；仍需通过 HBuilderX 执行 Android / iOS 实机构建复核 Vapor CSS 渲染。
+
 ## 2026-11-29 投屏失败反馈
 
 投屏连接与歌曲播放分开表达。播放页入口随原生状态显示准备中、投屏中、已暂停、已停止或未播放；失败时图标和状态文字使用主题 danger，宽屏播放栏共用该状态。设备不支持某项控制不等于歌曲播放失败。
@@ -98,7 +108,7 @@ QtActionSheet 的选项直接放入 QtSheet 的共享滚动区，取消原来的
 
 设置总览从零散单项卡片改为五组，分组标题弱化，入口名称与摘要上下排列；最小行高手机 112rpx、宽屏 72px、TV 76px，内容变长可增高。权限与平台过滤针对组内条目实施，搜索仍只索引可见入口。宽屏中栏保持紧凑导航；双列分组外边距清零，字号变化参与列高估算。
 
-我的页面和设置页面共用克制的卡片外观，宽屏 12px 圆角；导航图标默认中性色，活动路径使用主题主色。共用 QtCard 使用 32rpx / 20px 内边距和半粗标题。QtEmpty 的图标使用弱化底色，动作复用 QtButton，长描述允许完整展示。完整播放页、广播封面和字幕卡片减少不一致的圆角与粗字。歌曲行行高、播放球/底栏模式、滚动安全区、TV 焦点和主题选择保持原契约。
+我的页面和设置页面共用克制的卡片外观：只用 surface 与页面底色分层、不画描边（2026-12-01），宽屏 12px 圆角；我的页用户头部不套卡片，头像为圆形；导航图标默认中性色，活动路径使用主题主色。共用 QtCard 使用 32rpx / 20px 内边距和半粗标题。QtEmpty 的图标使用弱化底色，动作复用 QtButton，长描述允许完整展示。完整播放页、广播封面和字幕卡片减少不一致的圆角与粗字。歌曲行行高、播放球/底栏模式、滚动安全区、TV 焦点和主题选择保持原契约。
 
 此轮未运行自动测试、构建或设备验收；相关尺寸与设置布局断言只做源码同步。
 
@@ -106,7 +116,7 @@ QtActionSheet 的选项直接放入 QtSheet 的共享滚动区，取消原来的
 
 按钮与单选共用 `qt-control-styles` 的中性底槽和独立表面，参考 qt-pc「主题」分段器。QtSegmented 内部使用 QtOption segment，不再自行绘制标签和选中背景；保留测量、横滑、焦点身份及无效索引不选中规则。设置选中采用固定红色，动作文字采用皮肤主色，危险动作保留 danger；QtSwitch 开启时铺满选中红色，关闭时使用不透明中性灰色轨道，配合白色滑块位置区分状态。灰色随深浅模式调整，不让浅色或壁纸背景吞掉轨道；手机、宽屏与 TV 沿用各自尺寸和禁用状态。
 
-QtButton 是普通动作的唯一实现，primary 使用浅表面与轻阴影，secondary 使用中性底槽，danger 使用危险色。确认框、批量条、账号退出、搜索、播客订阅、分享及头像预览只在外层调整布局，不复制按钮皮肤。`wrap` 在各屏幕模式下生效，字体放大后按内容保留高度下限；TV 的尺寸与焦点身份延续原契约。相关回归源码同步，未执行测试、构建或设备验收。
+QtButton 是普通动作的唯一实现，primary 为实心主色 + onAccent 文字（每屏 / 每个弹层只放一个主操作），secondary 使用中性底槽，outline 为透明底 + 皮肤描边，ghost 为透明底次级文字，danger 使用危险色。确认框、批量条、账号退出、搜索、播客订阅、分享及头像预览只在外层调整布局，不复制按钮皮肤。`wrap` 在各屏幕模式下生效，字体放大后按内容保留高度下限；TV 的尺寸与焦点身份延续原契约。相关回归源码同步，未执行测试、构建或设备验收。
 
 采用轻边框、克制圆角和中性次级操作。`qt-option` 新增 `field`（下拉入口）与 `menu`（操作表选项），复用既有文字、选中、禁用和 TV 行为，不新增选择组件族。字段内置下箭头，调用方不再重复传 trailing 箭头；辅助说明放在字段下方。菜单取消区与内容同色，以细线分隔；长文字和大字号按内容增高，选中定位与原生高度实测保留。
 
@@ -668,7 +678,7 @@ rail │ 设置总览 / 我的总览（400px，当前项高亮） │ 子页内�
 
 **宽屏导航 rail（`qt-side-nav`）**：
 
-- 选中样式由当前路由持续驱动：当前项为 `accentSoft` 背景 + `accent` 图标和文字，非当前项显式写透明背景；设置族同样保持三者高亮。原生 `hover-class` 只改透明度，不再改 `background-color`，防止点击切路由后 hover 结束还原旧背景，造成图标仍红而底色消失。
+- 选中样式由当前路由持续驱动：当前项为中性 `surfaceMuted` 背景 + `accent` 图标和文字（2026-12-01 起不再用 `accentSoft` 粉底），非当前项显式写透明背景；设置族同样保持三者高亮。原生 `hover-class` 只改透明度，不再改 `background-color`，防止点击切路由后 hover 结束还原旧背景，造成图标仍红而底色消失。
 
 - `qt-side-nav` 只由 `qt-page-frame` 挂载；业务页面不得自行 import。rail 恒为状态栏让位，“发现 / 我的”在 `qsn-primary` 固定顶部，工具区在 `qsn-scroll`（`scroll-view`，`flex:1`、`min-height:0`）内独立滚动，设置固定在滚动区外的底部。侧栏使用 [useQtNavScroll](<../composables/use-qt-nav-scroll.ts>) 共享会话滚动位置：固定侧栏与托管侧栏切换、返回 tab 时恢复 `scroll-top`。挂载、路由与真实音源能力列表、字号及窗口变化后测量本实例的视口、内容与当前工具；复用 `qtSelectionScrollOffset`，完整可见时不滚动，越界时仅向最近边缘移动。主入口、个人页族、无效路由、设置族仅恢复并夹住已有偏移；不改变导航高亮色、返回行为或其他选择组件的揭示策略。隐藏页面的滚动回执不写共享位置，卸载取消测量。
 - [导航回归](<../../../tools/check-side-nav-reveal.mjs>) 执行完整生产 SFC、QtIcon 与真实 source/registry/font/theme/chrome/nav/workspace/reveal 模块，通过公共点击观察生命周期和 Native-host 对齐/可见边界。保留原四窗口×五档字号与当前榜单 missing-target RED；另覆盖点击已可见“我的”后“发现”被滚走的新 RED→GREEN（Host offset `0→71` 变为 `0→0`）、20 个真实 SDK 轮询/字号向量、异步能力、工具与宿主切换、fixed/docked、实例隔离与立即卸载。旧主入口 `anchor=id` 期望明确迁移为始终可见且不扰动工具滚动；工具目标仍严格验证。九组 Host/source 回归不代替 rebuilt custom-base 原生滚动、字体、SVG 和触控验收。
@@ -679,7 +689,7 @@ rail │ 设置总览 / 我的总览（400px，当前项高亮） │ 子页内�
 
 **竖屏底部导航（`qt-tab-bar`，2026-10-19 起悬浮胶囊化）**：
 
-- 通栏 58px 改为悬浮 pill：左右各缩 20px、离地 12px、高 60px、圆角 30px，两个入口（发现 / 我的）各占一半，当前项的图标与文字一起包在 accentSoft 圆角 chip 里（参照用户给的悬浮导航设计稿；中间不放发布按钮，「暂时不需要」）。悬浮层次不用 box-shadow（可点击容器在 uni-app x Android 上会点击穿透，见 §5 红线），靠 border + tabSurface 色差与离地间隙表达。
+- 通栏 58px 改为悬浮 pill：左右各缩 20px、离地 12px、高 60px、圆角 30px，两个入口（发现 / 我的）各占一半，当前项只把图标与文字改成 accent、标签加粗到 600（2026-12-01 起去掉 accentSoft 圆角 chip 底色，chip 尺寸与热区保留；中间不放发布按钮，「暂时不需要」）。悬浮层次不用 box-shadow（可点击容器在 uni-app x Android 上会点击穿透，见 §5 红线），靠 border + tabSurface 色差与离地间隙表达。
 - 当前总占位 `QT_TAB_BAR_HEIGHT_RPX=184`（高 120rpx + 手势离地 `TAB_BOTTOM_RPX=64`），由 `qtTabBarHeightPx()` 折算；有原生 safeBottom 时胶囊 bottom=0，无导航条时为64rpx，读响应式 windowWidth 折逻辑 px，禁止页面 padding 与胶囊 bottom 双重叠加。TabBar / 布局 helper / `tools/check-toast.mjs` 断言必须同源；旧 144rpx / 24rpx 为历史。
 - **尺寸一律用 rpx，不写死 px**（2026-10-20 修，用户实测 720dp 模拟器报「底部tag显示太小」）：本组件只在 `!layout.isWide` 的手机档渲染，而手机档整页内容都是 rpx（随窗口宽度线性放大）。写死 px 的结果是「上面的内容巨大、底部导航还是手机大小」，在平板、折叠屏、大窗口模拟器上尤其刺眼。改用 rpx 后 375dp 手机上渲染结果与改动前逐像素一致（375/750 = 0.5，rpx 值 × 0.5 正好等于原 px 值），宽窗口上则跟整页一起放大。图标同理从 `:size="24"` 改 `48`（24rpx 在 375dp 手机上只有 12dp，正好是 28px 容器的一半 —— 那是「容器 px、图标 rpx」混排留下的老账）。
 - 页面滚动区既有的 220rpx 底部内边距覆盖184rpx胶囊占位，安全区由共享布局单独按逻辑 px 核算；宽屏不渲染（v-if），rail 接管。
@@ -1958,3 +1968,18 @@ QtButton。它组合倒计时、分钟输入、快捷档和结束动作，原单
 展示时钟由 `useSleepTimerDisplay` 在显示/前台期间持有，关闭、隐藏、卸载清理，重新打开从
 截止时间重算。运行中定时和结束动作均为本次进程状态，重启不自动恢复定时。
 正文有界滚动，TV 使用共享 sheet 高度预算，快捷档按原预设定位与选中。
+
+### 顶部标签、全局字体体系与浮层组件视觉升级（2026-12-07）
+
+- **无框下划线顶部标签与柔底筛选胶囊**：`QtSegmented` 与 `QtOption(kind="segment")` 不再套灰色外槽，底部以 `1px solid skin.divider` 分隔，选中项由绝对定位居中短圆角下划线（`38rpx × 5rpx` / 宽屏 `22px × 3px`）与强调色加粗文字标识；`QtOption(kind="chip")` 默认无底色边框，选中态呈浅透明强调柔底全圆角胶囊（`999rpx/999px`）；小号自适应下拉触发器（`kind="field" size="sm" fitContent`）同步采用胶囊外廓。
+- **内置默认字体与 5 档字体风格**：以 SIL OFL 1.1 开源的 IBM Plex Sans SC `Text` 字重为源，按 GB2312 + Big5 L1 + 假名 + 全量 ASCII/Latin-1 + 仓库用字子集化并重命名为 `QtStudioSans`（避免保留名冲突及 iOS 系统名碰撞），随包置于 `/static/fonts/qt-studio-sans.ttf`（2.22 MB）并附 `OFL-1.1.txt`。`stores/font-scale.ts` 提供 5 档 `fontStyle`（`studio` 雅致新黑默认 / `system` / `light` / `serif` / `custom` 自定义 `.ttf`/`.otf`），通过 `uni.loadFontFace({ global: true })` 在 `App.onLaunch` / `onShow` / 外观页 `onShow` 注册并带并发去重与失败重试；`qtFont*` 助手自动拼接单字体名 `font-family`（未加载或 `system` 档省略以保持零开销与测试安全），手动排版组件（歌词、跑马灯、富文本、首页发现卡、桌面歌词设置面板及播放页歌词/字号预览）均安全读取 `fontScale.fontFamily`；缓存页「恢复默认设置」同步清理 3 个字体持久化键并调用 `fontScale.resetAll()`。
+- **播放页与通用浮层精修**：
+  - 播放页主播放键升级为正圆主色 CTA，进度条收细为 `3px` 轨 + `12px` 圆点（外层热区维持 `36px`），画廊封面增 `1px` 柔框，歌词工具与 FM 切源统一为胶囊底；内部弹层沿用主题令牌。
+  - `QtSheet` 仅在触控窄屏（`!layout.isWide && !layout.isTv`）显示顶部拖拽把手并从 `scrollHeight` 中等额扣除，保证宽屏与 TV 高度预算完全不变；关闭键为圆形 `surfaceMuted` 按钮，且触控模式下内联样式不写 `height`。
+  - `QtToastHost` 升级为浮岛胶囊 + 语义柔底圆徽标；`QtConfirmHost` / `QtUpgradePopup` / `QtNoticeSplash` / `QtFirstRunDisclaimer` 补齐 `1px solid skin.border` 外廓；`QtListFilter` 与 `QtPlaylistPicker` 输入框收口为带搜索图标与占位色的胶囊条。
+
+### 开源审美借鉴交互与氛围精修（2026-12-07）
+
+- **列表播放态、胶囊角标与底栏柔色高亮**：`qt-song-row-lite` 与 `qt-song-row` 通过 mock-safe `player.current` 比对呈现当前播放行（左侧强调色竖条 + `accentSoft` 柔底 + 强调色加粗标题），平台角标改为无框 `999rpx/999px` 胶囊（保留 TV `height:32px` 契约），动作图标收窄至 `34rpx/20px` 同时保持外层点击热区。`qt-tab-bar` 选中态在浮岛/拼底双模式统一采用 `accentSoft` 柔色胶囊。
+- **详情氛围头卡与收藏 Hero**：`pages/playlist` 与 `pages/artist` 采用基于种子哈希的 8 组低饱和纯色氛围底（无 CSS 渐变），兼容 `cardStyle == "outlined"` 与封面 `1px` 细框；`pages/collection` 顶置独立默认收藏 Hero 卡（无默认收藏时不挂载，不混入 `.pl-item` 列表计数）。
+- **播放页与首页微交互**：`pages/player` 画廊封面随播放/暂停在 `1 / 0.92` 间缩放呼吸（遵守 `qtPerformance.reduceMotion`），进度条拖拽时由内联 `dragging` 条件平滑增粗至 `6px` 轨 / `16px` 滑块，右侧顶栏工具保持无框图标+标签排布并配按下态。`pages/home` 竖屏「新歌速递」升级为横向 2 页 × 4 行快速点播架（保留全部 8 行节点与点播键），`qt-source-switcher` 竖屏上限扩至 `268rpx` 避免五字音源名截断，补齐首页播放高亮、封面细框、24rpx 辅助字号收敛及克制按下态。

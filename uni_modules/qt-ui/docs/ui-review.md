@@ -180,6 +180,76 @@
 
 **④ 圆角未动的原因**：64 个取值里至少三种是合法家族——卡片 16/20/24rpx、底部面板 `32rpx 32rpx 0 0`、胶囊 999；其余 5/6/10/14/18/22 是随手值。全局一刀切会把面板顶部圆角压小、把胶囊变方块，比现状更乱。正确顺序是先立「元素家族 → 档位」契约再按家族批量替换，属独立一次改动。
 
+### 3.13a 2026-12-01 简约化轮（用户「简约、大气高级」，全部直接修改）
+
+原则：底色保持中性，强调色只留给「主操作 / 播放态 / 收藏态」三处；选中仍走 `qtSelectionColor`。
+
+- **当前项高亮去粉**：tab-bar 胶囊、side-nav、我的 / 设置中栏当前项、播放队列当前行，`accentSoft` → `surfaceMuted`；图标与文字仍为 accent。`check-side-nav-reveal` / `check-tv-settings` 的断言同步改为 `surfaceMuted`。
+- **播放全部 = 唯一实心主按钮**：`qt-song-list-actions`、歌手页两处、搜索、本地音乐、本地混音改为 `accent` 实底 + `onAccent` 图标文字；次要胶囊去描边。首页新歌行内播放键降为中性 `surfaceMuted` + `icon`。
+- **平台小签去彩**：`qt-song-row` 的 pbadge 与 `qt-song-row-lite` 的 lite-tag 不再用平台品牌色，改 `textSubtle` 字 + 皮肤 `border` 描边。
+- **装饰图标底与封面占位去粉**：关于 / 反馈 / 通知卡图标底改 `surfaceMuted`；迷你播放条、正在听、听歌详情、本地文件夹的无封面占位改 `coverPlaceholder` + `iconMuted`。
+- **描边减淡**：所有浅色皮肤 `border` 透明度 0.12–0.16 → 0.09–0.11，深色 0.14/0.15 → 0.11（`mediaBorder` 不变）。首页分区标题 34rpx/600 → 36rpx/700，拉开层级。
+- **顺带修复两处工作区遗留语法错误**：`pages/playlists/index.uvue` catPanelStyle 多一个 `)`（导致 `check-tv-primary` 退出码 13），`styles/glass.css` 去 box-shadow 时留下 6 个未闭合规则块。
+- 验证：`npm run check` exit 0；HBuilderX 5.34 `launch app-android --compile true` 49 页编译成功（ready 61.9s）。未装机截图，深色皮肤逐页目测仍属下方待办 5。
+- 未动：首页发现卡（已用低饱和莫兰迪底 + 封面）、播放页（封面取色已存在）、圆角 / 字号 / 间距家族化（下方待办 1、3、4，需截图复核后再批量）。
+
+### 3.13b 2026-12-01 第二批：颜色收敛 + 版式（用户「整体 UI 随便改，包括各种布局」，功能不变）
+
+- **颜色收敛**：强调色只留给每屏唯一主操作、播放态与收藏态。播客订阅与选中节目、首页失败重试与音源提示、公告条、音源包引导、听歌详情设置入口、下载继续、收藏夹计数、播放页候选音源角标、找回密码验证码、本地音乐空态、歌单未收藏态、识曲封面、听歌报告歌手头像、消息中心「全部已读」改为中性 surface / surfaceMuted / text；权限已授权改 success。
+- **QtButton `primary` = 实心主色**：`accent` 实底 + `onAccent` 文字、600 字重，每屏 / 每个 sheet 至多一个。批量条、DLNA 刷新、搜索、每日推荐重试与风格生成、变调「原调」、私人 FM「打开播放详情」、播客书签「记下此刻」降为 secondary / ghost / outline。
+- **列表与详情头部开放式**：`qt-song-row` / `qt-song-row-lite` 去行底色与分隔线，悬停改中性 `rgba(128,128,128,0.10)`；骨架行分隔线透明（保留 1px 几何）。歌单 / 每日新歌 / 歌手详情头部去卡片外壳：封面 240rpx（宽屏 128px，歌手为圆形），标题 40rpx / 22px、700，列表头与工具条改用页面底色。
+- **表面卡去描边**：页面平面上的卡片只靠 surface 与页面底色分层，不再画 1px 描边——QtCard default / muted（outline 仍描边）、我的页、设置总览分组、听歌报告、下载、私人 FM 与播客头部、每日推荐风格卡、识曲结果、反馈卡、通知卡、导入歌单步骤卡、首页提示、公告条。浮层（sheet、导入锁定卡、下拉面板、输入框）保留描边。
+- **我的页**：用户头部不再套卡片，只在「个人信息」页时铺中性当前项底色；头像改圆形 120rpx / 72px / 48px（中栏），加载底色 coverPlaceholder。
+- **首页 / 搜索 / 收藏**：首页搜索框改 surfaceMuted 无描边胶囊，铃铛去底，分区间距 56rpx，榜单与新歌行去分隔线。宽屏搜索行去卡片外壳，输入框 surfaceMuted 无描边，分类条去卡片底。收藏页去掉 COLLECTION 眉题，标题 44rpx / 26px、700，导入按钮去描边，封面占位 coverPlaceholder。
+- 修复：字体审计 4 处 `qtFontDual` 基值与类 rpx 不一致（`.desc` 24rpx、`.cand-badge` 20rpx）；首页宽屏榜单行删去无效的 divider 内联色。
+- 未动：TV 焦点 / 56px 下限 / 行高契约、详情页左栏几何（`detail-layout.ts`）、播放页、首页发现卡、tab-bar 与迷你播放器尺寸。未装机，深色皮肤逐页目测仍属下方待办 5。
+
+### 3.14 2026-12-06 静奢杂志感升级与外观工坊扩展（Quiet Luxury）
+
+- **默认色板升级（暖纸白 + 黑胶暗房）**：`stores/theme.ts` 默认 `Linen` 浅色升级为暖纸白（`#f4f1ea` 画布 / `#fcfbf8` 暖象牙白卡片 / `#181715` 墨色 / `#76726a` 次级暖灰 / `#c43b41` 哑光暗红）；深色升级为黑胶暗房（`#0e0f12` 画布 / `rgba(23,25,31,0.94)` 表面 / `#f3f1ec` 象牙白 / `#9a968e` 暖灰 / `#d64e54` 暗红）。`makeSkin()` 新增基于亮度的 `contrastOnAccent()` 自动计算 `onAccent`（支持浅金、象牙白等高亮强调色）并自动推导冷暖中性面色、分隔线与输入底槽。
+- **预设皮肤扩至 11 套双色方案**：保留原有 7 个 ID（`linen`、`graphite`、`aurora`、`ocean`、`forest`、`sunset`、`blossom`）并新增 4 套高定风格——`obsidian`（静奢墨韵，单色墨黑/象牙白主按钮）、`brass`（黑胶香槟金）、`celadon`（青瓷宣纸）、`slate`（雾蓝石板），均配套浅/深两套调色。
+- **4 项持久化外观可选项**（`ThemePayload` 向后兼容默认）：
+  - `cardStyle`：`"flat"`（无框色面，默认） / `"outlined"`（极细微框），接入 `qt-card`、设置总览、我的页、首页提示、榜单卡、歌单宽屏左栏。
+  - `accentStyle`：`"skin"`（跟随皮肤，默认） / `"mono"`（静奢黑白） / `"crimson"`（经典暗红） / `"brass"`（黑胶鎏金），动态覆写 `accent`/`onAccent`/`accentSoft`（保存自定义皮肤时自动回到 `"skin"`）。
+  - `coverRadius`：`"sharp"`（唱片锐角，默认） / `"soft"`（柔和圆角），接入首页、本地合辑、歌单/收藏/歌单广场、迷你播放条、宽屏播放栏、歌曲行与播放页画廊/底栏封面（排行榜保留固定 px/rpx 圆角契约）。
+  - `wallpaperOpacity`：`"light"`（通透） / `"medium"`（均衡，默认） / `"strong"`（护眼），动态改写壁纸遮罩 `overlay` 透明度。
+- **外观与皮肤工坊重设计（`pages/theme/index.uvue`）**：顶部新增实时预览工坊卡（微型顶栏 + 唱片双环封面 + 主 CTA + 浮岛 Tab + 壁纸遮罩实时反馈）；皮肤切换区改用 `<QtOption kind="card" :preview="true">` 三层微缩架构卡并按字号动态伸缩；新增「质感与细节」与「壁纸遮罩浓度」控制卡；修复自定义主题输入暗色可读性；同步扩充 `settings-search.ts` 检索词与设置总览实时主题摘要。
+- **首页发现卡与页面精修**：`qt-home-discovery` 去除饱和莫兰迪实色块，升级为 `skin.surface` 编辑部画廊卡（磨砂药丸标题徽标、无封面同心唱片环、中性墨色双行说明、主题强调色 CTA）；首页竖屏歌曲整行可点、统一本地合辑分区字号（`36/20` / `700`）；`qt-tab-bar` / `qt-side-nav` / `qt-profile-overview` 清理 `#ff4b4b` 硬编码改用 `skin.danger`，优化浮岛 Tab 选中胶囊、迷你播放器主控色、宽屏播放栏深浅自适应滑块与播放页黑胶唱盘细环/鎏金中轴。
+- **验证**：`npm run check`、`npm run check:home-discovery`、`npm run check:settings-search` 全部 0 错通过；与改动相关的 TV 回归（`check:tv-navigation`、`check:tv-controller`、`check:tv-density`、`check:tv-settings`、`check:tv-queue`、`check:tv-native-collector` 及 `check:tv-primary` 首页/榜单/歌单广场/设置/我的、`check:tv-list-hosts` 歌单详情）全部通过。未装机编译，仍需 HBuilderX 真机/模拟器复核 Vapor CSS 渲染效果。
+
+### 3.14a 2026-12-06 真机复核精修、暖白纸面统一与小组件巡检
+
+- **「我的」及暖色浅底和谐度统一**：修复 `LINEN_LIGHT` / `OBSIDIAN_LIGHT` 原 `surface`（`#ffffff`）与 `surfaceStrong`（`rgba(251,250,247,0.98)`）色温倒挂问题，将 `surface` / `tabSurface` / 暖色浅皮 `sheetSurface` 统一微调为暖象牙白 `#fcfbf8`、`surfaceStrong` 升至 `rgba(255,254,251,0.98)`（同步协调 `Sunset` `#fdfaf6`、`Blossom` `#fdfafb`），消除「我的」/「设置」无封面大卡片与首页、外观页之间的偏冷白块落差。同时为 `qt-profile-overview` 补充头像 1px 描边、五宫格横向内边距（`12rpx` / `10px`）、两块卡片纵向呼吸间距（`24rpx` / `16px`）与更新红点右距，并在 `pages/user`、`pages/profile/edit` 接入 `cardStyle == "outlined"`。
+- **外观页真机细节修复（`pages/theme/index.uvue`）**：实时预览标题精简为「暖纸夜曲」防止大字号窄屏截断；预览底部选中 Tab 胶囊底色改为 `skin.surfaceMuted` 与真实 `qt-tab-bar` 对齐；封面圆角示例图标改用 `4rpx`/`10rpx`（宽屏 `2px`/`6px`）拉开锐角与柔和对比；所有选项横排末项绑定 `.option-last` 去掉尾边距实现左右完全对称。
+- **小组件巡检修复（10 处）**：`qt-toast-host` 修复深色模式下 `error`/`success` 提示框 0.16 透明度透底问题（深色改用实感 `surfaceStrong` + 彩色描边/图标）；`qt-confirm-host` 改用 `sheetSurface` + `border` 与其它暗色弹窗统一；`qt-settings-overview` 清理最后一处 `#ff4b4b` 改走 `skin.danger` 并补足红点右边距；`qt-notice-bar`、`qt-notice-card`、`qt-feedback-card`、`qt-skeleton-list` 接入 `cardStyle == "outlined"`（其中 `qt-feedback-card` 清理 `#4fb186`/`#191d26`/`#737b8e` 硬编码改用 `skin.success` 等令牌）；`qt-empty` 图标卡补 1px 细描边；`qt-playlist-picker` 歌单封面接入 `coverRadius` 与 1px 描边；`qt-local-row` / `qt-local-mixes` 宽屏悬停反馈统一改为浅/深双色可见的 `rgba(128,128,128,0.10)`。
+- **验证**：`npm run check`、`npm run check:home-discovery`、`npm run check:settings-search`、`npm run check:tv-settings`、`npm run check:tv-density`、`npm run check:tv-queue`、`npm run check:tv-navigation`、`npm run check:tv-controller`、`npm run check:tv-native-collector` 全部通过（0 错误）。
+
+### 3.14b 2026-12-07 顶部标签无框下划线、内置默认字体与播放页/小组件精修
+
+- **顶部标签与筛选胶囊改造（参考流媒体顶部导航视觉）**：`qt-segmented` 与 `qt-option`（`kind="segment"`）去灰底外框，升级为无边框底部分隔线导航 + 选中态居中短圆角强调色下划线指示条；`kind="chip"` 与 `kind="menu"` 升级为未选中无框轻排 + 选中态浅色柔和胶囊（`999rpx/999px`）+ 高亮文字；`qt-page-frame` 顶栏搜索框、`pages/search` 宽屏搜索行、`pages/playlists` 顶栏与 `kind="field" size="sm" fitContent` 下拉触发器统一收口为胶囊形态。
+- **内置默认字体 `QtStudioSans`（雅致新黑）与 5 档字体体系**：
+  - 选用 **IBM Plex Sans SC `Text` 字重**（SIL OFL 1.1），按 GB2312 + Big5 一级常用字 + 仓库用字 + 日文假名 + 全量 ASCII/Latin-1 子集化并重命名为内部字体族 `QtStudioSans`（不含保留名 `"Plex"`），落盘 `static/fonts/qt-studio-sans.ttf`（2.22 MB，9,635 字形）与 `static/fonts/OFL-1.1.txt`。
+  - `stores/font-scale.ts` 扩展 5 档 `QtFontStyle`：`studio`（雅致新黑，默认）/ `system`（系统黑体）/ `light`（轻盈细体）/ `serif`（雅致宋体）/ `custom`（自定义 `.ttf`/`.otf`）；通过 `ensureBuiltinFontLoaded()` 调用 `uni.loadFontFace({ global: true, family: "QtStudioSans", source: "url('/static/fonts/qt-studio-sans.ttf')" })`，内置并发去重、失败回落系统字体与 `App.onLaunch` / `App.onShow` / 外观页 `onShow` 重试（兼容 Android 冷启 `page is not ready`）。
+  - `fontScale.fontFamily` 自动注入全部 `qtFont*` 助手，并补齐 `qt-rich-text`、`qt-focus-lyrics`、`qt-playing-track`、`qt-page-frame`、`qt-marquee`、`pages/player`、`pages/desktop-lyric`（仅设置面板 UI，不干扰原生桌面歌词窗口 `typefaceIndex`）与 `qt-home-discovery` 手写字体路径；`pages/theme/index.uvue` 新增 1+2+2 布局「字体风格」卡片与恢复默认回到 `studio`；`settings-search.ts` 扩充字体检索词；`pages/cache/index.uvue` 恢复默认设置纳入 3 个字体持久化键并改调 `fontScale.resetAll()`。
+- **播放页视觉精修（`pages/player/index.uvue`）**：主播放/暂停键升级为圆形主控 CTA（按 `mainSizePx` 动态计算正圆半径）；画廊封面增加 `1px solid` 柔和边框；进度条轨道收细至 `3px` 并配 `12px` 居中圆点滑块（保持 `36px` 触控热区）；歌词工具按钮与私人 FM 切换徽标升级为柔和药丸胶囊（保留 `44px` 外层点击热区）；内部弹层（播放队列当前行、歌词偏移步进与候选音源行）统一走主题令牌与细描边；歌词主行/译文/罗马音/逐字与字号预览接入全局字体家族。
+- **通用弹层与小组件精修**：
+  - `qt-sheet`：触控竖屏新增顶部轻拖拽指示条（宽屏与 TV 自动隐藏且不影响 TV 高度预算），顶部/外框增加 `1px` 细描边与 `36rpx/18px` 圆角，关闭按钮升级为圆形柔和底按钮。
+  - `qt-action-sheet`：取消文案提升至 `500` 字重；保留全部行高与 TV 预算契约。
+  - `qt-toast-host`：升级为浮岛胶囊提示条（`999rpx/999px`），图标包裹语义柔底圆形徽标（`dangerSoft`/`successSoft`/`accentSoft`）配 `sheetSurface` 与语义细边框。
+  - `qt-confirm-host` / `qt-upgrade-popup` / `qt-notice-splash` / `qt-first-run-disclaimer`：统一补齐 `1px solid theme.skin.border` 细边框与 `32rpx/16px` 圆角节奏，升级弹窗版本角标改胶囊形态。
+  - `qt-list-filter` / `qt-playlist-picker`：内嵌筛选框与新建歌单输入框升级为胶囊形态（`999rpx/999px`）、前置搜索图标、细边框与主题占位色。
+- **验证**：`npm run check`（全量门禁）、`npm run check:tv`（17 个 TV 回归套件全绿）、`npm run check:home-discovery`、`npm run check:settings-search`、`npm run check:empty-catch`、`node tools/check-cache-account-isolation.mjs` 及内置字体加载/重试/去重/降级行为自检全部通过（0 错误）。仍需 HBuilderX 真机 Android/iOS 构建验证 Vapor CSS 与 `uni.loadFontFace` 实际渲染效果。
+
+### 3.14c 2026-12-07 开源审美借鉴全量落地（P0 歌曲行与底栏 + P1 详情氛围/收藏/播放微交互 + P2 首页快速点播与按下反馈）
+
+- **P0 歌曲行播放态高亮、无框源徽标与底栏选中胶囊**：`qt-song-row-lite` 与 `qt-song-row` 接入 mock-safe 当前播放行高亮（左侧强调色细指示条 + 浅强调色底面 + 强调色加粗歌名，宽屏 `10px` 圆角），音源平台角标升级为无框柔和全圆角胶囊（`999rpx/999px`，保留 TV `height:32px` 与触控内联无 `height` 契约），收藏/更多图标视觉收敛至 `34rpx/20px`（外层触控热区不变）并为封面补齐 `1px solid` 细框。`qt-tab-bar` 浮岛与拼底两种模式选中态统一改用 `skin.accentSoft || skin.surfaceMuted` 柔色胶囊（拼底圆角 `32rpx`），图标精调至 `44rpx`（拼底 `34rpx`）。
+- **P1 详情页氛围头卡、收藏默认喜爱 Hero 与播放页微交互**：
+  - `pages/playlist` 与 `pages/artist` 头部接入确定性纯色氛围底（8 组低饱和浅/深色表，零 CSS 渐变）并尊重 `cardStyle == "outlined"` 与封面 `1px solid` 细框；歌手页宽屏封面同步接入 `coverRadius`，歌单搜索框收口为 `20px` 胶囊。
+  - `pages/collection` 新增默认收藏歌单独立 Hero 卡（`.fav-hero` / `.fav-hero-wide`，带「默认收藏」胶囊与一键圆形播放键；无默认收藏时自动隐藏不影响既有列表断言），歌单封面补细框，主次按钮与行增加柔和按下反馈，导入/新建按钮字号收敛至 `24rpx`（`qtFontDual(24, 13)`）。
+  - `pages/player` 画廊封面新增播放/暂停缩放呼吸动效（尊重 `qtPerformance.reduceMotion`）；进度条支持拖拽态实时加粗（轨 `3px→6px`、滑块 `12px→16px`，模板内联 `dragging` 兼容片段测试）；顶部右侧「风格/投屏/分享」保持与其他页面一致的无框轻排并补充主/次按键按下反馈。
+- **P2 首页竖屏 2 页快速点播、正在播放高亮与全局触控反馈**：`pages/home` 竖屏「新歌速递」升级为横向 2 页 × 4 行快速点播卡（首列 `86%` 宽露出次列，完整保留 8 行 DOM 与播放键契约）；竖屏搜索提示优化为「搜索歌曲 / 歌手」并将 `23rpx` 辅助字号收敛至 `24rpx`；`qt-source-switcher` 竖屏最大宽度放宽至 `268rpx` 避免「网易云音乐」截断；首页竖屏/宽屏新歌行接入正在播放态高亮，全页 6 处封面补 `1px solid` 细框；首页卡片/行及 `qt-home-discovery` 动作按钮补充克制按下反馈。
+- **验证**：`npm run check`、`npm run check:home-discovery`、`npm run check:settings-search`、`npm run check:tv`（17 组 TV 回归全绿）全部通过，0 错误。仍需 HBuilderX 真机 Android/iOS 编译复核 Vapor 动效与实际观感。
+
 ### 3.13 待办（下一轮，按收益排序）
 
 1. **圆角家族化**：卡片 20rpx（宽屏 10px）、面板 24rpx + 顶部 32rpx、胶囊 999、封面 12rpx（宽屏 8px）、输入框 16rpx；按 CSS 选择器家族批量替换 + 截图复核。

@@ -302,7 +302,10 @@ cases['confirm-density'] = async () => {
     const pending = b.load('services/confirm.ts').qtConfirm({ title: '清空播放历史', content: '这是包含很长地址的完整详情。'.repeat(70) });
     await b.flush();
     assert.equal(px(b, first(b, 'qc-card'), 'width'), 560, 'TV confirmation has a readable dialog width, not the phone-sized 320px card');
-    for (const button of b.byClass('qc-btn')) assert.equal(px(b, button, 'height'), 56);
+    for (const button of b.byClass('qc-btn')) {
+      assert.equal(b.css(button).height, 'auto', 'wrapped confirmation button grows naturally');
+      assert.equal(px(b, button, 'min-height'), 56, 'TV confirmation button keeps 56px minimum target');
+    }
     assert.ok(b.byClass('qt-tv-scroll').includes(first(b, 'qps-viewport')), 'long confirmation prose is inside a readonly remote scroll target');
     assert.ok(px(b, first(b, 'qc-content'), 'line-height') >= 29);
     b.fonts.useFontScaleStore().setTier('huge'); b.setWindow({ windowWidth: 480, windowHeight: 360 }); await b.clock.runTimers(1000); await b.flush();
@@ -325,7 +328,8 @@ cases['confirm-density'] = async () => {
     b.tv.qtSetTvMode('touch'); await b.flush();
     const second = b.load('services/confirm.ts').qtConfirm({ title: '触控确认', content: '原有布局' }); await b.flush();
     assert.equal(px(b, first(b, 'qc-card'), 'width'), 384, 'narrow touch restores the original responsive 600rpx card');
-    assert.equal(b.css(first(b, 'qc-btn')).height, undefined);
+    assert.equal(b.css(first(b, 'qc-btn')).height, 'auto');
+    assert.ok(px(b, first(b, 'qc-btn'), 'min-height') >= 48);
     b.load('services/confirm.ts').qtConfirmResolve(false); assert.equal(await second, false);
   } finally { await b.close(); }
 };

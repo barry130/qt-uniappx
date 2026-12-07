@@ -5,6 +5,10 @@ const LEGACY_THEME_KEY = "qt-theme-dark";
 const LEGACY_SKIN_KEY = "qt-ui-skin";
 
 export type QtThemeMode = "system" | "light" | "dark";
+export type QtCardStyle = "flat" | "outlined";
+export type QtAccentStyle = "skin" | "mono" | "crimson" | "brass";
+export type QtCoverRadius = "sharp" | "soft";
+export type QtWallpaperOpacity = "light" | "medium" | "strong";
 
 export type QtSkin = {
   id: string;
@@ -96,6 +100,41 @@ function hexVal(c: string): number {
   return -1;
 }
 
+function parseHexRgb(color: string): number[] | null {
+  if (color.length != 7 || color.charAt(0) != "#") return null;
+  const rgb: number[] = [];
+  for (let ch = 1; ch < 7; ch += 2) {
+    const hi = hexVal(color.charAt(ch));
+    const lo = hexVal(color.charAt(ch + 1));
+    if (hi < 0 || lo < 0) return null;
+    rgb.push(hi * 16 + lo);
+  }
+  return rgb;
+}
+
+function contrastOnAccent(accent: string, dark: boolean): string {
+  const rgb = parseHexRgb(accent);
+  if (rgb == null) return dark ? "#151820" : "#ffffff";
+  const luma = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+  return luma >= 0.60 ? "#121316" : "#f7f5f0";
+}
+
+function rewriteRgbaAlpha(color: string, alpha: number): string {
+  const trimmed = color.trim();
+  const match = /^rgba?\(([^)]*)\)$/i.exec(trimmed);
+  if (match == null) return withAlpha(trimmed, alpha);
+  const parts = match[1].split(",");
+  if (parts.length < 3) return color;
+  const rounded = Math.round(alpha * 100) / 100;
+  return "rgba(" + parts[0].trim() + "," + parts[1].trim() + "," + parts[2].trim() + "," + rounded + ")";
+}
+
+function isWarmTone(background: string): boolean {
+  const rgb = parseHexRgb(background);
+  if (rgb == null) return false;
+  return rgb[0] >= rgb[2] + 3;
+}
+
 function makeSkin(
   id: string,
   name: string,
@@ -111,30 +150,31 @@ function makeSkin(
   overlay: string,
   tabSurface: string,
 ): QtSkin {
+  const warm = isWarmTone(background);
   return {
     id, name, description, accent,
-    onAccent: dark ? "#151820" : "#ffffff",
+    onAccent: contrastOnAccent(accent, dark),
     accentSoft: withAlpha(accent, dark ? 0.20 : 0.12),
     background, surface, surfaceStrong,
-    surfaceMuted: dark ? "rgba(255,255,255,0.07)" : "rgba(25,29,38,0.04)",
-    surfaceInset: dark ? "rgba(0,0,0,0.22)" : "rgba(25,29,38,0.05)",
-    sheetSurface: dark ? "#242936" : "#ffffff",
+    surfaceMuted: dark ? (warm ? "rgba(243,241,236,0.07)" : "rgba(255,255,255,0.07)") : (warm ? "rgba(24,23,21,0.05)" : "rgba(25,29,38,0.04)"),
+    surfaceInset: dark ? "rgba(0,0,0,0.26)" : (warm ? "rgba(24,23,21,0.04)" : "rgba(25,29,38,0.05)"),
+    sheetSurface: dark ? (warm ? "#1b1c22" : "#202532") : (warm ? "#fcfbf8" : "#ffffff"),
     tabSurface,
     text, textMuted,
-    textSubtle: dark ? "#7f8798" : "#969dad",
+    textSubtle: dark ? (warm ? "#6e6c67" : "#7f8798") : (warm ? "#9c978e" : "#969dad"),
     icon: text, iconMuted: textMuted, border,
-    divider: dark ? "rgba(255,255,255,0.08)" : "rgba(25,29,38,0.07)",
+    divider: dark ? (warm ? "rgba(243,241,236,0.07)" : "rgba(255,255,255,0.08)") : (warm ? "rgba(24,23,21,0.07)" : "rgba(25,29,38,0.07)"),
     overlay,
-    scrim: dark ? "rgba(0,0,0,0.64)" : "rgba(17,20,28,0.52)",
-    danger: dark ? "#ff7378" : "#d93c43",
-    dangerSoft: dark ? "rgba(255,115,120,0.16)" : "#fff0f1",
+    scrim: dark ? "rgba(0,0,0,0.66)" : "rgba(17,20,28,0.50)",
+    danger: dark ? "#e56a6f" : "#c43b41",
+    dangerSoft: dark ? "rgba(229,106,111,0.16)" : "#fbf0f0",
     success: dark ? "#55cf91" : "#218b58",
     successSoft: dark ? "rgba(85,207,145,0.16)" : "#e9f8ef",
-    warning: dark ? "#f2bb55" : "#a86408",
-    warningSoft: dark ? "rgba(242,187,85,0.16)" : "#fff5df",
-    placeholder: dark ? "#71798b" : "#9aa1b0",
-    coverPlaceholder: dark ? "#292e3b" : "#e5e7ec",
-    shadow: dark ? "rgba(0,0,0,0.34)" : "rgba(25,29,38,0.14)",
+    warning: dark ? "#e5b55c" : "#a36818",
+    warningSoft: dark ? "rgba(229,181,92,0.16)" : "#fbf4e2",
+    placeholder: dark ? (warm ? "#76736c" : "#71798b") : (warm ? "#9c978e" : "#9aa1b0"),
+    coverPlaceholder: dark ? (warm ? "#232630" : "#292e3b") : (warm ? "#e5e0d6" : "#e5e7ec"),
+    shadow: dark ? "rgba(0,0,0,0.34)" : "rgba(24,23,21,0.14)",
     mediaText: "#ffffff", mediaMuted: "rgba(255,255,255,0.70)",
     mediaSurface: "rgba(16,18,24,0.68)", mediaBorder: "rgba(255,255,255,0.14)",
     mediaScrim: "rgba(0,0,0,0.52)", mediaControl: "rgba(255,255,255,0.18)",
@@ -142,29 +182,41 @@ function makeSkin(
   };
 }
 
-const LINEN_LIGHT = makeSkin("linen", "Linen", "暖白纸张与珊瑚红", false, "#e5484d", "#f6f7f8", "#ffffff", "rgba(255,255,255,0.97)", "#191d26", "#737b8e", "rgba(25,29,38,0.12)", "rgba(245,246,248,0.76)", "#ffffff");
-const LINEN_DARK = makeSkin("linen", "Linen", "暖白纸张与珊瑚红", true, "#ff656a", "#15171d", "rgba(34,37,46,0.94)", "rgba(45,49,61,0.97)", "#f6f3ee", "#aaa8a5", "rgba(255,255,255,0.14)", "rgba(21,23,29,0.72)", "#1a1d25");
-const GRAPHITE_LIGHT = makeSkin("graphite", "Graphite", "中性石墨与清晰层次", false, "#d9474e", "#eef0f3", "#ffffff", "rgba(255,255,255,0.97)", "#20232b", "#6b7280", "rgba(32,35,43,0.13)", "rgba(238,240,243,0.76)", "#ffffff");
-const GRAPHITE_DARK = makeSkin("graphite", "Graphite", "中性石墨与清晰层次", true, "#ff5b61", "#11141c", "rgba(31,36,48,0.94)", "rgba(40,46,60,0.97)", "#f4f5f7", "#a6adbc", "rgba(255,255,255,0.14)", "rgba(17,20,28,0.64)", "#161a23");
-const AURORA_LIGHT = makeSkin("aurora", "Aurora", "蓝紫层次与通透玻璃", false, "#6b5ce7", "#eef0fb", "#ffffff", "rgba(255,255,255,0.96)", "#1e2030", "#71748c", "rgba(76,69,145,0.16)", "rgba(238,240,251,0.70)", "#ffffff");
-const AURORA_DARK = makeSkin("aurora", "Aurora", "蓝紫层次与通透玻璃", true, "#9789ff", "#141424", "rgba(35,34,59,0.94)", "rgba(48,46,79,0.97)", "#f5f3ff", "#aaa6c2", "rgba(180,172,255,0.15)", "rgba(20,20,36,0.64)", "#1a1a2e");
-const OCEAN_LIGHT = makeSkin("ocean", "Ocean", "深海蓝与清爽水面", false, "#0b7ad1", "#f1f5f9", "#ffffff", "rgba(255,255,255,0.97)", "#16212b", "#6e7b88", "rgba(22,33,43,0.12)", "rgba(241,245,249,0.76)", "#ffffff");
-const OCEAN_DARK = makeSkin("ocean", "Ocean", "深海蓝与清爽水面", true, "#58aef5", "#0f151d", "rgba(32,42,56,0.94)", "rgba(44,56,73,0.97)", "#eef3f8", "#a2aebb", "rgba(255,255,255,0.14)", "rgba(15,21,29,0.72)", "#171f29");
-const FOREST_LIGHT = makeSkin("forest", "Forest", "松林绿与自然晨雾", false, "#1f9d61", "#f1f8f3", "#ffffff", "rgba(255,255,255,0.97)", "#14211a", "#6d7d72", "rgba(20,33,26,0.12)", "rgba(241,248,243,0.76)", "#ffffff");
-const FOREST_DARK = makeSkin("forest", "Forest", "松林绿与自然晨雾", true, "#4cd08d", "#0e1712", "rgba(30,44,36,0.94)", "rgba(42,58,49,0.97)", "#ecf5ef", "#9fb2a6", "rgba(255,255,255,0.14)", "rgba(14,23,18,0.72)", "#16211b");
-const SUNSET_LIGHT = makeSkin("sunset", "Sunset", "落日橙与暖沙余晖", false, "#d96a1f", "#faf5f0", "#ffffff", "rgba(255,255,255,0.94)", "#241a12", "#7d7266", "rgba(36,26,18,0.12)", "rgba(250,245,240,0.76)", "#ffffff");
-const SUNSET_DARK = makeSkin("sunset", "Sunset", "落日橙与暖沙余晖", true, "#ff9e54", "#191210", "rgba(46,36,30,0.94)", "rgba(60,47,39,0.97)", "#f8f1ea", "#b3a69a", "rgba(255,255,255,0.14)", "rgba(25,18,16,0.72)", "#211a15");
-const BLOSSOM_LIGHT = makeSkin("blossom", "Blossom", "樱花粉与柔和春日", false, "#d6487e", "#fbf3f7", "#ffffff", "rgba(255,255,255,0.94)", "#241520", "#7f6d79", "rgba(36,21,32,0.12)", "rgba(251,243,247,0.76)", "#ffffff");
-const BLOSSOM_DARK = makeSkin("blossom", "Blossom", "樱花粉与柔和春日", true, "#ff7fae", "#1a1117", "rgba(47,33,42,0.94)", "rgba(62,44,56,0.97)", "#f9edf3", "#b5a1ad", "rgba(255,255,255,0.14)", "rgba(26,17,23,0.72)", "#231820");
+const LINEN_LIGHT = makeSkin("linen", "Linen", "暖纸画册与哑光绛红", false, "#c43b41", "#f4f1ea", "#fcfbf8", "rgba(255,254,251,0.98)", "#181715", "#76726a", "rgba(24,23,21,0.09)", "rgba(244,241,234,0.76)", "#fcfbf8");
+const LINEN_DARK = makeSkin("linen", "Linen", "暖纸画册与哑光绛红", true, "#d64e54", "#0e0f12", "rgba(23,25,31,0.94)", "rgba(30,33,41,0.97)", "#f3f1ec", "#9a968e", "rgba(243,241,236,0.10)", "rgba(14,15,18,0.72)", "#17191f");
+const OBSIDIAN_LIGHT = makeSkin("obsidian", "Obsidian", "静奢墨韵与暖白反色", false, "#181715", "#f4f1ea", "#fcfbf8", "rgba(255,254,251,0.98)", "#181715", "#76726a", "rgba(24,23,21,0.09)", "rgba(244,241,234,0.76)", "#fcfbf8");
+const OBSIDIAN_DARK = makeSkin("obsidian", "Obsidian", "静奢墨韵与暖白反色", true, "#f3f1ec", "#0e0f12", "rgba(23,25,31,0.94)", "rgba(30,33,41,0.97)", "#f3f1ec", "#9a968e", "rgba(243,241,236,0.10)", "rgba(14,15,18,0.72)", "#17191f");
+const BRASS_LIGHT = makeSkin("brass", "Brass", "黑胶香槟金与温润胡桃", false, "#9b733e", "#f3efe6", "#fdfcf9", "rgba(253,252,249,0.98)", "#1d1914", "#7a7265", "rgba(29,25,20,0.09)", "rgba(243,239,230,0.76)", "#fdfcf9");
+const BRASS_DARK = makeSkin("brass", "Brass", "黑胶香槟金与温润胡桃", true, "#d4a86a", "#100f0d", "rgba(27,25,22,0.94)", "rgba(36,33,29,0.97)", "#f4efe6", "#a0988b", "rgba(244,239,230,0.10)", "rgba(16,15,13,0.72)", "#1a1815");
+const GRAPHITE_LIGHT = makeSkin("graphite", "Graphite", "冷灰石墨与清晰层次", false, "#c94048", "#eff0f3", "#ffffff", "rgba(255,255,255,0.97)", "#1d2028", "#6b7280", "rgba(29,32,40,0.09)", "rgba(239,240,243,0.76)", "#ffffff");
+const GRAPHITE_DARK = makeSkin("graphite", "Graphite", "冷灰石墨与清晰层次", true, "#e35d64", "#11141c", "rgba(27,31,42,0.94)", "rgba(36,41,55,0.97)", "#f3f4f7", "#9fa6b5", "rgba(255,255,255,0.10)", "rgba(17,20,28,0.68)", "#161a23");
+const CELADON_LIGHT = makeSkin("celadon", "Celadon", "青瓷宣纸与静谧松烟", false, "#38685f", "#eff3f0", "#fbfdfb", "rgba(251,253,251,0.98)", "#16201d", "#6a7974", "rgba(22,32,29,0.09)", "rgba(239,243,240,0.76)", "#fbfdfb");
+const CELADON_DARK = makeSkin("celadon", "Celadon", "青瓷宣纸与静谧松烟", true, "#72afa2", "#0e1413", "rgba(23,33,31,0.94)", "rgba(31,44,41,0.97)", "#ecf3f0", "#96a8a3", "rgba(236,243,240,0.10)", "rgba(14,20,19,0.72)", "#151e1c");
+const SLATE_LIGHT = makeSkin("slate", "Slate", "雾蓝石板与沉静钢灰", false, "#466185", "#eef1f5", "#fcfdfe", "rgba(252,253,254,0.98)", "#171e29", "#697485", "rgba(23,30,41,0.09)", "rgba(238,241,245,0.76)", "#fcfdfe");
+const SLATE_DARK = makeSkin("slate", "Slate", "雾蓝石板与沉静钢灰", true, "#8ba9cc", "#0f1319", "rgba(24,31,41,0.94)", "rgba(33,42,55,0.97)", "#eef2f7", "#99a5b5", "rgba(238,242,247,0.10)", "rgba(15,19,25,0.72)", "#161c26");
+const AURORA_LIGHT = makeSkin("aurora", "Aurora", "暮紫星雾与柔和微光", false, "#6456d6", "#f0eff8", "#ffffff", "rgba(255,255,255,0.96)", "#1e2030", "#71748c", "rgba(76,69,145,0.10)", "rgba(240,239,248,0.72)", "#ffffff");
+const AURORA_DARK = makeSkin("aurora", "Aurora", "暮紫星雾与柔和微光", true, "#9c90f2", "#131220", "rgba(31,30,52,0.94)", "rgba(42,41,70,0.97)", "#f5f3ff", "#aaa6c2", "rgba(180,172,255,0.11)", "rgba(19,18,32,0.68)", "#19182b");
+const OCEAN_LIGHT = makeSkin("ocean", "Ocean", "深海潮汐与清爽水面", false, "#1773b8", "#eff4f8", "#ffffff", "rgba(255,255,255,0.97)", "#16212b", "#6e7b88", "rgba(22,33,43,0.09)", "rgba(239,244,248,0.76)", "#ffffff");
+const OCEAN_DARK = makeSkin("ocean", "Ocean", "深海潮汐与清爽水面", true, "#62aee8", "#0e151d", "rgba(26,35,48,0.94)", "rgba(36,48,65,0.97)", "#eef3f8", "#a2aebb", "rgba(255,255,255,0.10)", "rgba(14,21,29,0.72)", "#151e29");
+const FOREST_LIGHT = makeSkin("forest", "Forest", "松林绿意与自然晨雾", false, "#2a8255", "#eff5f0", "#ffffff", "rgba(255,255,255,0.97)", "#14211a", "#6d7d72", "rgba(20,33,26,0.09)", "rgba(239,245,240,0.76)", "#ffffff");
+const FOREST_DARK = makeSkin("forest", "Forest", "松林绿意与自然晨雾", true, "#5bc28c", "#0e1611", "rgba(25,38,31,0.94)", "rgba(35,51,42,0.97)", "#ecf5ef", "#9fb2a6", "rgba(255,255,255,0.10)", "rgba(14,22,17,0.72)", "#152019");
+const SUNSET_LIGHT = makeSkin("sunset", "Sunset", "暖砂落日与陶土余晖", false, "#c25f24", "#f8f1ea", "#fdfaf6", "rgba(255,253,250,0.98)", "#241a12", "#7d7266", "rgba(36,26,18,0.09)", "rgba(248,241,234,0.76)", "#fdfaf6");
+const SUNSET_DARK = makeSkin("sunset", "Sunset", "暖砂落日与陶土余晖", true, "#e89658", "#18120f", "rgba(40,31,26,0.94)", "rgba(52,41,34,0.97)", "#f8f1ea", "#b3a69a", "rgba(255,255,255,0.10)", "rgba(24,18,15,0.72)", "#201814");
+const BLOSSOM_LIGHT = makeSkin("blossom", "Blossom", "淡樱宣纸与柔粉春日", false, "#c44776", "#f9f0f4", "#fdfafb", "rgba(255,253,254,0.98)", "#241520", "#7f6d79", "rgba(36,21,32,0.09)", "rgba(249,240,244,0.76)", "#fdfafb");
+const BLOSSOM_DARK = makeSkin("blossom", "Blossom", "淡樱宣纸与柔粉春日", true, "#ec82aa", "#181016", "rgba(41,29,37,0.94)", "rgba(54,39,49,0.97)", "#f9edf3", "#b5a1ad", "rgba(255,255,255,0.10)", "rgba(24,16,22,0.72)", "#21161e");
 
 export const QT_SKINS: QtSkinPreset[] = [
-  { id: "linen", name: "Linen", description: "暖白纸张与珊瑚红", light: LINEN_LIGHT, dark: LINEN_DARK },
-  { id: "graphite", name: "Graphite", description: "中性石墨与清晰层次", light: GRAPHITE_LIGHT, dark: GRAPHITE_DARK },
-  { id: "aurora", name: "Aurora", description: "蓝紫层次与通透玻璃", light: AURORA_LIGHT, dark: AURORA_DARK },
-  { id: "ocean", name: "Ocean", description: "深海蓝与清爽水面", light: OCEAN_LIGHT, dark: OCEAN_DARK },
-  { id: "forest", name: "Forest", description: "松林绿与自然晨雾", light: FOREST_LIGHT, dark: FOREST_DARK },
-  { id: "sunset", name: "Sunset", description: "落日橙与暖沙余晖", light: SUNSET_LIGHT, dark: SUNSET_DARK },
-  { id: "blossom", name: "Blossom", description: "樱花粉与柔和春日", light: BLOSSOM_LIGHT, dark: BLOSSOM_DARK },
+  { id: "linen", name: "Linen", description: "暖纸画册与哑光绛红", light: LINEN_LIGHT, dark: LINEN_DARK },
+  { id: "obsidian", name: "Obsidian", description: "静奢墨韵与暖白反色", light: OBSIDIAN_LIGHT, dark: OBSIDIAN_DARK },
+  { id: "brass", name: "Brass", description: "黑胶香槟金与温润胡桃", light: BRASS_LIGHT, dark: BRASS_DARK },
+  { id: "graphite", name: "Graphite", description: "冷灰石墨与清晰层次", light: GRAPHITE_LIGHT, dark: GRAPHITE_DARK },
+  { id: "celadon", name: "Celadon", description: "青瓷宣纸与静谧松烟", light: CELADON_LIGHT, dark: CELADON_DARK },
+  { id: "slate", name: "Slate", description: "雾蓝石板与沉静钢灰", light: SLATE_LIGHT, dark: SLATE_DARK },
+  { id: "aurora", name: "Aurora", description: "暮紫星雾与柔和微光", light: AURORA_LIGHT, dark: AURORA_DARK },
+  { id: "ocean", name: "Ocean", description: "深海潮汐与清爽水面", light: OCEAN_LIGHT, dark: OCEAN_DARK },
+  { id: "forest", name: "Forest", description: "松林绿意与自然晨雾", light: FOREST_LIGHT, dark: FOREST_DARK },
+  { id: "sunset", name: "Sunset", description: "暖砂落日与陶土余晖", light: SUNSET_LIGHT, dark: SUNSET_DARK },
+  { id: "blossom", name: "Blossom", description: "淡樱宣纸与柔粉春日", light: BLOSSOM_LIGHT, dark: BLOSSOM_DARK },
 ];
 
 function hasPreset(id: string): boolean {
@@ -239,6 +291,10 @@ type ThemePayload = {
   skinId: string;
   backgroundImage: string;
   customSkin: QtSkin | null;
+  cardStyle?: QtCardStyle;
+  accentStyle?: QtAccentStyle;
+  coverRadius?: QtCoverRadius;
+  wallpaperOpacity?: QtWallpaperOpacity;
 };
 
 class ThemeStore {
@@ -246,6 +302,10 @@ class ThemeStore {
   dark: boolean = false;
   followSystem: boolean = true;
   skinId: string = "linen";
+  cardStyle: QtCardStyle = "flat";
+  accentStyle: QtAccentStyle = "skin";
+  coverRadius: QtCoverRadius = "sharp";
+  wallpaperOpacity: QtWallpaperOpacity = "medium";
   backgroundImage: string = "";
   customSkin: QtSkin | null = null;
   skin: QtSkin = cloneSkin(LINEN_LIGHT);
@@ -303,6 +363,28 @@ class ThemeStore {
     this.persist();
   }
 
+  setCardStyle(value: QtCardStyle): void {
+    this.cardStyle = value == "outlined" ? "outlined" : "flat";
+    this.persist();
+  }
+
+  setAccentStyle(value: QtAccentStyle): void {
+    this.accentStyle = value == "mono" || value == "crimson" || value == "brass" ? value : "skin";
+    this.resolveSkin();
+    this.persist();
+  }
+
+  setCoverRadius(value: QtCoverRadius): void {
+    this.coverRadius = value == "soft" ? "soft" : "sharp";
+    this.persist();
+  }
+
+  setWallpaperOpacity(value: QtWallpaperOpacity): void {
+    this.wallpaperOpacity = value == "light" || value == "strong" ? value : "medium";
+    this.resolveSkin();
+    this.persist();
+  }
+
   setBackgroundImage(url: string): void {
     this.backgroundImage = url.trim();
     this.resolveSkin();
@@ -325,6 +407,8 @@ class ThemeStore {
     custom.name = name.length > 0 ? name : "Custom";
     custom.description = "由你定义的专属皮肤";
     custom.accent = validString(accent, base.accent);
+    custom.onAccent = contrastOnAccent(custom.accent, this.dark);
+    custom.accentSoft = withAlpha(custom.accent, this.dark ? 0.20 : 0.12);
     custom.background = validString(background, base.background);
     custom.surface = validString(surface, base.surface);
     custom.text = validString(text, base.text);
@@ -334,12 +418,14 @@ class ThemeStore {
     custom.backgroundImage = "";
     this.customSkin = custom;
     this.skinId = "custom";
+    this.accentStyle = "skin";
     this.resolveSkin();
     this.persist();
   }
 
   resetSkin(): void {
     this.skinId = "linen";
+    this.accentStyle = "skin";
     this.customSkin = null;
     this.resolveSkin();
     this.persist();
@@ -349,6 +435,10 @@ class ThemeStore {
     this.mode = "system";
     this.followSystem = true;
     this.skinId = "linen";
+    this.cardStyle = "flat";
+    this.accentStyle = "skin";
+    this.coverRadius = "sharp";
+    this.wallpaperOpacity = "medium";
     this.backgroundImage = "";
     this.customSkin = null;
     this.syncSystemTheme();
@@ -422,6 +512,14 @@ class ThemeStore {
     if (savedId == "custom") this.skinId = "custom";
     else if (savedId != null && hasPreset(savedId)) this.skinId = savedId;
     else this.skinId = "linen";
+    const savedCardStyle = value.cardStyle as string | null;
+    this.cardStyle = savedCardStyle == "outlined" ? "outlined" : "flat";
+    const savedAccentStyle = value.accentStyle as string | null;
+    this.accentStyle = savedAccentStyle == "mono" || savedAccentStyle == "crimson" || savedAccentStyle == "brass" ? savedAccentStyle as QtAccentStyle : "skin";
+    const savedCoverRadius = value.coverRadius as string | null;
+    this.coverRadius = savedCoverRadius == "soft" ? "soft" : "sharp";
+    const savedOpacity = value.wallpaperOpacity as string | null;
+    this.wallpaperOpacity = savedOpacity == "light" || savedOpacity == "strong" ? savedOpacity as QtWallpaperOpacity : "medium";
     this.backgroundImage = validOptionalString(value.backgroundImage, "").trim();
     this.customSkin = validatedCustomSkin(value.customSkin, LINEN_LIGHT);
     if (this.skinId == "custom" && this.customSkin == null) this.skinId = "linen";
@@ -469,6 +567,24 @@ class ThemeStore {
 
   private resolveSkin(): void {
     const resolved = cloneSkin(this.resolvedBaseSkin());
+    if (this.accentStyle == "mono") {
+      resolved.accent = this.dark ? "#f3f1ec" : "#181715";
+      resolved.onAccent = this.dark ? "#121316" : "#f7f5f0";
+      resolved.accentSoft = withAlpha(resolved.accent, this.dark ? 0.16 : 0.09);
+    } else if (this.accentStyle == "crimson") {
+      resolved.accent = this.dark ? "#d64e54" : "#c43b41";
+      resolved.onAccent = "#ffffff";
+      resolved.accentSoft = withAlpha(resolved.accent, this.dark ? 0.20 : 0.12);
+    } else if (this.accentStyle == "brass") {
+      resolved.accent = this.dark ? "#d4a86a" : "#9b733e";
+      resolved.onAccent = this.dark ? "#15130f" : "#fbf9f5";
+      resolved.accentSoft = withAlpha(resolved.accent, this.dark ? 0.20 : 0.12);
+    }
+    if (this.wallpaperOpacity == "light") {
+      resolved.overlay = rewriteRgbaAlpha(resolved.overlay, this.dark ? 0.48 : 0.54);
+    } else if (this.wallpaperOpacity == "strong") {
+      resolved.overlay = rewriteRgbaAlpha(resolved.overlay, this.dark ? 0.86 : 0.88);
+    }
     resolved.backgroundImage = this.backgroundImage;
     resolved.icon = resolved.text;
     resolved.iconMuted = resolved.textMuted;
@@ -508,6 +624,10 @@ class ThemeStore {
       skinId: this.skinId,
       backgroundImage: this.backgroundImage,
       customSkin: this.customSkin,
+      cardStyle: this.cardStyle,
+      accentStyle: this.accentStyle,
+      coverRadius: this.coverRadius,
+      wallpaperOpacity: this.wallpaperOpacity,
     };
     try {
       uni.setStorageSync(THEME_V2_KEY, JSON.stringify(payload));
@@ -529,6 +649,21 @@ export function qtAccentRgba(skin: QtSkin, alpha: number): string {
 export function qtOnAccentRgba(skin: QtSkin, alpha: number): string {
   return withAlpha(skin.onAccent, alpha);
 }
+
+export function qtCoverRadiusPx(coverRadius?: QtCoverRadius | null, size: "sm" | "md" | "lg" = "md"): number {
+  const soft = coverRadius == "soft";
+  if (size == "sm") return soft ? 10 : 6;
+  if (size == "lg") return soft ? 18 : 12;
+  return soft ? 14 : 8;
+}
+
+export function qtCoverRadiusRpx(coverRadius?: QtCoverRadius | null, size: "sm" | "md" | "lg" = "md"): number {
+  const soft = coverRadius == "soft";
+  if (size == "sm") return soft ? 16 : 10;
+  if (size == "lg") return soft ? 32 : 20;
+  return soft ? 24 : 14;
+}
+
 export function useThemeStore(): ThemeStore {
   return theme;
 }

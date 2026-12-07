@@ -21,8 +21,15 @@ import { qtIsWide } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { logWarn } from "@/services/logger";
 
 const FONT_SCALE_KEY = "qt-ui-font-scale";
+const FONT_STYLE_KEY = "qt-ui-font-style";
+const FONT_CUSTOM_SOURCE_KEY = "qt-ui-font-custom-source";
+const FONT_CUSTOM_NAME_KEY = "qt-ui-font-custom-name";
+const BUILTIN_FONT_FAMILY = "QtStudioSans";
+const BUILTIN_FONT_SOURCE = "/static/fonts/qt-studio-sans.ttf";
+const CUSTOM_FONT_FAMILY = "QtCustomFont";
 
 export type QtFontTier = "tiny" | "small" | "normal" | "large" | "huge";
+export type QtFontStyle = "studio" | "system" | "light" | "serif" | "custom";
 
 export type QtFontTierPreset = {
   id: QtFontTier;
@@ -30,6 +37,24 @@ export type QtFontTierPreset = {
   description: string;
   scale: number;
 };
+
+export type QtFontStylePreset = {
+  id: QtFontStyle;
+  name: string;
+  description: string;
+  family: string;
+  sampleFamily: string;
+};
+
+export const QT_FONT_STYLES: QtFontStylePreset[] = [
+  { id: "studio", name: "雅致新黑", description: "内置静奢屏幕体", family: BUILTIN_FONT_FAMILY, sampleFamily: BUILTIN_FONT_FAMILY },
+  { id: "system", name: "系统黑体", description: "设备默认无衬线", family: "", sampleFamily: "" },
+  { id: "light", name: "轻盈细体", description: "通透现代感", family: "sans-serif-light", sampleFamily: "sans-serif-light" },
+  { id: "serif", name: "雅致宋体", description: "纸感编辑部", family: "serif", sampleFamily: "serif" },
+  { id: "custom", name: "自定义字体", description: "导入 TTF/OTF", family: CUSTOM_FONT_FAMILY, sampleFamily: CUSTOM_FONT_FAMILY },
+];
+
+const DEFAULT_FONT_STYLE: QtFontStyle = "studio";
 
 /**
  * 离散档位（用户 2026-10-11 重定标：把原先的 1.15「大」提升为新的「标准」基准）。
@@ -64,11 +89,62 @@ function defaultTier(): QtFontTierPreset {
   return QT_FONT_TIERS[0];
 }
 
+function fontStyleOf(id: string): QtFontStylePreset {
+  for (let i = 0; i < QT_FONT_STYLES.length; i++) {
+    if (QT_FONT_STYLES[i].id == id as QtFontStyle) return QT_FONT_STYLES[i];
+  }
+  return QT_FONT_STYLES[0];
+}
+
+export function isValidFontSource(source: string): boolean {
+  const clean = source.trim();
+  if (clean.length == 0) return false;
+  if (
+    clean.indexOf("'") >= 0 ||
+    clean.indexOf('"') >= 0 ||
+    clean.indexOf(")") >= 0 ||
+    clean.indexOf("\n") >= 0 ||
+    clean.indexOf("\r") >= 0
+  ) {
+    return false;
+  }
+  if (clean.startsWith("https://") || clean.startsWith("http://")) return clean.length > 10;
+  if (!clean.startsWith("/static/")) return false;
+  return clean.indexOf("..") < 0 && clean.indexOf("\\") < 0 && clean.length > 8;
+}
+
+function inferFontName(source: string): string {
+  let clean = source.trim();
+  const queryAt = clean.indexOf("?");
+  if (queryAt >= 0) clean = clean.substring(0, queryAt);
+  const slashAt = clean.lastIndexOf("/");
+  let tail = slashAt >= 0 ? clean.substring(slashAt + 1) : clean;
+  const dotAt = tail.lastIndexOf(".");
+  if (dotAt > 0) tail = tail.substring(0, dotAt);
+  tail = tail.trim();
+  if (tail.length == 0) return "自定义字体";
+  return tail.length > 24 ? tail.substring(0, 24) : tail;
+}
+
 class FontScaleStore {
   /** 当前档位 id */
   tier: QtFontTier = DEFAULT_TIER;
   /** 当前倍率（1.15 = 标准；随 setTier 联动更新） */
   scale: number = defaultTier().scale;
+  /** 当前字体风格 */
+  fontStyle: QtFontStyle = DEFAULT_FONT_STYLE;
+  /** 已保存的自定义字体路径（http(s) 或 /static/） */
+  customFontSource: string = "";
+  /** 自定义字体展示名 */
+  customFontName: string = "";
+  /** 内置默认字体是否已在当前会话 loadFontFace 成功（加载完成后再触发重绑） */
+  builtinFontLoaded: boolean = false;
+  /** 防止启动与回前台并发重复触发内置字体加载（避免 errCode 300001） */
+  private builtinFontLoading: boolean = false;
+  /** 自定义字体是否已在当前会话 loadFontFace 成功（鸿蒙需加载完成后再触发重绑） */
+  customFontLoaded: boolean = false;
+  /** 当前实际下发到 <text> 的单字族名；未注册内置/自定义字体或系统黑体时为空串 */
+  fontFamily: string = "";
   /** Presentation-only; phone font tier remains the stored preference. */
   tv: boolean = false;
 
@@ -80,6 +156,60 @@ class FontScaleStore {
       this.tier = DEFAULT_TIER;
       this.scale = defaultTier().scale;
     }
+    try {
+      const savedSource = uni.getStorageSync(FONT_CUSTOM_SOURCE_KEY) as string | null;
+      if (savedSource != null && isValidFontSource(savedSource)) {
+        this.customFontSource = savedSource.trim();
+      }
+      const savedName = uni.getStorageSync(FONT_CUSTOM_NAME_KEY) as string | null;
+      if (savedName != null && savedName.trim().length > 0) {
+        this.customFontName = savedName.trim();
+      }
+      const savedStyle = uni.getStorageSync(FONT_STYLE_KEY) as string | null;
+      if (savedStyle != null) {
+        this.fontStyle = fontStyleOf(savedStyle).id;
+      }
+    } catch (_) {
+      this.fontStyle = DEFAULT_FONT_STYLE;
+    }
+    this.refreshFontFamily();
+    if (this.fontStyle == "studio") {
+      this.ensureBuiltinFontLoaded();
+    }
+    if (this.fontStyle == "custom" && this.customFontSource.length > 0) {
+      this.loadCustomFont(this.customFontSource, this.customFontName);
+    }
+  }
+
+  ensureBuiltinFontLoaded(): Promise<string> {
+    if (this.builtinFontLoaded || this.builtinFontLoading) {
+      return Promise.resolve("");
+    }
+    this.builtinFontLoading = true;
+    return new Promise<string>((resolve) => {
+      try {
+        uni.loadFontFace({
+          global: true,
+          family: BUILTIN_FONT_FAMILY,
+          source: "url('" + BUILTIN_FONT_SOURCE + "')",
+          success: () => {
+            this.builtinFontLoading = false;
+            this.builtinFontLoaded = true;
+            this.refreshFontFamily();
+            resolve("");
+          },
+          fail: () => {
+            this.builtinFontLoading = false;
+            logWarn("FontScale", "内置字体加载失败: " + BUILTIN_FONT_SOURCE);
+            resolve("内置字体加载失败");
+          },
+        });
+      } catch (_) {
+        this.builtinFontLoading = false;
+        logWarn("FontScale", "当前运行环境不支持 loadFontFace");
+        resolve("当前运行环境暂不支持加载内置字体");
+      }
+    });
   }
 
   setTier(value: QtFontTier): void {
@@ -89,11 +219,118 @@ class FontScaleStore {
     this.persist();
   }
 
+  setFontStyle(value: QtFontStyle): void {
+    const preset = fontStyleOf(value as string);
+    this.fontStyle = preset.id;
+    this.refreshFontFamily();
+    this.persistStyle();
+    if (this.fontStyle == "studio" && !this.builtinFontLoaded) {
+      this.ensureBuiltinFontLoaded();
+    }
+    if (this.fontStyle == "custom" && this.customFontSource.length > 0 && !this.customFontLoaded) {
+      this.loadCustomFont(this.customFontSource, this.customFontName);
+    }
+  }
+
+  loadCustomFont(source: string, name?: string): Promise<string> {
+    const clean = source.trim();
+    if (!isValidFontSource(clean)) {
+      return Promise.resolve("仅支持 http(s) URL 或不含 .. 的 /static/ TTF/OTF 路径");
+    }
+    const resolvedName = name != null && name.trim().length > 0 ? name.trim() : inferFontName(clean);
+    return new Promise<string>((resolve) => {
+      try {
+        uni.loadFontFace({
+          global: true,
+          family: CUSTOM_FONT_FAMILY,
+          source: "url('" + clean + "')",
+          success: () => {
+            this.customFontSource = clean;
+            this.customFontName = resolvedName;
+            this.customFontLoaded = true;
+            this.fontStyle = "custom";
+            this.refreshFontFamily();
+            this.persistStyle();
+            this.persistCustomFont();
+            resolve("");
+          },
+          fail: () => {
+            logWarn("FontScale", "自定义字体加载失败: " + clean);
+            resolve("字体加载失败，请确认地址可访问且为 TTF/OTF 格式");
+          },
+        });
+      } catch (_) {
+        logWarn("FontScale", "当前运行环境不支持 loadFontFace");
+        resolve("当前运行环境暂不支持动态加载自定义字体");
+      }
+    });
+  }
+
+  clearCustomFont(): void {
+    this.customFontSource = "";
+    this.customFontName = "";
+    this.customFontLoaded = false;
+    if (this.fontStyle == "custom") {
+      this.fontStyle = DEFAULT_FONT_STYLE;
+    }
+    this.refreshFontFamily();
+    this.persistStyle();
+    this.persistCustomFont();
+    if (this.fontStyle == "studio" && !this.builtinFontLoaded) {
+      this.ensureBuiltinFontLoaded();
+    }
+  }
+
+  resetAll(): void {
+    this.tier = DEFAULT_TIER;
+    this.scale = defaultTier().scale;
+    this.fontStyle = DEFAULT_FONT_STYLE;
+    this.customFontSource = "";
+    this.customFontName = "";
+    this.customFontLoaded = false;
+    this.refreshFontFamily();
+    this.persist();
+    this.persistStyle();
+    this.persistCustomFont();
+    if (!this.builtinFontLoaded) {
+      this.ensureBuiltinFontLoaded();
+    }
+  }
+
+  private refreshFontFamily(): void {
+    if (this.fontStyle == "studio") {
+      this.fontFamily = this.builtinFontLoaded ? BUILTIN_FONT_FAMILY : "";
+      return;
+    }
+    if (this.fontStyle == "custom") {
+      this.fontFamily = this.customFontLoaded ? CUSTOM_FONT_FAMILY : "";
+      return;
+    }
+    this.fontFamily = fontStyleOf(this.fontStyle).family;
+  }
+
   private persist(): void {
     try {
       uni.setStorageSync(FONT_SCALE_KEY, this.tier);
     } catch (_) {
       logWarn("FontScale", "字号档位持久化失败（本次已生效，重启后回默认）");
+    }
+  }
+
+  private persistStyle(): void {
+    try {
+      uni.setStorageSync(FONT_STYLE_KEY, this.fontStyle);
+    } catch (_) {
+      logWarn("FontScale", "字体风格持久化失败（本次已生效，重启后回默认）");
+    }
+  }
+
+  private persistCustomFont(): void {
+    try {
+      uni.setStorageSync(FONT_CUSTOM_SOURCE_KEY, this.customFontSource);
+      uni.setStorageSync(FONT_CUSTOM_NAME_KEY, this.customFontName);
+    } catch (_) {
+      logWarn("FontScale", "自定义字体路径持久化失败（本次已生效，重启后回默认）");
     }
   }
 }
@@ -106,6 +343,11 @@ export function useFontScaleStore(): FontScaleStore {
 export function setQtTvFontPresentation(enabled: boolean): void { fontScale.tv = enabled; }
 export function qtFontValuePx(basePx: number): number { return scaledPx(basePx); }
 
+export function qtFontFamilyStyle(): string {
+  const family = fontScale.fontFamily;
+  return family != null && family.length > 0 ? "font-family:" + family + ";" : "";
+}
+
 /**
  * 生成「rpx 基准字号 x 全局倍率」的内联字号样式串（Vapor 只能这样逐节点绑）。
  * 有 -wide px 覆盖的节点不要用这个，改用 qtFontPx / qtFontRpx 手动分支。
@@ -113,12 +355,12 @@ export function qtFontValuePx(basePx: number): number { return scaledPx(basePx);
  */
 export function qtFont(baseRpx: number): string {
   if (fontScale.tv) return qtFontPx(baseRpx / 2);
-  return "font-size:" + scaledRpx(baseRpx) + "rpx;";
+  return "font-size:" + scaledRpx(baseRpx) + "rpx;" + qtFontFamilyStyle();
 }
 
 /** 生成「px 基准字号 x 全局倍率」的内联字号样式串（宽屏 -wide 覆盖用） */
 export function qtFontPx(basePx: number): string {
-  return "font-size:" + scaledPx(basePx) + "px;";
+  return "font-size:" + scaledPx(basePx) + "px;" + qtFontFamilyStyle();
 }
 /** 生成「rpx 基准字号 x 全局倍率」的内联字号样式串（竖屏用，px 覆盖交给调用方分支） */
 export function qtFontRpx(baseRpx: number): string {
