@@ -37,6 +37,7 @@ import { qtShowToast } from "@/services/toast";
 import { qtConfirm } from "@/services/confirm";
 import { qtShowActionSheet } from "@/services/action-sheet";
 import { setSourcePlayQuality, sourcePlayQualityOf, sourceDownloadQualityOf } from "@/services/source-quality";
+import { currentNetworkKind, NETWORK_ONLINE_EVENT } from "@/services/network-kind";
 import { useDownloadsStore } from "@/stores/downloads";
 import { useLyricOffsetStore } from "@/stores/lyric-offset";
 
@@ -389,6 +390,10 @@ class PlayerStore {
   private stallRetry = 0;
   /** 熔断自愈的探测计时器（null = 没有在探测） */
   private recoverTimer: number | null = null;
+  /** 弱网退避重试计时器（null = 当前无挂起的退避重试） */
+  private stallRetryTimer: number | null = null;
+  /** 硬件解码异常（MediaCodec 4001–4004）已触发过软解降级的曲目 mediaId，防止死循环 */
+  private swFallbackMid = "";
   /** 最近一次「用户主动暂停」的时间戳（0 = 没有未消化的暂停意图）。
       弱网退避重试与熔断自愈靠它区分「系统自动停下」与「用户明确不想听」：
       用户暂停后到点不强行拉起播放。恢复播放（play/ensurePlayback/toggle）时清零。
@@ -459,11 +464,14 @@ class PlayerStore {
           return;
         }
         if (!this.playing) {
+          if (this.current == null) return;
           // 自愈探测：store 认为暂停、底层却还在走（播放事件丢失/状态竞争会让两边
-          // 脱钩，表现就是「通知栏在播、播放页暂停且进度冻结在 0」）。每秒读一次
-          // 底层位置，位置在前进且底层加载的正是当前这首歌，就按底层为准拉回状态。
+          // 脱钩，表现就是「通知栏在播、播放页暂停且进度冻结在 0」）。刚暂停 3 秒内
+          // 每秒读一次底层位置，稳态暂停后降至每 3 秒一次以减少空闲 JNI 轮询。
           // 真暂停时位置不走，不会误判；stop 之后 loadedUrl 为空，探测自然失效。
-          if (now - this.idleProbeAt >= 1000) {
+          const probeInterval =
+            this.pauseIntentAt > 0 && now - this.pauseIntentAt > 3000 ? 3000 : 1000;
+          if (now - this.idleProbeAt >= probeInterval) {
             this.idleProbeAt = now;
             // 身份对账用 mediaId：队列在 media3 上，条目地址是懒解析的占位符，
             // 比地址没有意义，比「时间线当前条目是不是这首歌」（stop 后为空串，探测自然失效）
@@ -508,16 +516,17 @@ class PlayerStore {
         const inPlayGrace =
           resolving ||
           (this.playRequestedAt > 0 && now - this.playRequestedAt < PLAY_START_GRACE_MS);
-        if (audioPlayer.isNativeIntendingToPlay()) {
+        const nativeIntending = audioPlayer.isNativeIntendingToPlay();
+        if (nativeIntending) {
           // 底层已经真正置起播意图：宽限使命完成，清掉以免长期压制对账
           this.playRequestedAt = 0;
           this.resolveInFlightMid = "";
         }
         if (
           !inPlayGrace &&
+          !nativeIntending &&
           curMid.length > 0 &&
-          audioPlayer.currentMediaId() == curMid &&
-          !audioPlayer.isNativeIntendingToPlay()
+          audioPlayer.currentMediaId() == curMid
         ) {
           this.activeProbeMisses++;
           if (this.activeProbeMisses >= 3) {
@@ -587,9 +596,13 @@ class PlayerStore {
         // 基准必须是「当前 UI 进度」而不能只是 markValue：原来 est = markValue + min(elapsed, 0.5)
         // 被钳死在 markValue+0.5，一旦 this.progress 已经超过它，下面那句「只进不退」就把进度
         // 永久冻住 —— 进度条不动、当前句不再高亮、列表不滚动、桌面歌词也不换行（真机复现：微光）。
+        // 起播/解析宽限期或底层未意图播放时不外推，避免缓冲/取链期间进度条虚跑。
+        if (inPlayGrace || !nativeIntending) return;
+        const rate = audioPlayer.rate > 0 ? audioPlayer.rate : 1.0;
         if (tickElapsed > 0.25) tickElapsed = 0.25;
-        let elapsed = (now - this.markAt) / 1000;
-        if (elapsed > 0.5) elapsed = 0.5;
+        tickElapsed *= rate;
+        let elapsed = ((now - this.markAt) / 1000) * rate;
+        if (elapsed > 0.5 * rate) elapsed = 0.5 * rate;
         let est = this.markValue + elapsed;
         if (est < this.progress + tickElapsed) est = this.progress + tickElapsed;
         if (this.duration > 0 && est > this.duration) est = this.duration;
@@ -749,9 +762,9 @@ class PlayerStore {
         this.finishListenSession();
         this.next(true);
       },
-      () => {
+      (message: string) => {
         // 播放出错：有限次自动切歌，避免死循环刷日志
-        this.handlePlaybackError();
+        this.handlePlaybackError(message);
       },
       (playing: boolean) => {
         if (playing) this.pauseIntentAt = 0;
@@ -809,7 +822,8 @@ class PlayerStore {
         audioPlayer.resolveFail(mediaId, dlnaGeneration, requestId);
         return;
       }
-      if (refresh) musicApi.invalidatePlayUrl(song, this.quality);
+      const reqQuality = typeof this.effQualityOf == "function" ? this.effQualityOf(song) : this.quality;
+      if (refresh) musicApi.invalidatePlayUrl(song, reqQuality);
       // 取链请求到达 = 原生正处在「懒解析窗口」：此刻底层尚未置起播意图，
       // 向下对账探针必须继续放行。除了续期宽限，还标记「解析在飞」——地址没回来
       // 底层根本不可能起播，弱网取链超过固定宽限窗也不会被误拉平成暂停。
@@ -875,7 +889,7 @@ class PlayerStore {
               // 取链慢时 playRequestedAt 可能已过期：这里以「交地址给底层」为新起点
               // 重置宽限，否则解析完到 prepared 之间那段仍会被误判成真暂停
               if (this.playing) this.playRequestedAt = Date.now();
-              audioPlayer.resolveDone(mediaId, res.url, dlnaGeneration, musicApi.playRefererOf(song, this.quality), requestId);
+              audioPlayer.resolveDone(mediaId, res.url, dlnaGeneration, musicApi.playRefererOf(song, reqQuality), requestId);
             } else {
               audioPlayer.resolveFail(mediaId, dlnaGeneration, requestId);
             }
@@ -934,6 +948,11 @@ class PlayerStore {
     audioPlayer.onResolveRequest((mediaId: string, requestId: string): void => resolveRequestedUrl(mediaId, 0, false, requestId));
     audioPlayer.onDlnaResolveRequest((mediaId: string, generation: number, refresh: boolean): void => resolveRequestedUrl(mediaId, generation, refresh, ""));
     uni.$on(SOURCE_POLICY_CHANGED_EVENT, () => { audioPlayer.invalidateSourcePolicy(); });
+    // 启动网络监听：断网恢复在线后，立即撤销弱网退避/熔断等待并重连当前曲
+    currentNetworkKind();
+    uni.$on(NETWORK_ONLINE_EVENT, () => {
+      this.onNetworkOnline();
+    });
     // 原生自动衔接下一首（时间线顺序）/媒体键切歌后对账：换 current、记历史、
     // 刷新歌词与封面。睡眠定时「当前歌播完停止」也在这里落地 —— 懒解析窗口里
     // 原生切歌无声，这里立即停播退出，听感就是「这首歌放完就停」。
@@ -1387,6 +1406,7 @@ class PlayerStore {
     // 每次播放请求递增；下面快路的 await 之后只认「我还是最新那次」
     this.playSeq += 1;
     const playSeq = this.playSeq;
+    this.clearStallRetryTimer();
     // 用户手动发起的播放（点歌/播放全部/手动切歌/按播放续播）重开自动切歌熔断
     if (!auto) {
       this.autoNext = true;
@@ -2460,6 +2480,7 @@ class PlayerStore {
     // Sleep stop releases the clock while retaining the track for explicit resume.
     this.startProgressClock();
     // 手动按播放 = 明确意图：重开自动切歌熔断，消化掉之前的暂停意图
+    this.clearStallRetryTimer();
     this.autoNext = true;
     this.failStreak = 0;
     this.stallRetry = 0;
@@ -2490,6 +2511,7 @@ class PlayerStore {
       this.ensurePlayback();
     } else {
       this.playSeq++;
+      this.clearStallRetryTimer();
       this.pauseIntentAt = Date.now();
       this.playRequestedAt = 0;
       // 明确暂停：在飞的取链不再具有「即将起播」含义，连同标记一起撤掉
@@ -2501,6 +2523,7 @@ class PlayerStore {
 
   pause(): void {
     this.playSeq++;
+    this.clearStallRetryTimer();
     this.listenSession.resetSample();
     if (this.current == null) return;
     this.playing = false;
@@ -2534,6 +2557,12 @@ class PlayerStore {
   stop(): void {
     if (this.radioActive) this.endRadio(false);
     this.playSeq++;
+    this.clearStallRetryTimer();
+    if (this.recoverTimer != null) {
+      clearTimeout(this.recoverTimer);
+      this.recoverTimer = null;
+    }
+    this.swFallbackMid = "";
     this.listenSession.start("");
     this.stopProgressClock();
     this.current = null;
@@ -2559,6 +2588,7 @@ class PlayerStore {
   stopForExit(): void {
     this.playSeq++;
     this.pauseIntentAt = Date.now();
+    this.clearStallRetryTimer();
     if (this.recoverTimer != null) {
       clearTimeout(this.recoverTimer);
       this.recoverTimer = null;
@@ -2765,6 +2795,12 @@ class PlayerStore {
     }
     this.listenSession.start(mediaId);
     logMsg("[QT Media] 原生切歌 → " + mediaId);
+    if (this.swFallbackMid != null && this.swFallbackMid.length > 0 && this.swFallbackMid != mediaId) {
+      this.swFallbackMid = "";
+      if (typeof audioPlayer.clearTransientSoftwareDecoder == "function") {
+        audioPlayer.clearTransientSoftwareDecoder();
+      }
+    }
     this.current = song;
     this.playing = true;
     // 同 play()：原生自动衔接下一首也丢掉上一首的地址展示副本（纯展示用，见 resolvedUrlMap）
@@ -2835,9 +2871,8 @@ class PlayerStore {
         key
     );
     // 先停掉在途读取（循环重启时原生可能正在重读坏缓存），再精准清这一首的
-    // 缓存分片；refetchAndReplay 内部会作废地址缓存（invalidatePlayUrl）
+    // 缓存分片；refetchAndReplay 内部会清理磁盘分片并作废地址缓存
     audioPlayer.pause();
-    audioPlayer.evictSongCache(this.mediaIdOf(song));
     this.refetchAndReplay(song);
     return true;
   }
@@ -2852,7 +2887,49 @@ class PlayerStore {
    * 2. 内容失败且该曲还没重取过：作废地址重取一次（签名 URL 过期是常见原因）。
    * 3. 仍失败：进失败处理（自动下一首标识开着就切下一首，连续 5 首熔断 + 通知栏）。
    */
-  private handlePlaybackError(): void {
+  private clearStallRetryTimer(): void {
+    const timer = this.stallRetryTimer;
+    if (timer != null) {
+      clearTimeout(timer);
+      this.stallRetryTimer = null;
+    }
+  }
+
+  private parseNativeErrorCode(message: string): number {
+    if (message == null || message.length == 0) return 0;
+    const marker = "errorCode=";
+    const idx = message.indexOf(marker);
+    if (idx < 0) return 0;
+    const parsed = parseInt(message.substring(idx + marker.length), 10);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  /** 网络从离线切回在线：仅当处于弱网退避或熔断恢复等待且用户未主动暂停时，立即重连当前曲 */
+  private onNetworkOnline(): void {
+    const song = this.current;
+    if (song == null || this.pauseIntentAt > 0) return;
+    const waitingBackoff = this.stallRetryTimer != null;
+    const waitingRecovery = !this.playing && (this.recoverTimer != null || this.stallRetry > 0 || !this.autoNext);
+    if (!waitingBackoff && !waitingRecovery) return;
+    if (this.recoverTimer != null) {
+      clearTimeout(this.recoverTimer);
+      this.recoverTimer = null;
+    }
+    this.clearStallRetryTimer();
+    this.autoNext = true;
+    this.failStreak = 0;
+    this.stallRetry = 0;
+    this.urlRetryKey = "";
+    this.stalledMap.clear();
+    logMsg("[QT Player] 网络已恢复，立即重连播放：" + this.mediaIdOf(song));
+    this.playing = true;
+    this.markProgress(this.progress);
+    this.seekFreezeUntil = Date.now() + 800;
+    this.pushTimeline(song, this.progress);
+    this.persist();
+  }
+
+  private handlePlaybackError(message: string = ""): void {
     // A late native failure cannot undo an explicit pause or sleep stop.
     if (!this.playing && this.pauseIntentAt > 0) return;
     this.listenSession.resetSample();
@@ -2863,9 +2940,36 @@ class PlayerStore {
       qtShowToast({ title: policyError, icon: "none" });
       return;
     }
-    // ① 弱网：原地重试，不动熔断计数
-    if (song != null && this.isStalled(song)) {
+    const errCode = this.parseNativeErrorCode(message);
+    const errLower = message != null ? message.toLowerCase() : "";
+    const isNativeNetError =
+      errCode == 2001 ||
+      errCode == 2002 ||
+      errLower.indexOf("network") >= 0 ||
+      (message != null && message.indexOf("缓冲超时") >= 0);
+    // ① 弱网（取链超时或底层明确报网络连接/超时/缓冲超时）：原地重试，不动熔断计数
+    if (song != null && (this.isStalled(song) || isNativeNetError)) {
       this.retryStalled(song);
+      return;
+    }
+    // ② Android 硬件解码器初始化/解码异常（4001–4004）：当前曲自动切软解重播一次
+    if (
+      song != null &&
+      errCode >= 4001 &&
+      errCode <= 4004 &&
+      !audioPlayer.preferSoftwareDecoder &&
+      (typeof audioPlayer.activateTransientSoftwareDecoder == "function" || typeof audioPlayer.setPreferSoftwareDecoder == "function") &&
+      this.swFallbackMid != this.mediaIdOf(song)
+    ) {
+      const mid = this.mediaIdOf(song);
+      this.swFallbackMid = mid;
+      logMsg("[QT Player] 硬件解码异常（errorCode=" + errCode + "），自动切换软件解码重试：" + mid);
+      if (typeof audioPlayer.activateTransientSoftwareDecoder == "function") {
+        audioPlayer.activateTransientSoftwareDecoder();
+      } else {
+        audioPlayer.setPreferSoftwareDecoder(true);
+      }
+      this.refetchAndReplay(song);
       return;
     }
     if (song != null && this.localFirstUsed.has(this.mediaIdOf(song))) {
@@ -2996,7 +3100,9 @@ class PlayerStore {
     );
     const scheduledAt = Date.now();
     const revision = this.playSeq;
-    setTimeout(() => {
+    this.clearStallRetryTimer();
+    this.stallRetryTimer = setTimeout(() => {
+      this.stallRetryTimer = null;
       if (revision != this.playSeq) return;
       // 期间用户可能已切歌：只在仍是当前曲时才重推
       const cur = this.current;
@@ -3014,7 +3120,7 @@ class PlayerStore {
       this.seekFreezeUntil = Date.now() + 800;
       this.pushTimeline(song, resumeAt);
       this.persist();
-    }, delay);
+    }, delay) as number;
   }
 
   /**
@@ -3117,6 +3223,8 @@ class PlayerStore {
     logMsg(
       "[QT Player] 播放地址可能已失效，重新获取：" + song.platform + ":" + song.id
     );
+    // 先精准清除该曲磁盘缓存分片，避免坏分片/截断缓存再次命中
+    audioPlayer.evictSongCache(this.mediaIdOf(song));
     // 先作废该歌曲的地址缓存，否则重解析时 playUrl 会把刚失败的同一条 URL 再返回一次
     musicApi.invalidatePlayUrl(song, this.effQualityOf(song));
     // 重推时间线重新定位：条目加载那一刻再次触发懒解析（缓存已作废 → 拿新地址）。

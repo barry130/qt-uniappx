@@ -1,6 +1,6 @@
 import type { Song } from "@/types/music";
 // #ifdef APP-ANDROID
-import { audioSetPitch } from "@/uni_modules/qt-audio-player";
+import { audioSetPitch, audioSetReplayGainEnabled } from "@/uni_modules/qt-audio-player";
 // #endif
 import { logInfo, logErrV, logWarnV } from "@/services/logger";
 // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
@@ -8,7 +8,10 @@ import { audioDlnaActive, audioDlnaState, audioDlnaOnResolveRequest, audioDlnaRe
 // #endif
 import type { AudioDlnaResolveCallback, AudioDlnaState } from "@/uni_modules/qt-audio-player";
 // #ifdef APP-IOS
-import { audioEffectsSupported, audioSetResolveReferer } from "@/uni_modules/qt-audio-player";
+import { audioEffectsSupported } from "@/uni_modules/qt-audio-player";
+// #endif
+// #ifdef APP-ANDROID || APP-IOS
+import { audioSetResolveReferer } from "@/uni_modules/qt-audio-player";
 // #endif
 // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 // 原生后台播放器：
@@ -82,7 +85,7 @@ import { qtShowToast } from "@/services/toast";
 
 type TimeListener = (time: number, duration: number) => void;
 type EndListener = () => void;
-type ErrorListener = () => void;
+type ErrorListener = (message: string) => void;
 type PlayStateListener = (playing: boolean) => void;
 
 const RATE_KEY = "qt-playback-rate";
@@ -128,6 +131,7 @@ const PREFER_SOFTWARE_KEY = "qt-audio-prefer-software-decoder";
 const ENHANCE_KEY = "qt-audio-enhance";
 const ENHANCE_GAIN_KEY = "qt-audio-enhance-gain";
 const ENHANCE_GAIN_DEFAULT_MB = 300;
+const REPLAY_GAIN_KEY = "qt-audio-replay-gain";
 /** 用户音量（0–1，字符串存储）与静音开关（"1"/"0"）。静音独立存，不覆盖音量值 */
 const VOLUME_KEY = "qt-playback-volume";
 const MUTED_KEY = "qt-playback-muted";
@@ -157,17 +161,18 @@ export type AudioCapabilities = {
   floatOutput: boolean;
   softwareDecoder: boolean;
   volumeEnhancement: boolean;
+  replayGain: boolean;
 };
 
 export function audioCapabilities(): AudioCapabilities {
-  const unsupported: AudioCapabilities = { pitch: false, equalizer: false, outputEffects: false, floatOutput: false, softwareDecoder: false, volumeEnhancement: false };
+  const unsupported: AudioCapabilities = { pitch: false, equalizer: false, outputEffects: false, floatOutput: false, softwareDecoder: false, volumeEnhancement: false, replayGain: false };
   // #ifdef APP-ANDROID
   if (audioDlnaActive()) return unsupported;
-  return { pitch: true, equalizer: true, outputEffects: true, floatOutput: true, softwareDecoder: true, volumeEnhancement: true };
+  return { pitch: true, equalizer: true, outputEffects: true, floatOutput: true, softwareDecoder: true, volumeEnhancement: true, replayGain: true };
   // #endif
   // #ifdef APP-IOS
   const effects = !audioDlnaActive() && audioEffectsSupported();
-  return { pitch: false, equalizer: effects, outputEffects: effects, floatOutput: false, softwareDecoder: false, volumeEnhancement: effects };
+  return { pitch: false, equalizer: effects, outputEffects: effects, floatOutput: false, softwareDecoder: false, volumeEnhancement: effects, replayGain: false };
   // #endif
   // #ifndef APP-ANDROID
   // #ifndef APP-IOS
@@ -212,8 +217,10 @@ export class AudioPlayer {
   /** 输出通道/解码方式/音量增强（默认全关，等同改动前行为），启动时从持久化恢复 */
   floatOutput = false;
   preferSoftwareDecoder = false;
+  private transientSoftwareDecoder = false;
   enhanceEnabled = false;
   enhanceGainMb = ENHANCE_GAIN_DEFAULT_MB;
+  replayGainEnabled = false;
 
   // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
   /** 原生回调是否已绑定（模块级回调全局，绑定一次即可；重复绑定覆盖也无害） */
@@ -489,7 +496,7 @@ export class AudioPlayer {
       this.publishCapabilities();
       // 原生播放器报错：用户报障「点了没声音」时，这里是唯一能说明原因的地方
       logErrV("QT Audio", "原生播放错误", message);
-      if (this.onError != null) this.onError();
+      if (this.onError != null) this.onError(message);
     });
     audioOnNext(() => {
       logInfo("QT Audio", "onNext from notification");
@@ -515,7 +522,14 @@ export class AudioPlayer {
 
   private publishCapabilities(): void {
     const capabilities = audioCapabilities();
-    const key = JSON.stringify(capabilities);
+    const key =
+      (capabilities.pitch ? "1" : "0") +
+      (capabilities.equalizer ? "1" : "0") +
+      (capabilities.outputEffects ? "1" : "0") +
+      (capabilities.floatOutput ? "1" : "0") +
+      (capabilities.softwareDecoder ? "1" : "0") +
+      (capabilities.volumeEnhancement ? "1" : "0") +
+      (capabilities.replayGain ? "1" : "0");
     if (key == this.lastCapabilities) return;
     this.lastCapabilities = key;
     uni.$emit(PLAYER_CAPABILITIES_CHANGED_EVENT);
@@ -536,7 +550,7 @@ export class AudioPlayer {
     });
     audio.onError((error) => {
       logErrV("QT Audio", "InnerAudioContext 播放错误", error);
-      if (this.onError != null) this.onError();
+      if (this.onError != null) this.onError(error != null ? String(error) : "");
     });
     audio.onPlay(() => {
       if (this.onState != null) this.onState(true);
@@ -574,7 +588,6 @@ export class AudioPlayer {
 
   currentTime(): number {
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
-    this.ensureNativeBound();
     return audioGetCurrentTime();
     // #endif
     // #ifndef APP-ANDROID
@@ -604,7 +617,7 @@ export class AudioPlayer {
       // 这里只弹个提示的话，播完的自动切歌就断死在这一步。交给错误回调走
       // 「重取地址 → 有限次自动切歌 → 超限暂停提示」的既有流程。
       qtShowToast({ title: "该歌曲暂无播放地址", icon: "none" });
-      if (this.onError != null) this.onError();
+      if (this.onError != null) this.onError("");
       return;
     }
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
@@ -722,6 +735,22 @@ export class AudioPlayer {
     // #endif
   }
 
+  /** 拖动滑杆时实时预览 5 段增益（仅下发 64-bit DSP 线性渐变，松手再持久化落库） */
+  previewEqualizerBands(levels: number[]): void {
+    const next: number[] = [0, 0, 0, 0, 0];
+    for (let i = 0; i < 5; i++) {
+      let v = i < levels.length ? levels[i] : 0;
+      if (!(v >= -12)) v = -12;
+      else if (v > 12) v = 12;
+      next[i] = Math.round(v);
+    }
+    this.eqBands = next;
+    // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+    this.ensureNativeBound();
+    audioSetEqualizerBands(next);
+    // #endif
+  }
+
   /** 启动时恢复 EQ 持久化配置并下发（原生侧惰性挂载） */
   private restoreEqSettings(): void {
     try {
@@ -770,6 +799,7 @@ export class AudioPlayer {
   /** 软解优先：持久化 + 下发原生（同上，播放中不打断） */
   setPreferSoftwareDecoder(on: boolean): void {
     this.preferSoftwareDecoder = on;
+    this.transientSoftwareDecoder = false;
     try {
       uni.setStorageSync(PREFER_SOFTWARE_KEY, on ? "1" : "0");
     } catch (_) {
@@ -778,6 +808,25 @@ export class AudioPlayer {
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
     this.ensureNativeBound();
     audioSetPreferSoftwareDecoder(on);
+    // #endif
+  }
+
+  /** 单曲硬解异常时的临时软解兜底：仅下发原生，不篡改用户持久化的软硬解偏好 */
+  activateTransientSoftwareDecoder(): void {
+    this.transientSoftwareDecoder = true;
+    // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+    this.ensureNativeBound();
+    audioSetPreferSoftwareDecoder(true);
+    // #endif
+  }
+
+  /** 离开异常曲目或停播后恢复用户原本的软硬解偏好 */
+  clearTransientSoftwareDecoder(): void {
+    if (!this.transientSoftwareDecoder) return;
+    this.transientSoftwareDecoder = false;
+    // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+    this.ensureNativeBound();
+    audioSetPreferSoftwareDecoder(this.preferSoftwareDecoder);
     // #endif
   }
 
@@ -814,6 +863,24 @@ export class AudioPlayer {
     // #endif
   }
 
+  /** 响度均衡（ReplayGain / Opus R128）：持久化 + 即时下发 64-bit DSP */
+  setReplayGainEnabled(on: boolean): void {
+    this.replayGainEnabled = on;
+    try {
+      uni.setStorageSync(REPLAY_GAIN_KEY, on ? "1" : "0");
+    } catch (_) {
+      logWarnV("QT Audio", "响度均衡开关持久化失败（本次已生效，重启后回默认）", "");
+    }
+    // #ifdef APP-ANDROID
+    this.ensureNativeBound();
+    try {
+      audioSetReplayGainEnabled(on);
+    } catch (_) {
+      // 静默：旧自定义基座尚未重编新增导出时降级跳过
+    }
+    // #endif
+  }
+
   /**
    * 启动时恢复输出通道/解码方式/音量增强并下发。
    * 顺序要紧：三项都要在**首次构建播放器之前**下发，否则首播用的是旧参数
@@ -845,12 +912,25 @@ export class AudioPlayer {
     } catch (_) {
       // 静默：增益存档损坏按默认 +3dB 处理
     }
+    try {
+      const raw = uni.getStorageSync(REPLAY_GAIN_KEY) as string;
+      this.replayGainEnabled = raw == "1";
+    } catch (_) {
+      // 静默：读不到响度均衡存档按关闭处理
+    }
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
     this.ensureNativeBound();
     audioSetFloatOutput(this.floatOutput);
     audioSetPreferSoftwareDecoder(this.preferSoftwareDecoder);
     audioSetEnhanceGain(this.enhanceGainMb);
     audioSetEnhanceEnabled(this.enhanceEnabled);
+    // #endif
+    // #ifdef APP-ANDROID
+    try {
+      audioSetReplayGainEnabled(this.replayGainEnabled);
+    } catch (_) {
+      // 静默：旧自定义基座尚未重编新增导出时降级跳过
+    }
     // #endif
   }
 
@@ -939,7 +1019,6 @@ export class AudioPlayer {
    */
   isNativeIntendingToPlay(): boolean {
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
-    this.ensureNativeBound();
     return audioIsIntendingToPlay();
     // #endif
     // #ifndef APP-ANDROID
@@ -957,6 +1036,7 @@ export class AudioPlayer {
     this.fallbackItems = [];
     this.fallbackIndex = -1;
     this.fallbackAutoPlay = false;
+    this.clearTransientSoftwareDecoder();
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
     this.ensureNativeBound();
     audioStop();
@@ -1056,7 +1136,7 @@ export class AudioPlayer {
     this.getManager().stop();
     if (item.uri.startsWith("qt-resolve://")) {
       if (this.resolveCb != null) this.resolveCb(item.mediaId, this.fallbackRevision.toString());
-      else if (this.onError != null) this.onError();
+      else if (this.onError != null) this.onError("");
     } else this.commitFallbackUrl(item.mediaId, item.uri);
   }
 
@@ -1097,7 +1177,6 @@ export class AudioPlayer {
   /** 当前条目 mediaId（空串 = 无）：对账探针用它核对「底层加载的是不是这首歌」 */
   currentMediaId(): string {
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
-    this.ensureNativeBound();
     return audioCurrentMediaId();
     // #endif
     // #ifndef APP-ANDROID
@@ -1191,7 +1270,7 @@ export class AudioPlayer {
     if (dlnaGeneration > 0) { audioDlnaResolveDone(mediaId, this.toPlayableUrl(url), referer, dlnaGeneration); return; }
     if (audioDlnaActive()) return;
     // #endif
-    // #ifdef APP-IOS
+    // #ifdef APP-ANDROID || APP-IOS
     audioSetResolveReferer(mediaId, referer, requestId);
     // #endif
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
@@ -1218,7 +1297,7 @@ export class AudioPlayer {
     // #ifndef APP-ANDROID
     // #ifndef APP-HARMONY
     // #ifndef APP-IOS
-    if (requestId == this.fallbackRevision.toString() && this.currentMediaId() == mediaId && this.onError != null) this.onError();
+    if (requestId == this.fallbackRevision.toString() && this.currentMediaId() == mediaId && this.onError != null) this.onError("");
     // #endif
     // #endif
     // #endif

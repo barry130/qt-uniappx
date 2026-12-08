@@ -9,15 +9,25 @@ export const NETWORK_KIND_WIFI = "wifi";
 export const NETWORK_KIND_CELLULAR = "cellular";
 /** 当前网络面别变化后广播；source-quality 转译成音质表变化事件，菜单/卡片刷新 */
 export const NETWORK_KIND_CHANGED_EVENT = "qt-network-kind-changed";
+/** 网络从离线（none）恢复为在线时广播，供播放器即时重连弱网退避/熔断曲目 */
+export const NETWORK_ONLINE_EVENT = "qt-network-online";
 
 let cachedKind = NETWORK_KIND_CELLULAR;
+let cachedOnline = true;
 let watching = false;
 
 function applyType(networkType: string): void {
+  const nextOnline = networkType != "none" && networkType.length > 0;
+  const cameOnline = !cachedOnline && nextOnline;
+  cachedOnline = nextOnline;
   const next = networkType == NETWORK_KIND_WIFI ? NETWORK_KIND_WIFI : NETWORK_KIND_CELLULAR;
-  if (next == cachedKind) return;
-  cachedKind = next;
-  uni.$emit(NETWORK_KIND_CHANGED_EVENT);
+  if (next != cachedKind) {
+    cachedKind = next;
+    uni.$emit(NETWORK_KIND_CHANGED_EVENT);
+  }
+  if (cameOnline) {
+    uni.$emit(NETWORK_ONLINE_EVENT);
+  }
 }
 
 /**
@@ -28,14 +38,22 @@ function applyType(networkType: string): void {
 export function currentNetworkKind(): string {
   if (!watching) {
     watching = true;
-    uni.getNetworkType({
-      success: (res) => {
+    try {
+      uni.getNetworkType({
+        success: (res) => {
+          applyType(res.networkType);
+        },
+      });
+    } catch (_) {
+      // 静默：宿主环境或精简运行边界未提供网络探测接口时保持保守口径
+    }
+    try {
+      uni.onNetworkStatusChange((res) => {
         applyType(res.networkType);
-      },
-    });
-    uni.onNetworkStatusChange((res) => {
-      applyType(res.networkType);
-    });
+      });
+    } catch (_) {
+      // 静默：宿主环境或精简运行边界未提供网络状态监听时保持保守口径
+    }
   }
   return cachedKind;
 }

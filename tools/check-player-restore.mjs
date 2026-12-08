@@ -35,6 +35,7 @@ function fixture() {
     collectionStorageKey: key => key, prepareCollectionStorage: noop,
     likeSync: () => ({ load: noop }), generateGlobalPid: () => 'migrated-pid',
     DEFAULT_PLAYLIST_COVER_ASSET: '/static/icon.png', DISLIKES_CHANGED_EVENT: 'dislikes', SOURCE_POLICY_CHANGED_EVENT: 'source-policy',
+    currentNetworkKind: noop, NETWORK_ONLINE_EVENT: 'qt-network-online',
     useListenStatsStore: () => ({ load: () => events.push('stats-load'), flush: () => events.push('stats-flush') }),
     audioPlayer: {
       bind: noop, onResolveRequest: noop, onDlnaResolveRequest: noop, onTrackChanged: noop, onSetRating: noop,
