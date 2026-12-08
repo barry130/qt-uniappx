@@ -25,6 +25,7 @@ const TOPICS: SettingsTopic[] = [
   { entryKey: "play-settings", title: "32bit 浮点输出", keywords: "音频 混音 输出 爆音 无声" },
   { entryKey: "play-settings", title: "软解优先", keywords: "软件解码 硬件解码 解码器 兼容" },
   { entryKey: "play-settings", title: "音量增强", keywords: "响度 增益 声音小 音效" },
+  { entryKey: "play-settings", title: "响度均衡", keywords: "ReplayGain R128 音量平衡 忽大忽小 响度归一 LUFS" },
   { entryKey: "play-settings", title: "音乐缓存上限", keywords: "缓存大小 空间 存储容量 限额" },
   { entryKey: "player-bar", title: "播放页展示", keywords: "按钮 工具栏 下载 音质 屏蔽 倍速 升降调 定时关闭 均衡器 换源 恢复默认" },
   { entryKey: "download-settings", title: "保存位置", keywords: "下载目录 下载路径 文件夹 存储位置" },

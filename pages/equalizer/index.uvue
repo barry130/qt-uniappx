@@ -7,7 +7,7 @@
     <view class="page">
       <scroll-view class="list" :class="layout.isWide ? 'list-wide' : ''" direction="vertical" :show-scrollbar="false">
         <!-- 均衡器开关 -->
-        <view class="card" :class="layout.isWide ? 'card-wide' : ''" :style="'background-color:' + themeStore.skin.surface + ';'">
+        <view class="card" :class="layout.isWide ? 'card-wide' : ''" :style="cardStyle">
           <view class="head-row">
             <view class="head-info">
               <text class="head-title" :class="layout.isWide ? 'head-title-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(32, 16)">均衡器</text>
@@ -18,7 +18,7 @@
         </view>
 
         <!-- 预设 -->
-        <view class="card" :class="layout.isWide ? 'card-wide' : ''" :style="'background-color:' + themeStore.skin.surface + ';'">
+        <view class="card" :class="layout.isWide ? 'card-wide' : ''" :style="cardStyle">
           <text class="section-title" :class="layout.isWide ? 'section-title-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(28, 14)">预设</text>
           <view class="chips">
             <QtOption v-for="(name, idx) in presets" :key="idx" class="chip" :class="layout.isWide ? 'chip-wide' : ''" kind="chip" :label="name" :selected="presetIndex == idx" @select="applyPreset(idx)" />
@@ -26,7 +26,7 @@
         </view>
 
         <!-- 五段调节 -->
-        <view class="card" :class="layout.isWide ? 'card-wide' : ''" :style="'background-color:' + themeStore.skin.surface + ';'">
+        <view class="card" :class="layout.isWide ? 'card-wide' : ''" :style="cardStyle">
           <text class="section-title" :class="layout.isWide ? 'section-title-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(28, 14)">{{ presetIndex >= 0 ? presets[presetIndex] : "自定义" }}</text>
           <view v-for="(label, i) in bandLabels" :key="i" class="band-row" :class="[layout.isWide ? 'band-row-wide' : '', tv.enabled ? 'band-row-tv' : '']" :style="tv.enabled ? 'min-height:' + qtTvTokens().rowPx + 'px;' : ''">
             <text class="band-label" :class="[layout.isWide ? 'band-label-wide' : '', tv.enabled ? 'band-label-tv' : '']" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(24, 12)">{{ label }}</text>
@@ -39,9 +39,10 @@
               :value="bands[i]"
               :disabled="!effectsSupported"
               :block-size="layout.isWide ? 22 : qtRpx(44)"
-              track-class="eq-track"
-              track-active-class="eq-track-active"
-              thumb-class="eq-thumb"
+              :track-class="sliderTrackClass"
+              :track-active-class="sliderActiveClass"
+              :thumb-class="sliderThumbClass"
+              @changing="onBandChanging(i, $event)"
               @change="onBandChange(i, $event)"
             />
             <view v-if="tv.enabled" class="eq-tv-controls">
@@ -74,6 +75,18 @@ const effectsSupported = ref(audioCapabilities().equalizer);
 const layout = useQtLayout();
 const tv = useQtTv();
 const themeStore = useThemeStore();
+const cardStyle = computed((): string => "background-color:" + themeStore.skin.surface + ";border-color:" + (themeStore.cardStyle == "outlined" ? themeStore.skin.border : "transparent") + ";");
+const sliderTrackClass = computed((): string => themeStore.dark ? "eq-track-dark" : "eq-track");
+const sliderThumbClass = computed((): string => themeStore.dark ? "eq-thumb-dark" : "eq-thumb");
+const sliderActiveClass = computed((): string => {
+  if (themeStore.accentStyle == "brass" || (themeStore.accentStyle != "mono" && themeStore.accentStyle != "crimson" && themeStore.skinId == "brass")) {
+    return themeStore.dark ? "eq-track-active-brass-dark" : "eq-track-active-brass";
+  }
+  if (themeStore.accentStyle == "mono" || (themeStore.accentStyle != "crimson" && themeStore.skinId == "obsidian")) {
+    return themeStore.dark ? "eq-track-active-mono-dark" : "eq-track-active-mono";
+  }
+  return themeStore.dark ? "eq-track-active-dark" : "eq-track-active";
+});
 
 const bandLabels: string[] = ["60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz"];
 const presets: string[] = ["平直", "流行", "摇滚", "古典", "爵士", "电子", "低音增强", "人声"];
@@ -92,11 +105,17 @@ const enabled = ref(audioPlayer.eqEnabled);
 const bands = ref<number[]>(audioPlayer.eqBands.slice());
 const presetIndex = ref(-1);
 function refreshAudioCapabilities(): void { effectsSupported.value = audioCapabilities().equalizer; }
+function syncEqFromService(): void {
+  refreshAudioCapabilities();
+  enabled.value = audioPlayer.eqEnabled;
+  bands.value = audioPlayer.eqBands.slice();
+  presetIndex.value = matchPreset(bands.value);
+}
 uni.$on(PLAYER_CAPABILITIES_CHANGED_EVENT, refreshAudioCapabilities);
 function stopCapabilityListener(): void { uni.$off(PLAYER_CAPABILITIES_CHANGED_EVENT, refreshAudioCapabilities); }
 onUnload(stopCapabilityListener);
 onUnmounted(stopCapabilityListener);
-onShow(refreshAudioCapabilities);
+onShow(syncEqFromService);
 
 onLoad(() => {
   qtTrackPage("pages/equalizer/index");
@@ -153,6 +172,19 @@ function applyBandValue(i: number, raw: number): void {
 function onBandChange(i: number, e: UniSliderChangeEvent): void {
   applyBandValue(i, e.detail.value);
 }
+function onBandChanging(i: number, e: UniSliderChangeEvent): void {
+  refreshAudioCapabilities();
+  if (!effectsSupported.value) return;
+  const clamped = Math.max(-12, Math.min(12, Math.round(e.detail.value)));
+  if (bands.value[i] == clamped) return;
+  const next = bands.value.slice();
+  next[i] = clamped;
+  bands.value = next;
+  presetIndex.value = matchPreset(next);
+  if (enabled.value && typeof audioPlayer.previewEqualizerBands == "function") {
+    audioPlayer.previewEqualizerBands(next);
+  }
+}
 function adjustBand(i: number, delta: number): void {
   applyBandValue(i, bands.value[i] + delta);
 }
@@ -191,6 +223,8 @@ function toggleEnabled(): void {
   border-radius: 32rpx;
   padding: 36rpx;
   margin-bottom: 28rpx;
+  border-width: 1px;
+  border-style: solid;
 }
 .card-wide {
   border-radius: 16px;
@@ -284,12 +318,39 @@ function toggleEnabled(): void {
 .eq-tv-controls { flex-direction: row; align-items: center; }
 .band-value-tv { width: auto; flex: 1; margin: 0 12px; text-align: center; }
 .eq-track {
-  background-color: rgba(128, 128, 128, 0.35);
+  background-color: rgba(24, 23, 21, 0.14);
+}
+.eq-track-dark {
+  background-color: rgba(255, 255, 255, 0.16);
 }
 .eq-track-active {
-  background-color: #7c6cf2;
+  background-color: #c43b41;
+}
+.eq-track-active-dark {
+  background-color: #d64e54;
+}
+.eq-track-active-brass {
+  background-color: #a88246;
+}
+.eq-track-active-brass-dark {
+  background-color: #d2ad68;
+}
+.eq-track-active-mono {
+  background-color: #181715;
+}
+.eq-track-active-mono-dark {
+  background-color: #f3f1ec;
 }
 .eq-thumb {
   background-color: #ffffff;
+  border-width: 1px;
+  border-style: solid;
+  border-color: rgba(24, 23, 21, 0.24);
+}
+.eq-thumb-dark {
+  background-color: #f3f1ec;
+  border-width: 1px;
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.28);
 }
 </style>

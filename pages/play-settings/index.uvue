@@ -89,7 +89,7 @@
                 <view class="cell-heading" :class="layout.isWide ? 'cell-heading-wide' : ''">
                   <text class="cell-title" :class="layout.isWide ? 'cell-title-wide' : ''" :style="'color:' + theme.skin.text + ';' + qtFontDual(28, 16)">均衡器</text>
                   <view class="cell-right" :class="layout.isWide ? 'cell-right-wide' : ''">
-                    <text class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 14)">五段调节</text>
+                    <text class="cell-value" :class="layout.isWide ? 'cell-value-wide' : ''" :style="'color:' + (capabilities.equalizer && eqOn ? theme.skin.accent : theme.skin.textMuted) + ';' + qtFontDual(24, 14)">{{ capabilities.equalizer && eqOn ? "已开启" : "五段调节" }}</text>
                     <QtIcon name="chevron-right" :size="layout.isWide ? 18 : 28" :color="theme.skin.iconMuted" />
                   </view>
                 </view>
@@ -121,7 +121,7 @@
                 </view>
                 <text class="cell-desc" :class="layout.isWide ? 'cell-desc-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(22, 13)">{{ capabilities.softwareDecoder ? "遇到解码兼容问题时可尝试；关闭时优先使用更省电的硬件解码。" : "当前播放方式暂不支持选择解码器。" }}</text>
               </view>
-              <view class="cell cell-no-border" :class="layout.isWide ? 'cell-wide' : ''" :style="cellStyle" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="toggleEnhance">
+              <view class="cell" :class="layout.isWide ? 'cell-wide' : ''" :style="cellStyle" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="toggleEnhance">
                 <view class="cell-heading" :class="layout.isWide ? 'cell-heading-wide' : ''">
                   <text class="cell-title" :class="layout.isWide ? 'cell-title-wide' : ''" :style="'color:' + theme.skin.text + ';' + qtFontDual(28, 16)">音量增强</text>
                   <view class="cell-toggle" :class="layout.isWide ? 'cell-toggle-wide' : ''">
@@ -129,6 +129,15 @@
                   </view>
                 </view>
                 <text class="cell-desc" :class="layout.isWide ? 'cell-desc-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(22, 13)">{{ capabilities.volumeEnhancement ? "整体音量提高 3 dB；声音失真时请关闭。" : "当前播放方式暂不支持音量增强。" }}</text>
+              </view>
+              <view class="cell cell-no-border" :class="layout.isWide ? 'cell-wide' : ''" :style="cellStyle" :hover-class="layout.isWide ? 'cell-hover' : 'none'" @click="toggleReplayGain">
+                <view class="cell-heading" :class="layout.isWide ? 'cell-heading-wide' : ''">
+                  <text class="cell-title" :class="layout.isWide ? 'cell-title-wide' : ''" :style="'color:' + theme.skin.text + ';' + qtFontDual(28, 16)">响度均衡</text>
+                  <view class="cell-toggle" :class="layout.isWide ? 'cell-toggle-wide' : ''">
+                    <qt-switch :disabled="!capabilities.replayGain" :model-value="replayGainOn" @change="toggleReplayGain" />
+                  </view>
+                </view>
+                <text class="cell-desc" :class="layout.isWide ? 'cell-desc-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(22, 13)">{{ capabilities.replayGain ? "识别音轨 ReplayGain / R128 标签自动平衡曲目间音量，无标签时保持原始增益。" : "当前播放方式暂不支持响度均衡。" }}</text>
               </view>
             </view>
             <view class="hint" :class="layout.isWide ? 'hint-wide' : ''">
@@ -276,7 +285,7 @@ function showCarLyric(): void {
     qtShowToast({ title: index == 0 ? "蓝牙歌词已设为默认模式" : "蓝牙歌词已设为" + carLyricLabel(), icon: "none" });
   }, carLyricMode.value);
 }
-const groupStyle = computed<string>(() => "background-color:" + theme.skin.surface + ";border-color:" + theme.skin.border + ";");
+const groupStyle = computed<string>(() => "background-color:" + theme.skin.surface + ";border-color:" + (theme.cardStyle == "outlined" ? theme.skin.border : "transparent") + ";");
 const cellStyle = computed<string>(() => "border-bottom-color:" + theme.skin.divider + ";" + (tv.enabled ? "min-height:" + qtTvTokens().rowPx + "px;" : ""));
 
 const sheetVisible = ref(false);
@@ -412,6 +421,26 @@ function toggleEnhance(): void {
   if (enhanceOn.value) audioPlayer.setEnhanceGain(3);
   audioPlayer.setEnhanceEnabled(enhanceOn.value);
   qtShowToast({ title: "音量增强已" + (enhanceOn.value ? "开启（+3dB）" : "关闭"), icon: "none" });
+}
+
+const eqOn = ref(audioPlayer.eqEnabled);
+const replayGainOn = ref(capabilities.value.replayGain && audioPlayer.replayGainEnabled);
+function syncDspExtraStates(): void {
+  const current = audioCapabilities();
+  eqOn.value = audioPlayer.eqEnabled;
+  replayGainOn.value = current.replayGain && audioPlayer.replayGainEnabled;
+}
+uni.$on(PLAYER_CAPABILITIES_CHANGED_EVENT, syncDspExtraStates);
+function stopDspExtraListener(): void { uni.$off(PLAYER_CAPABILITIES_CHANGED_EVENT, syncDspExtraStates); }
+onUnload(stopDspExtraListener);
+onUnmounted(stopDspExtraListener);
+function toggleReplayGain(): void {
+  refreshAudioCapabilities();
+  syncDspExtraStates();
+  if (!capabilities.value.replayGain) { qtShowToast({ title: "当前播放方式不支持响度均衡", icon: "none" }); return; }
+  replayGainOn.value = !replayGainOn.value;
+  audioPlayer.setReplayGainEnabled(replayGainOn.value);
+  qtShowToast({ title: "响度均衡已" + (replayGainOn.value ? "开启" : "关闭"), icon: "none" });
 }
 
 // ==================== 保持原速升降调 ====================
@@ -565,6 +594,7 @@ onShow(() => {
   gapless.value = audioPlayer.getGapless();
   // 音质与输出三项：别处（清空数据、恢复备份）可能复位，进页面统一对账
   refreshAudioCapabilities();
+  syncDspExtraStates();
 });
 
 </script>
