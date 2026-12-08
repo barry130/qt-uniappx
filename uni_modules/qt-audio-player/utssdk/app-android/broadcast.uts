@@ -1,7 +1,6 @@
 /** Standalone Media3 radio player; music owns the existing MediaSession and statistics. */
 import { UTSAndroid } from 'io.dcloud.uts'
 import ExoPlayer from 'androidx.media3.exoplayer.ExoPlayer'
-import DefaultMediaSourceFactory from 'androidx.media3.exoplayer.source.DefaultMediaSourceFactory'
 import DefaultHttpDataSource from 'androidx.media3.datasource.DefaultHttpDataSource'
 import DefaultDataSource from 'androidx.media3.datasource.DefaultDataSource'
 import MediaItem from 'androidx.media3.common.MediaItem'
@@ -21,6 +20,7 @@ import Cue from 'androidx.media3.common.text.Cue'
 import CueGroup from 'androidx.media3.common.text.CueGroup'
 import List from 'kotlin.collections.List'
 import { QtTapRenderersFactory } from './pcm-tap.uts'
+import QtPlaybackPolicy from 'uts.sdk.modules.qtAudioPlayer.QtPlaybackPolicy'
 
 let radioPlayer: ExoPlayer | null = null
 let radioEpoch = 0
@@ -150,13 +150,14 @@ export function radioPlay(url: string, volume: number, onState: (state: string) 
       .setConnectTimeoutMs(15000)
       .setReadTimeoutMs(15000)
     const routing = new DefaultDataSource.Factory(context, http)
-    const source = new DefaultMediaSourceFactory(routing)
+    const source = QtPlaybackPolicy.buildMediaSourceFactory(routing)
     const attributes = new AudioAttributes.Builder()
       .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
       .setUsage(C.USAGE_MEDIA)
       .build()
     const player = new ExoPlayer.Builder(context)
       .setMediaSourceFactory(source)
+      .setLoadControl(QtPlaybackPolicy.buildLiveLoadControl())
       .setRenderersFactory(new QtTapRenderersFactory(context, true))
       .setAudioAttributes(attributes, true)
       .setHandleAudioBecomingNoisy(true)
@@ -166,9 +167,7 @@ export function radioPlay(url: string, volume: number, onState: (state: string) 
     radioPlayer = player
     player.addListener(new QtBroadcastListener(epoch))
     player.setVolume(volume.toFloat())
-    const item = new MediaItem.Builder().setUri(url)
-    if (url.toLowerCase().includes('.m3u8')) item.setMimeType('application/x-mpegURL')
-    player.setMediaItem(item.build())
+    player.setMediaItem(QtPlaybackPolicy.buildLiveMediaItem(url))
     console.log('[QT Broadcast] Media3 start epoch=' + epoch.toString())
     player.prepare()
     if (epoch == radioEpoch) player.play()

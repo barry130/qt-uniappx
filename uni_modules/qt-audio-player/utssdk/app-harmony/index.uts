@@ -1233,6 +1233,20 @@ function setPlayerUrl(player: media.AVPlayer, uri: string): void {
 	try {
 		if (player.state == 'idle') {
 			player.url = uri
+		} else if (player.state == 'error' || player.state == 'released') {
+			// 鸿蒙 AVPlayer 进入 error/released 后 reset() 可能不再回调 'idle'，直接销毁并重建干净实例
+			gPlayerEpoch++
+			gPrepared = false
+			gAwaitPrepare = false
+			gPlayer = null
+			gPlayerCreating = false
+			try {
+				player.release()
+			} catch (_) {
+				// 静默：坏态实例释放失败交给系统回收
+			}
+			gNextUri = uri
+			ensurePlayer()
 		} else {
 			// 换源：寄存地址，等 stateChange 回到 idle 时再赋（见 onStateChange）
 			gNextUri = uri
@@ -2132,6 +2146,9 @@ export function audioCacheSize(): number {
 
 /** 单曲缓存精准清除：鸿蒙端无缓存，恒 false（上层据此跳过自愈路径） */
 export function audioEvictSongCache(mediaId: string): boolean {
+	if (mediaId.length > 0) {
+		gResolvedUrls.delete(mediaId)
+	}
 	return false
 }
 
@@ -2488,3 +2505,5 @@ export function audioReplaceCurrent(item: AudioPlaylistItem, autoPlay: boolean, 
 	loadIndex(gIndex, Math.max(0, startPositionSec), autoPlay, false)
 	return true
 }
+
+export function audioSetReplayGainEnabled(on: boolean): void {}

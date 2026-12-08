@@ -88,8 +88,11 @@ import UnsupportedOperationException from 'java.lang.UnsupportedOperationExcepti
 import CountDownLatch from 'java.util.concurrent.CountDownLatch'
 import TimeUnit from 'java.util.concurrent.TimeUnit'
 import ConcurrentHashMap from 'java.util.concurrent.ConcurrentHashMap'
+import AtomicBoolean from 'java.util.concurrent.atomic.AtomicBoolean'
 import AtomicInteger from 'java.util.concurrent.atomic.AtomicInteger'
 import ReentrantLock from 'java.util.concurrent.locks.ReentrantLock'
+import QtAudioDspProcessor from 'uts.sdk.modules.qtAudioPlayer.QtAudioDspProcessor'
+import QtPlaybackPolicy from 'uts.sdk.modules.qtAudioPlayer.QtPlaybackPolicy'
 import CacheDataSource from 'androidx.media3.datasource.cache.CacheDataSource'
 import LeastRecentlyUsedCacheEvictor from 'androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor'
 import StandaloneDatabaseProvider from 'androidx.media3.database.StandaloneDatabaseProvider'
@@ -785,6 +788,7 @@ class ResolvedAudioUrl {
   }
 }
 const gResolvedUrls = new ConcurrentHashMap<string, ResolvedAudioUrl>()
+const gResolveReferers = new ConcurrentHashMap<string, string>()
 const gSourcePolicyGeneration = new AtomicInteger(0)
 const gReloadVersions = new ConcurrentHashMap<string, Int>()
 const gReloadSequence = new AtomicInteger(0)
@@ -904,7 +908,7 @@ class QtResolveResolver implements ResolvingDataSource.Resolver {
     const memo = gResolvedUrls.get(mediaId)
     if (memo != null && memo.generation == policyGeneration && memo.reloadVersion == reloadVersion && memo.url.length > 0) {
       console.log('[QT Audio] resolve 复用记忆: ' + mediaId + ' pos=' + dataSpec.position.toString())
-      return dataSpec.buildUpon().setUri(Uri.parse(memo.url)).build()
+      return QtPlaybackPolicy.applyResolvedUrl(dataSpec, memo.url, gResolveReferers.get(mediaId))
     }
     console.log('[QT Audio] resolve 请求: ' + mediaId + ' pos=' + dataSpec.position.toString())
     const req = acquireResolve(mediaId, policyGeneration, reloadVersion)
@@ -936,8 +940,8 @@ class QtResolveResolver implements ResolvingDataSource.Resolver {
     // Keep the generation on each entry too: a concurrent clear between the
     // check above and this put must not revive an address on the next open.
     gResolvedUrls.put(mediaId, new ResolvedAudioUrl(req.url, policyGeneration, reloadVersion))
-    // 位置/长度/请求头等参数原样保留，仅替换真实地址
-    return dataSpec.buildUpon().setUri(Uri.parse(req.url)).build()
+    // 位置/长度/请求头等参数原样保留，仅替换真实地址（若本音源有专属 Referer 则一并写入）
+    return QtPlaybackPolicy.applyResolvedUrl(dataSpec, req.url, gResolveReferers.get(mediaId))
   }
 }
 
@@ -968,7 +972,9 @@ export function audioResolveFail(mediaId: string, requestId: string): void {
 /** Invalidate online address memories without stopping the current player or deleting audio files. */
 export function audioInvalidateSourcePolicy(): void {
   gSourcePolicyGeneration.incrementAndGet()
+  gPreloadGeneration.incrementAndGet()
   gResolvedUrls.clear()
+  gResolveReferers.clear()
 }
 
 // ==================== 无缝播放：下一首整首预取 ====================
@@ -980,42 +986,51 @@ export function audioInvalidateSourcePolicy(): void {
 // 单并发：上一个预取没跑完就跳过本次（JS 侧另有 5 分钟去重记账，这里只防
 // 快速切歌时的线程堆积）。失败静默：正常切歌链路（懒解析 + 取链回退）兜底。
 
-let gPreloadRunning = false
+const gPreloadRunning = new AtomicBoolean(false)
+const gPreloadGeneration = new AtomicInteger(0)
+const PRELOAD_FULL_BUDGET_BYTES: number = 12 * 1024 * 1024
+const PRELOAD_HEAD_BUDGET_BYTES: number = 2 * 1024 * 1024
 
 class QtPreloadRunnable implements Runnable {
   private uri: string
   private policyGeneration: Int
+  private preloadGeneration: Int
   constructor(uri: string) {
     this.uri = uri
     this.policyGeneration = gSourcePolicyGeneration.get()
+    this.preloadGeneration = gPreloadGeneration.get()
   }
   override run(): void {
     try {
+      try {
+        Thread.currentThread().setPriority(Thread.MIN_PRIORITY)
+      } catch (e) {
+        // 静默：低优先级设置失败不影响预取
+      }
       const ctx = UTSAndroid.getAppContext()
       if (ctx == null) return
       const cache = getAudioCache(ctx)
       if (cache == null) return
-      // 缓存余量守卫：用量超过上限 85% 时跳过整首预取（只留 JS 侧 URL 预热）。
-      // 原因（2026-10-25 真机实测）：1G 上限下每次预取都触发 LRU 驱逐风暴，
-      // 内存压力让引擎挂着的已销毁页面来不及回收，被泄漏检测器连续标记。
-      // 余量不足时不写盘 = 不会驱逐，正常切歌链路（懒解析 + 取链）不受影响。
+      // 缓存余量守卫：用量 >=96% 跳过写盘；85%~96% 仅预取 2MB 头部以加速起播、避免整首触发 LRU 驱逐风暴；
+      // 常规余量下单曲最多预取 12MB，兼顾无损首包秒开与后台带宽/缓存可控。
       const usedBytes = cache.getCacheSpace().toDouble()
       const limitBytes = gCacheLimitMb * 1024 * 1024
-      if (usedBytes > limitBytes * 0.85) {
+      if (usedBytes >= limitBytes * 0.96) {
         console.log('[QT Audio] 预取跳过: 缓存余量不足 ' + Math.round(usedBytes / 1048576).toInt() + 'M/' + gCacheLimitMb + 'M')
         return
       }
+      const maxBytes = usedBytes > limitBytes * 0.85 ? PRELOAD_HEAD_BUDGET_BYTES : PRELOAD_FULL_BUDGET_BYTES
       const factory = buildAudioDataSourceFactory(ctx)
       const ds = factory.createDataSource()
       let total = 0
       try {
-        if (this.policyGeneration != gSourcePolicyGeneration.get()) return
+        if (this.policyGeneration != gSourcePolicyGeneration.get() || this.preloadGeneration != gPreloadGeneration.get()) return
         ds.open(new DataSpec(Uri.parse(this.uri)))
         // UTS 的 Number 落到 Kotlin 是 Double，ByteArray/read 这类 Int 参数必须显式 toInt()
         const chunk = 65536
         const buf = new ByteArray(chunk.toInt())
-        while (true) {
-          if (this.policyGeneration != gSourcePolicyGeneration.get()) break
+        while (total < maxBytes) {
+          if (this.policyGeneration != gSourcePolicyGeneration.get() || this.preloadGeneration != gPreloadGeneration.get()) break
           const n = ds.read(buf, 0, chunk.toInt())
           if (n == -1) break
           total += n
@@ -1028,7 +1043,7 @@ class QtPreloadRunnable implements Runnable {
       // 静默：预取失败不影响正常切歌（懒解析在播放时还会再试一次）
       console.log('[QT Audio] 预取失败(静默): ' + this.uri)
     } finally {
-      gPreloadRunning = false
+      gPreloadRunning.set(false)
     }
   }
 }
@@ -1037,10 +1052,14 @@ class QtPreloadRunnable implements Runnable {
 export function audioPreloadTrack(uri: string): void {
   if (dlnaActive()) return
   if (!uri.startsWith('qt-resolve://')) return
-  if (gPreloadRunning) return
-  gPreloadRunning = true
-  const t = new Thread(new QtPreloadRunnable(uri))
-  t.start()
+  if (!gPreloadRunning.compareAndSet(false, true)) return
+  try {
+    const t = new Thread(new QtPreloadRunnable(uri))
+    t.start()
+  } catch (e) {
+    // 静默：预取线程创建失败时复位占用标记，不影响正常切歌
+    gPreloadRunning.set(false)
+  }
 }
 
 /** JS 注册切歌事件：原生自动切歌 / seekTo 定位都会触发，参数 = 新条目 mediaId + 是否自然播到头引发 */
@@ -1147,8 +1166,10 @@ export function audioSetPlaylist(items: AudioPlaylistItem[], startIndex: number,
   if (context == null) return
   // 整条重推 = 新一轮取址：清掉旧条目的解析记忆，refetch 流程才能拿到新地址
   gSourcePolicyGeneration.incrementAndGet()
+  gPreloadGeneration.incrementAndGet()
   gReloadVersions.clear()
   gResolvedUrls.clear()
+  gResolveReferers.clear()
   // R12-C：缓存 key 备忘表随解析记忆一起清——旧 mediaId 已不在新队列里，
   // 残留条目只会让「提前结束」自愈路径误删无关条目的磁盘分片
   gCacheKeyByMid.clear()
@@ -1158,8 +1179,8 @@ export function audioSetPlaylist(items: AudioPlaylistItem[], startIndex: number,
   // 队列路径不再经过 nativePlay，播放器/媒体服务/控制器的首播引导必须搬到这里：
   // 不引导的话 gMediaPlayer 恒为 null，下面直接 return —— 整条链路静默空转
   // （不播放、无通知栏、也无报错）。buildPlayerOnce 内部含 ensureMediaSession 与 applySpeed。
-  // 输出/解码设置改过就先拆掉旧管线（队列重推本身就是没在出声的边界），下面重建即生效
-  if (gRenderersDirty && !isPlayerPlayingSafely()) {
+  // 输出/解码设置改过就先拆掉旧管线（队列重推本身就是新一轮播放边界），下面重建即生效
+  if (gRenderersDirty) {
     teardownPlayerForRebuild()
   }
   if (gMediaPlayer == null) {
@@ -1201,13 +1222,23 @@ export function audioSetPlaylist(items: AudioPlaylistItem[], startIndex: number,
 export function audioPlayTimelineIndex(index: number): void {
   gDlnaReturnRevision++
   if (dlnaActive()) { dlnaPlayerPlayIndex(index); gDlnaSessionPlayer?.refresh(); return }
+  if (gRenderersDirty && gLastTimelineItems.length > 0) {
+    teardownPlayerForRebuild()
+    audioSetPlaylist(gLastTimelineItems, index, true, 0)
+    return
+  }
   const mp = gMediaPlayer
   if (mp == null) return
   try {
     const idx = index.toInt()
     if (idx < 0 || idx >= mp.getMediaItemCount()) return
+    requestAudioFocusIfNeeded()
     const zeroMs: Long = 0
     mp.seekTo(idx, zeroMs)
+    if (mp.getPlaybackState() == Player.STATE_IDLE) {
+      gAwaitPrepare = true
+      mp.prepare()
+    }
     mp.play()
     startProgressPolling()
     firePlay()
@@ -1340,6 +1371,9 @@ class QtPlayerListener extends Player.Listener {
       } else {
         fireCanplay()
       }
+      if (gMediaPlayer?.getPlayWhenReady() == true) {
+        startProgressPolling()
+      }
     } else if (state == Player.STATE_BUFFERING) {
       fireWaiting()
     } else if (state == Player.STATE_ENDED) {
@@ -1348,6 +1382,7 @@ class QtPlayerListener extends Player.Listener {
   }
   override onMediaItemTransition(mediaItem: MediaItem | null, reason: Int): void {
     if (dlnaActive()) return
+    QtAudioDspProcessor.setReplayGainDb(0.0)
     if (gMediaPlayer != null) gLastTimelineIndex = gMediaPlayer!!.getCurrentMediaItemIndex().toDouble()
     // 队列切换的事实来源：原生自动切歌（reason=AUTO，播完衔接）、JS 定位跳转（SEEK）、
     // 重推队列（PLAYLIST_CHANGED）都汇到这里，JS 侧按 mediaId 对账更新当前曲目/封面/UI
@@ -1419,7 +1454,18 @@ class QtPlayerListener extends Player.Listener {
   // 这里不能调用 super；升级 Media3 时需同步核对 Player.Listener 的完整方法列表。
   override onEvents(player: Player, events: Player.Events): void {}
   override onTimelineChanged(timeline: Timeline, reason: Int): void {}
-  override onTracksChanged(tracks: Tracks): void {}
+  override onTracksChanged(tracks: Tracks): void {
+    if (dlnaActive()) return
+    const desc = QtPlaybackPolicy.describeActiveAudioTrack(tracks)
+    if (desc.length > 0) {
+      console.log('[QT Audio] 音轨规格: ' + desc)
+    }
+    const rgDb = QtPlaybackPolicy.extractReplayGainFromTracks(tracks)
+    if (rgDb > -100.0 && rgDb < 100.0) {
+      QtAudioDspProcessor.setReplayGainDb(rgDb)
+      console.log('[QT Audio] ReplayGain 音轨标签增益: ' + rgDb.toString() + 'dB')
+    }
+  }
   override onMediaMetadataChanged(mediaMetadata: MediaMetadata): void {}
   override onPlaylistMetadataChanged(mediaMetadata: MediaMetadata): void {}
   override onIsLoadingChanged(isLoading: boolean): void {}
@@ -1432,7 +1478,14 @@ class QtPlayerListener extends Player.Listener {
   override onTrackSelectionParametersChanged(parameters: TrackSelectionParameters): void {}
   @Suppress("OVERRIDE_DEPRECATION")
   override onPlayerStateChanged(playWhenReady: boolean, playbackState: Int): void {}
-  override onPlayWhenReadyChanged(playWhenReady: boolean, reason: Int): void {}
+  override onPlayWhenReadyChanged(playWhenReady: boolean, reason: Int): void {
+    if (dlnaActive()) return
+    if (playWhenReady) {
+      startProgressPolling()
+    } else {
+      stopProgressPolling()
+    }
+  }
   override onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int): void {}
   override onRepeatModeChanged(repeatMode: Int): void {}
   override onShuffleModeEnabledChanged(shuffleModeEnabled: boolean): void {}
@@ -1456,7 +1509,14 @@ class QtPlayerListener extends Player.Listener {
   @Suppress("OVERRIDE_DEPRECATION")
   override onCues(cues: List<Cue>): void {}
   override onCues(cueGroup: CueGroup): void {}
-  override onMetadata(metadata: Metadata): void {}
+  override onMetadata(metadata: Metadata): void {
+    if (dlnaActive()) return
+    const rgDb = QtPlaybackPolicy.extractReplayGainDb(metadata)
+    if (rgDb > -100.0 && rgDb < 100.0) {
+      QtAudioDspProcessor.setReplayGainDb(rgDb)
+      console.log('[QT Audio] ReplayGain 轨道增益: ' + rgDb.toString() + 'dB')
+    }
+  }
 }
 
 // ==================== 媒体会话 + 系统媒体通知（MediaSessionService） ====================
@@ -2058,17 +2118,14 @@ let gLoudnessEnhancer: LoudnessEnhancer | null = null
 
 /** 按当前设置构建 RenderersFactory（浮点输出 / 解码器偏好都挂在这里） */
 function buildQtRenderersFactory(appContext: Context): DefaultRenderersFactory {
-  // QtTapRenderersFactory 继承 DefaultRenderersFactory，只是多注入 PCM tap；其余行为不变
+  // QtTapRenderersFactory 继承 DefaultRenderersFactory，注入 PCM tap 与 64 位浮点 DSP
   const rf = new QtTapRenderersFactory(appContext)
+  // 开启解码器自动降级：硬件解码器初始化/解码失败时自动回退软件解码，避免直接播报解码异常
+  rf.setEnableDecoderFallback(true)
   if (gFloatOutput) {
-    // float 输出 + 让音频输出自己处理倍速（避免 Sonic 重采样在非 1.0x 时的音染）。
-    // 两个开关写的是不同字段，缺一不可（2026-11-02 审阅：只留下面一行会让「32bit 浮点输出」
-    // 变成空开关——setEnableAudioFloatOutput 才是真正切 float sink 的那个，
-    // setEnableAudioOutputPlaybackParameters 管的是倍速走音频输出）：
-    //   enableFloatOutput               ← setEnableAudioFloatOutput
-    //   enableAudioOutputPlaybackParameters ← setEnableAudioOutputPlaybackParameters
+    // 仅启用 32bit 浮点输出，与音频输出倍速解耦：倍速/升降调统一由 Media3 Sonic 处理，
+    // 避免 AudioTrack PlaybackParams 在高采样率/部分机型上破音或忽略升降调。
     rf.setEnableAudioFloatOutput(true)
-    rf.setEnableAudioOutputPlaybackParameters(true)
   }
   if (gPreferSoftwareDecoder) {
     // PREFER_SOFTWARE：同一编码优先用软件解码器，硬件仅在无软解时兜底
@@ -2077,29 +2134,11 @@ function buildQtRenderersFactory(appContext: Context): DefaultRenderersFactory {
   return rf
 }
 
-/**
- * 把音量增强（LoudnessEnhancer）挂到当前音频会话。
- *
- * 与 EQ 同样的惰性策略：只在开启时创建效果器，且要等 audioSessionId 就绪
- * （首条目 STATE_READY 后必为正）。LoudnessEnhancer 是纯增益（不是压限器），
- * 增益过高会在母带本来就接近满刻度的曲目上削波，所以 JS 侧只给 0–12dB 且默认 +3dB。
- */
 function attachLoudnessEnhancerIfNeeded(): void {
-  if (gLoudnessEnhancer != null) return
-  if (!gEnhanceEnabled) return
-  const mp = gMediaPlayer
-  if (mp == null) return
-  try {
-    const sessionId = mp.getAudioSessionId()
-    if (sessionId <= 0) return
-    const enh = new LoudnessEnhancer(sessionId)
-    enh.setTargetGain(gEnhanceGainMb.toInt())
-    enh.setEnabled(true)
-    gLoudnessEnhancer = enh
-    console.log('[QT Audio] 音量增强已挂载 session=' + sessionId.toString() + ' gainMb=' + gEnhanceGainMb.toString())
-  } catch (e) {
-    console.log('[QT Audio] 音量增强挂载失败: ' + (e != null ? e.toString() : 'unknown'))
-  }
+  // 音量增强已统一迁移至 QtAudioDspProcessor（64 位浮点增益 + 软拐点防削波压限），
+  // 不再向 AudioSession 挂载系统 LoudnessEnhancer，避免顶替厂商音效链或满刻度削波。
+  QtAudioDspProcessor.setEnhanceGainMb(gEnhanceGainMb.toInt())
+  QtAudioDspProcessor.setEnhanceEnabled(gEnhanceEnabled)
 }
 
 /** 释放音量增强（播放器销毁 / 用户关闭时都要调用，否则供应商音效链被顶替） */
@@ -2208,7 +2247,7 @@ function buildPlayerOnce(): void {
   const appContext = UTSAndroid.getAppContext()
   if (appContext == null) return
   const dataSourceFactory = buildAudioDataSourceFactory(appContext)
-  const mediaSourceFactory = new DefaultMediaSourceFactory(dataSourceFactory)
+  const mediaSourceFactory = QtPlaybackPolicy.buildMediaSourceFactory(dataSourceFactory)
   const attr = new AudioAttributes.Builder()
     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
     .setUsage(C.USAGE_MEDIA)
@@ -2225,8 +2264,8 @@ function buildPlayerOnce(): void {
     .setHandleAudioBecomingNoisy(true)
     // 熄屏后台播放保活：播放/缓冲期间持有 CPU 唤醒锁 + WiFi 锁（流式音源依赖网络）
     .setWakeMode(C.WAKE_MODE_NETWORK)
-    // 保留 30 秒回看缓冲：往回拖进度不必重新加载
-    .setLoadControl(new DefaultLoadControl.Builder().setBackBuffer(30000, true).build())
+    // 自适应起播缓冲（1s 起播 / 2s 断流恢复 / 15-50s 前向缓冲 + 30s 回看缓冲）
+    .setLoadControl(QtPlaybackPolicy.buildLoadControl())
     // 卡死检测：默认 10 分钟无进展才报错，期间界面一直转圈。45 秒 = 懒解析 15s + 建连 15s
     // 再留余量；超时走 onPlayerError，由 JS 侧既有的失败自愈/切歌逻辑接管
     .setStuckBufferingDetectionTimeoutMs(45000)
@@ -2235,6 +2274,12 @@ function buildPlayerOnce(): void {
   // 这次的 RenderersFactory 已经是最新设置，脏标记到此为止
   gRenderersDirty = false
   attachPlayerListener(exo)
+  // 同步当前 64 位浮点 DSP 配置（EQ / 音量增强可能在首次建播放器前已从设置恢复）
+  QtAudioDspProcessor.setEqualizerBands(gEqBands[0], gEqBands[1], gEqBands[2], gEqBands[3], gEqBands[4])
+  QtAudioDspProcessor.setEqualizerEnabled(gEqEnabled)
+  QtAudioDspProcessor.setEnhanceGainMb(gEnhanceGainMb.toInt())
+  QtAudioDspProcessor.setEnhanceEnabled(gEnhanceEnabled)
+  QtAudioDspProcessor.setReplayGainDb(0.0)
   // 播放器新建时套用当前倍速（设置页可能早于首次播放已经设过倍速）
   applySpeed(exo)
   // 音量同理：ExoPlayer 新建后增益回到 1.0，用户设定值存在模块级 gUserVolume 里，
@@ -2364,6 +2409,8 @@ function nativePause(): void {
 
 function nativeStop(): void {
   gDlnaReturnRevision++
+  gPreloadGeneration.incrementAndGet()
+  gResolveReferers.clear()
   if (dlnaActive()) { dlnaStop(); return }
   stopProgressPolling()
   getHandler().removeCallbacks(carLyricTicker)
@@ -2714,6 +2761,7 @@ class QtAudioService extends MediaSessionService {
   override onDestroy(): void {
     if (dlnaActive()) dlnaDisconnect()
     gDlnaSessionPlayer = null
+    stopProgressPolling()
     getHandler().removeCallbacks(carLyricTicker)
     stopWidgetLyric()
     // R13：服务被系统杀/划任务销毁时不会走用户主动停止的复位路径（nativeStop）；
@@ -2724,6 +2772,15 @@ class QtAudioService extends MediaSessionService {
     gCarLyricText = null
     gCarLines = []
     gCarLinesReady = false
+    const ctrl = gMediaController
+    if (ctrl != null) {
+      try {
+        ctrl.release()
+      } catch (e) {
+        // 静默：服务销毁路径，释放失败交给系统进程回收
+      }
+      gMediaController = null
+    }
     // 系统主动销毁服务时兜底释放（用户主动停止走 nativeStop，此处 net 保护）
     const sp = gMediaSession3
     if (sp != null) {
@@ -2743,9 +2800,14 @@ class QtAudioService extends MediaSessionService {
       }
       gMediaPlayer = null
     }
+    gPrepared = false
+    gAwaitPrepare = false
+    gControllerConnecting = false
     // EQ / 音量增强随会话销毁：兜底释放（正常停止路径已在 nativeStop 释放并复位标志）
     releaseEqualizer()
     releaseLoudnessEnhancer()
+    restoreVolume()
+    abandonAudioFocus()
     super.onDestroy()
   }
 }
@@ -2900,30 +2962,10 @@ function clampEqMb(db: number): number {
   return mb
 }
 
-/** 把当前 EQ 配置挂到播放器音频会话（会话 id 未就绪就跳过，等下一次惰性触发） */
+/** 把当前 EQ 配置同步到 64 位浮点 DSP（不再挂载系统 AudioEffect Equalizer） */
 function attachEqualizerIfNeeded(): void {
-  if (gEqAttached) return
-  // 只在用户真的开着 EQ 时才创建效果器：关闭态也 new Equalizer(0, sessionId) 会把
-  // 每个播放会话（含本地文件）都挂上一条音效链，部分 ROM/机型上会接管输出链路
-  // （顶掉厂商音效 Dolby/DTS、强制重采样），听感比不挂更闷更平。
-  if (!gEqEnabled) return
-  const mp = gMediaPlayer
-  if (mp == null) return
-  try {
-    const sessionId = mp.getAudioSessionId()
-    // C.AUDIO_SESSION_ID_UNSET = 0：引擎尚未初始化，还不能挂效果器
-    if (sessionId <= 0) return
-    const eq = new Equalizer(0, sessionId)
-    for (let i = 0; i < EQ_BAND_COUNT; i++) {
-      eq.setBandLevel(i.toShort(), clampEqMb(gEqBands[i]).toShort())
-    }
-    eq.setEnabled(gEqEnabled)
-    gEqualizer = eq
-    gEqAttached = true
-    console.log('[QT Audio] EQ 已挂载 session=' + sessionId.toString() + ' enabled=' + gEqEnabled.toString())
-  } catch (e) {
-    console.log('[QT Audio] EQ 挂载失败: ' + (e != null ? e.toString() : 'unknown'))
-  }
+  QtAudioDspProcessor.setEqualizerBands(gEqBands[0], gEqBands[1], gEqBands[2], gEqBands[3], gEqBands[4])
+  QtAudioDspProcessor.setEqualizerEnabled(gEqEnabled)
 }
 
 /**
@@ -3431,39 +3473,20 @@ export function audioSetEqualizerBands(levelsDb: number[]): void {
   for (let i = 0; i < EQ_BAND_COUNT; i++) {
     gEqBands[i] = i < levelsDb.length ? levelsDb[i] : 0.0
   }
-  attachEqualizerIfNeeded()
-  const eq = gEqualizer
-  if (eq == null) return
-  try {
-    for (let i = 0; i < EQ_BAND_COUNT; i++) {
-      eq.setBandLevel(i.toShort(), clampEqMb(gEqBands[i]).toShort())
-    }
-  } catch (e) {
-    console.log('[QT Audio] EQ 参数下发失败: ' + (e != null ? e.toString() : 'unknown'))
-  }
+  QtAudioDspProcessor.setEqualizerBands(gEqBands[0], gEqBands[1], gEqBands[2], gEqBands[3], gEqBands[4])
 }
 
 /**
  * 打开/关闭 EQ。
  *
- * 关闭走 releaseEqualizer() 而不是只 setEnabled(false)：效果器实例留在会话上仍然占着
- * 音效链，关掉 EQ 却依旧影响输出（与 attachEqualizerIfNeeded 只按需挂载同一个原因）。
- * 5 段增益始终缓存在 gEqBands，重新打开时按缓存恢复，用户不用重设。
+ * 现由 QtAudioDspProcessor 接管：打开时 15ms 平滑淡入 10 段 64 位浮点滤波，
+ * 关闭时平滑回归零损耗位精准透传，彻底不占系统 AudioSession 音效链。
  */
 export function audioSetEqualizerEnabled(on: boolean): void {
   gEqEnabled = on
-  if (!on) {
-    releaseEqualizer()
-    return
-  }
-  attachEqualizerIfNeeded()
-  const eq = gEqualizer
-  if (eq == null) return
-  try {
-    eq.setEnabled(true)
-  } catch (e) {
-    console.log('[QT Audio] EQ 开关失败: ' + (e != null ? e.toString() : 'unknown'))
-  }
+  releaseEqualizer()
+  QtAudioDspProcessor.setEqualizerBands(gEqBands[0], gEqBands[1], gEqBands[2], gEqBands[3], gEqBands[4])
+  QtAudioDspProcessor.setEqualizerEnabled(on)
 }
 
 // ==================== 用户音量 ====================
@@ -3675,18 +3698,16 @@ export function audioSetPreferSoftwareDecoder(on: boolean): void {
 }
 
 /**
- * 音量增强开关（LoudnessEnhancer，默认关）。
+ * 音量增强开关（64 位浮点 DSP + 软拐点压限，默认关）。
  *
- * 与 EQ 一样挂在音频会话上、关闭时释放（不释放会一直占着音效链）。纯增益效果，
- * 响度提升明显但母带本就接近满刻度的曲目可能削波，故默认关闭且增益上限 12dB。
+ * 在 QtAudioDspProcessor 内部以软拐点压限（-1 dBFS 拐点 / -0.3 dBFS 天花板）实现，
+ * 兼顾响度提升与防削波，且不再挂载系统 LoudnessEnhancer。
  */
 export function audioSetEnhanceEnabled(on: boolean): void {
   gEnhanceEnabled = on
-  if (!on) {
-    releaseLoudnessEnhancer()
-    return
-  }
-  attachLoudnessEnhancerIfNeeded()
+  releaseLoudnessEnhancer()
+  QtAudioDspProcessor.setEnhanceGainMb(gEnhanceGainMb.toInt())
+  QtAudioDspProcessor.setEnhanceEnabled(on)
 }
 
 /** 音量增强目标增益（毫贝尔，0–1200 = 0–12dB）；挂载前调用也会缓存下来 */
@@ -3695,13 +3716,7 @@ export function audioSetEnhanceGain(gainMb: number): void {
   if (mb < 0.0) mb = 0.0
   if (mb > 1200.0) mb = 1200.0
   gEnhanceGainMb = mb.toInt()
-  const enh = gLoudnessEnhancer
-  if (enh == null) return
-  try {
-    enh.setTargetGain(gEnhanceGainMb.toInt())
-  } catch (e) {
-    console.log('[QT Audio] 音量增强增益下发失败: ' + (e != null ? e.toString() : 'unknown'))
-  }
+  QtAudioDspProcessor.setEnhanceGainMb(gEnhanceGainMb.toInt())
 }
 
 // ==================== 可选蓝牙歌词兼容模式（新增导出只追加） ====================
@@ -4045,4 +4060,22 @@ export function audioReplaceCurrent(item: AudioPlaylistItem, autoPlay: boolean, 
     console.log('[QT Audio] 替换当前播放失败: ' + (error != null ? error.toString() : 'unknown'))
     return false
   }
+}
+
+// Append-only bridge export: per-source Referer for lazy-resolved HTTP streams.
+export function audioSetResolveReferer(mediaId: string, referer: string, requestId: string): void {
+  if (mediaId.length == 0) return
+  const req = gPendingResolves.get(mediaId)
+  if (req != null && requestId.length > 0 && req.requestId != requestId) return
+  const trimmed = referer.trim()
+  if (trimmed.length > 0) {
+    gResolveReferers.put(mediaId, trimmed)
+  } else {
+    gResolveReferers.remove(mediaId)
+  }
+}
+
+// Append-only bridge export: 64-bit DSP ReplayGain loudness normalization switch.
+export function audioSetReplayGainEnabled(on: boolean): void {
+  QtAudioDspProcessor.setReplayGainEnabled(on)
 }

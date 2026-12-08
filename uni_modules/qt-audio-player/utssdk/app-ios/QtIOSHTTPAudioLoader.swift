@@ -2,9 +2,12 @@ import Foundation
 import AVFoundation
 
 /// Public AVAssetResourceLoader integration supplies source Referer headers.
-/// Audio remains streamed through URLSession byte ranges; no private AVURLAsset
-/// header option or full-track blocking download is needed for local playback.
+/// Audio remains streamed through a shared background URLSession with byte ranges;
+/// all resource-loader and network delegate callbacks serialize on `ioQueue` so
+/// HTTP/TLS connections are pooled and the main thread stays completely unblocked.
 final class QtIOSHTTPAudioLoader: NSObject, AVAssetResourceLoaderDelegate {
+    static let ioQueue = DispatchQueue(label: "qt.ios.audio.http-loader", qos: .userInitiated)
+
     private let source: URL
     private let referer: String
     private var jobs: [ObjectIdentifier: Job] = [:]
@@ -29,17 +32,71 @@ final class QtIOSHTTPAudioLoader: NSObject, AVAssetResourceLoaderDelegate {
     }
 
     func cancel() {
+        Self.ioQueue.async {
+            self.cancelOnQueue()
+        }
+    }
+
+    private func cancelOnQueue() {
         let active = Array(jobs.values)
         jobs.removeAll()
         active.forEach { $0.cancel() }
     }
 
-    private final class Job: NSObject, URLSessionDataDelegate {
+    private final class Router: NSObject, URLSessionDataDelegate {
+        static let shared = Router()
+        private let delegateQueue: OperationQueue
+        private var activeJobs: [Int: Job] = [:]
+        lazy var session: URLSession = {
+            let config = URLSessionConfiguration.default
+            config.httpMaximumConnectionsPerHost = 4
+            config.urlCache = nil
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            return URLSession(configuration: config, delegate: self, delegateQueue: delegateQueue)
+        }()
+
+        private override init() {
+            let queue = OperationQueue()
+            queue.name = "qt.ios.audio.http-router"
+            queue.maxConcurrentOperationCount = 1
+            queue.qualityOfService = .userInitiated
+            queue.underlyingQueue = QtIOSHTTPAudioLoader.ioQueue
+            self.delegateQueue = queue
+            super.init()
+        }
+
+        func register(_ job: Job, for taskIdentifier: Int) {
+            activeJobs[taskIdentifier] = job
+        }
+
+        func unregister(_ taskIdentifier: Int) {
+            activeJobs.removeValue(forKey: taskIdentifier)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            guard let job = activeJobs[dataTask.taskIdentifier] else {
+                completionHandler(.cancel)
+                return
+            }
+            job.handleResponse(response, completionHandler: completionHandler)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            activeJobs[dataTask.taskIdentifier]?.handleData(data)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            guard let job = activeJobs.removeValue(forKey: task.taskIdentifier) else { return }
+            job.handleComplete(error)
+        }
+    }
+
+    private final class Job {
         private let source: URL
         private let referer: String
         private let loading: AVAssetResourceLoadingRequest
         private let completion: () -> Void
-        private var session: URLSession?
         private var task: URLSessionDataTask?
         private var cursor: Int64 = 0
         private var ended = false
@@ -66,19 +123,20 @@ final class QtIOSHTTPAudioLoader: NSObject, AVAssetResourceLoaderDelegate {
             if let length = requestedLength, length > 0, requestedOffset <= Int64.max - length {
                 request.setValue("bytes=\(requestedOffset)-\(requestedOffset + length - 1)", forHTTPHeaderField: "Range")
             } else { request.setValue("bytes=\(requestedOffset)-", forHTTPHeaderField: "Range") }
-            let session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
-            self.session = session
-            task = session.dataTask(with: request)
-            task?.resume()
+            let dataTask = Router.shared.session.dataTask(with: request)
+            task = dataTask
+            Router.shared.register(self, for: dataTask.taskIdentifier)
+            dataTask.resume()
         }
 
         func cancel() {
             guard !ended else { return }
             ended = true
-            task?.cancel()
-            session?.invalidateAndCancel()
+            if let dataTask = task {
+                Router.shared.unregister(dataTask.taskIdentifier)
+                dataTask.cancel()
+            }
             task = nil
-            session = nil
         }
 
         private func finish(_ error: Error? = nil) {
@@ -87,15 +145,16 @@ final class QtIOSHTTPAudioLoader: NSObject, AVAssetResourceLoaderDelegate {
             if !loading.isFinished && !loading.isCancelled {
                 if let error = error { loading.finishLoading(with: error) } else { loading.finishLoading() }
             }
-            task?.cancel()
-            session?.finishTasksAndInvalidate()
+            if let dataTask = task {
+                Router.shared.unregister(dataTask.taskIdentifier)
+                dataTask.cancel()
+            }
             task = nil
-            session = nil
             completion()
         }
 
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        func handleResponse(_ response: URLResponse,
+                            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
             guard !ended, let response = response as? HTTPURLResponse,
                   response.statusCode == 200 || response.statusCode == 206 else {
                 completionHandler(.cancel)
@@ -138,7 +197,7 @@ final class QtIOSHTTPAudioLoader: NSObject, AVAssetResourceLoaderDelegate {
             if loading.dataRequest == nil || requestedLength == 0 { finish() }
         }
 
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        func handleData(_ data: Data) {
             guard !ended, let request = loading.dataRequest else { return }
             let size = Int64(data.count)
             guard cursor <= Int64.max - size else {
@@ -158,7 +217,7 @@ final class QtIOSHTTPAudioLoader: NSObject, AVAssetResourceLoaderDelegate {
             if let length = requestedLength, request.currentOffset - requestedOffset >= length { finish() }
         }
 
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        func handleComplete(_ error: Error?) {
             guard !ended else { return }
             if let length = requestedLength, let request = loading.dataRequest,
                request.currentOffset - requestedOffset < length, error == nil {

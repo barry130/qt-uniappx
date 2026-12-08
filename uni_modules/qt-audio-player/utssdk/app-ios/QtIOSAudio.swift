@@ -69,6 +69,9 @@ public final class QtIOSAudio: NSObject {
     private var controlObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
     private var failedObserver: NSObjectProtocol?
+    private var stalledObserver: NSObjectProtocol?
+    private var stallWatchdog: DispatchWorkItem?
+    private var stallNudged = false
     private var systemObservers: [NSObjectProtocol] = []
     private var timeObserver: Any?
     private var commandTargets: [(MPRemoteCommand, Any)] = []
@@ -76,6 +79,7 @@ public final class QtIOSAudio: NSObject {
     private var lastWaiting = false
     private var ready = false
     private var dspSupported = true
+    private var dspInstalled = false
     private var artwork: MPMediaItemArtwork?
     private var coverTask: URLSessionDataTask?
     private var artworkEpoch: UInt64 = 0
@@ -395,10 +399,10 @@ public final class QtIOSAudio: NSObject {
             httpLoader = loader
             let assetURL = URL(string: "qt-audio://media/\(UUID().uuidString).\(source.pathExtension)")!
             let asset = AVURLAsset(url: assetURL)
-            asset.resourceLoader.setDelegate(loader, queue: .main)
+            asset.resourceLoader.setDelegate(loader, queue: QtIOSHTTPAudioLoader.ioQueue)
             item = AVPlayerItem(asset: asset)
         } else { item = AVPlayerItem(url: source) }
-        item.audioTimePitchAlgorithm = .timeDomain
+        item.audioTimePitchAlgorithm = .spectral
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self, weak item] _, _ in
             self?.onMain {
                 guard let self = self, let item = item, !self.remoteOwned,
@@ -425,6 +429,16 @@ public final class QtIOSAudio: NSObject {
             let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             self.emitError(error?.localizedDescription ?? "音频流意外中断")
         }
+        stalledObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
+        ) { [weak self, weak item] _ in
+            guard let self = self, let item = item, !self.remoteOwned,
+                  self.epoch == requestEpoch, self.player.currentItem === item else { return }
+            if self.intending && !self.interrupted {
+                self.emitWaiting()
+                self.scheduleStallWatchdog(requestEpoch)
+            }
+        }
         player.replaceCurrentItem(with: item)
         player.volume = volume
         // The initial KVO callback can precede replaceCurrentItem.
@@ -435,10 +449,7 @@ public final class QtIOSAudio: NSObject {
     private func onReady(_ item: AVPlayerItem, _ requestEpoch: UInt64) {
         guard !ready else { return }
         ready = true
-        QtIOSAudioDSP.install(item, { [weak self, weak item] in
-            guard let self = self, let item = item else { return false }
-            return !self.remoteOwned && self.epoch == requestEpoch && self.player.currentItem === item
-        }, { [weak self] supported in self?.dspSupported = supported })
+        syncDspTap()
         let target = pendingPosition
         let seekRevision = epoch
         let finish: (Bool) -> Void = { [weak self, weak item] _ in
@@ -459,6 +470,55 @@ public final class QtIOSAudio: NSObject {
             player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                         toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: finish)
         } else { finish(true) }
+    }
+
+    private func syncDspTap() {
+        guard !remoteOwned, ready, let item = player.currentItem else { return }
+        if QtIOSAudioDSP.shared.isAnyEffectActive() {
+            guard !dspInstalled else { return }
+            dspInstalled = true
+            let requestEpoch = epoch
+            QtIOSAudioDSP.install(item, { [weak self, weak item] in
+                guard let self = self, let item = item else { return false }
+                return !self.remoteOwned && self.epoch == requestEpoch && self.player.currentItem === item
+                    && self.dspInstalled && QtIOSAudioDSP.shared.isAnyEffectActive()
+            }, { [weak self] supported in
+                self?.dspSupported = supported
+                if !supported { self?.dspInstalled = false }
+            })
+        } else if dspInstalled || item.audioMix != nil {
+            dspInstalled = false
+            item.audioMix = nil
+            dspSupported = true
+        }
+    }
+
+    private func cancelStallWatchdog() {
+        stallWatchdog?.cancel()
+        stallWatchdog = nil
+        stallNudged = false
+    }
+
+    private func scheduleStallWatchdog(_ requestEpoch: UInt64) {
+        guard stallWatchdog == nil, intending, !interrupted, !remoteOwned,
+              !loadedID.isEmpty, player.currentItem != nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.stallWatchdog = nil
+            guard !self.remoteOwned, self.epoch == requestEpoch,
+                  self.intending, !self.interrupted,
+                  self.player.currentItem != nil,
+                  self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+            if !self.stallNudged {
+                self.stallNudged = true
+                self.applyTransport()
+                if self.stallWatchdog == nil { self.scheduleStallWatchdog(requestEpoch) }
+            } else {
+                self.emitError("音频缓冲超时")
+            }
+        }
+        stallWatchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: work)
     }
 
     private func naturalEnd() {
@@ -483,8 +543,11 @@ public final class QtIOSAudio: NSObject {
         statusObservation = nil
         if let observer = endObserver { NotificationCenter.default.removeObserver(observer) }
         if let observer = failedObserver { NotificationCenter.default.removeObserver(observer) }
+        if let observer = stalledObserver { NotificationCenter.default.removeObserver(observer) }
         endObserver = nil
         failedObserver = nil
+        stalledObserver = nil
+        cancelStallWatchdog()
         for (mediaID, request) in pending where !request.preload {
             request.timer.cancel()
             pending.removeValue(forKey: mediaID)
@@ -499,6 +562,7 @@ public final class QtIOSAudio: NSObject {
         }
         pinnedCacheFile = ""
         ready = false
+        dspInstalled = false
     }
 
     public func play() {
@@ -524,6 +588,7 @@ public final class QtIOSAudio: NSObject {
             if remoteOwned { remoteCommandListener?("pause", ""); return }
             intending = false
             interrupted = false
+            cancelStallWatchdog()
             player.pause()
             publishPlaying(false)
             publishNowPlaying()
@@ -540,6 +605,7 @@ public final class QtIOSAudio: NSObject {
     private func stopLocal(clearQueue: Bool) {
         intending = false
         interrupted = false
+        cancelStallWatchdog()
         retireItem()
         cancelPending()
         pendingPosition = 0
@@ -636,9 +702,15 @@ public final class QtIOSAudio: NSObject {
     }
 
     public func effectsSupported() -> Bool { mainValue { !remoteOwned && dspSupported } }
-    public func setEqualizerEnabled(_ enabled: Bool) { QtIOSAudioDSP.shared.setEqualizer(enabled) }
+    public func setEqualizerEnabled(_ enabled: Bool) {
+        QtIOSAudioDSP.shared.setEqualizer(enabled)
+        onMain { self.syncDspTap() }
+    }
     public func setEqualizerBands(_ json: String) { QtIOSAudioDSP.shared.setBands(json) }
-    public func setEnhanceEnabled(_ enabled: Bool) { QtIOSAudioDSP.shared.setEnhance(enabled) }
+    public func setEnhanceEnabled(_ enabled: Bool) {
+        QtIOSAudioDSP.shared.setEnhance(enabled)
+        onMain { self.syncDspTap() }
+    }
     public func setEnhanceGain(_ value: String) { QtIOSAudioDSP.shared.setGain(value) }
 
     @discardableResult private func activateSession() -> Bool {
@@ -681,12 +753,19 @@ public final class QtIOSAudio: NSObject {
         guard !remoteOwned, !loadedID.isEmpty else { return }
         switch player.timeControlStatus {
         case .playing:
+            cancelStallWatchdog()
             if lastWaiting { lastWaiting = false; emit("canplay", loadedID) }
             publishPlaying(true)
         case .waitingToPlayAtSpecifiedRate:
-            if intending { emitWaiting() }
+            if intending && !interrupted {
+                emitWaiting()
+                scheduleStallWatchdog(epoch)
+            }
         case .paused:
-            if !intending || interrupted { publishPlaying(false) }
+            if !intending || interrupted {
+                cancelStallWatchdog()
+                publishPlaying(false)
+            }
         @unknown default:
             break
         }
@@ -695,6 +774,7 @@ public final class QtIOSAudio: NSObject {
     private func emitError(_ message: String) {
         intending = false
         interrupted = false
+        cancelStallWatchdog()
         player.pause()
         lastWaiting = false
         publishPlaying(false)
@@ -1145,8 +1225,11 @@ public final class QtIOSAudio: NSObject {
             let name = "qt-cache-\(UUID().uuidString).\(ext)"
             let destination = self.cacheDirectory.appendingPathComponent(name)
             // URLSession removes the temporary URL after this callback returns.
-            // Commit the copy before that return, then publish only its own epoch.
-            do { try self.files.copyItem(at: temporary, to: destination) } catch {
+            // Prefer atomic move to avoid duplicating large lossless files; fall back to copy across volumes.
+            do {
+                do { try self.files.moveItem(at: temporary, to: destination) }
+                catch { try self.files.copyItem(at: temporary, to: destination) }
+            } catch {
                 self.onMain { self.finishDownload(mediaID, token) }
                 return
             }

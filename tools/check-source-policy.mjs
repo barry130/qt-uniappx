@@ -208,24 +208,53 @@ await check("Android address memo rejects stale cross-thread writes without stop
     CountDownLatch: Latch, ReentrantLock: class { lock() {} unlock() {} }, IOException: Error, Uri: { parse: value => value },
     RESOLVE_SCHEME: "qt-resolve", RESOLVE_TIMEOUT_SECONDS: 15, TimeUnit: { SECONDS: 1 },
     nativeMediaUri: value => value, gCacheKeyByMid: new ConcurrentMap(), cbResolveRequest: null,
+    gPreloadGeneration: new Atomic(),
+    QtPlaybackPolicy: {
+      applyResolvedUrl: (dataSpec, url, referer) => {
+        const builder = dataSpec.buildUpon().setUri(url);
+        const trimmed = typeof referer === "string" ? referer.trim() : "";
+        if (trimmed.length > 0 && /^https?:\/\//i.test(url)) {
+          builder.setHttpRequestHeaders({ ...(dataSpec.httpRequestHeaders || {}), Referer: trimmed });
+        }
+        return builder.build();
+      },
+    },
     gPlayer: { stop: () => stops++ },
     getHandler: () => ({ post: task => { posted.push(task); task.run(); return true; } }),
   });
   vm.runInContext(compile(code.replaceAll(".toInt()", "")) +
-    "\nglobalThis.api={...exports,QtResolveResolver,QtResolveFire,PendingResolve,gPendingResolves,gResolvedUrls,gSourcePolicyGeneration,gReloadVersions,ResolvedAudioUrl,acquireResolve,releaseResolve};", context);
+    "\nglobalThis.api={...exports,QtResolveResolver,QtResolveFire,PendingResolve,gPendingResolves,gResolvedUrls,gResolveReferers,gSourcePolicyGeneration,gReloadVersions,ResolvedAudioUrl,acquireResolve,releaseResolve};", context);
   api = context.api;
   api.audioOnResolveRequest({ invoke: (mediaId, requestId) => {
     resolutions++;
     api.audioResolveDone(mediaId, "https://fixture.invalid/" + resolutions, requestId);
   } });
-  const spec = { uri: { getScheme: () => "qt-resolve", getQueryParameter: () => "kw:1", toString: () => "qt-resolve://1" },
-    position: 0, buildUpon: () => ({ setUri: url => ({ build: () => ({ url }) }) }) };
+  const spec = {
+    uri: { getScheme: () => "qt-resolve", getQueryParameter: () => "kw:1", toString: () => "qt-resolve://1" },
+    position: 0,
+    httpRequestHeaders: {},
+    buildUpon: () => {
+      let nextUri = "";
+      let headers = {};
+      const builder = {
+        setUri: url => { nextUri = url; return builder; },
+        setHttpRequestHeaders: nextHeaders => { headers = nextHeaders; return builder; },
+        build: () => ({ url: nextUri, headers }),
+      };
+      return builder;
+    },
+  };
   const resolver = new api.QtResolveResolver();
-  assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/1");
+  api.gResolveReferers.put("kw:1", "https://ref.invalid/");
+  const first = resolver.resolveDataSpec(spec);
+  assert.equal(first.url, "https://fixture.invalid/1");
+  assert.equal(first.headers.Referer, "https://ref.invalid/");
   assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/1");
   assert.equal(resolutions, 1);
   api.audioInvalidateSourcePolicy();
-  assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/2");
+  const afterInvalidate = resolver.resolveDataSpec(spec);
+  assert.equal(afterInvalidate.url, "https://fixture.invalid/2");
+  assert.equal(afterInvalidate.headers.Referer, undefined);
   // Emulate a loader put racing with the main-thread clear. The real memo entry
   // keeps the old generation, so the following open must resolve again.
   api.audioInvalidateSourcePolicy();
