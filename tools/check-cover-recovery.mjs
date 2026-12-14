@@ -8,22 +8,28 @@ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replaceAll('
 const between=(s,a,b)=>s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a)+a.length));
 const strip=s=>stripTypeScriptTypes(s.replace(/^import[\s\S]*?from\s+["'][^"']+["'];?\s*/gm,'').replace(/\bexport /g,''),{mode:'strip'});
 const source=read('stores/player.ts');
-let disk='', downloaded='', fetches=[], savedUrls=[], invalidated=0, resolveNetwork;
+let disk='', downloaded='', fetches=[], savedUrls=[], rememberedCovers=[], invalidated=0, resolveNetwork;
 const ctx={
   musicApi:{songCover:async(s,refresh=false)=>{fetches.push({pic:s.picUrl,refresh});return resolveNetwork?await new Promise(r=>resolveNetwork=r):refresh?'https://fresh':'https://cover';}},
   cachedCoverFile:()=>disk,cacheCoverFile:async(_key,url)=>{savedUrls.push(url);return downloaded;},
   invalidateCachedCover:()=>{invalidated++;disk='';},statLocalFile:()=>-1,
   isLocalAudioPath:p=>!!p&&(p.startsWith('/')||p.startsWith('file:')||p.startsWith('unifile:')),
   audioPlayer:{setTrackCover(){}},logMsg(){},logMsgWarn(){},
+  rememberRecommendTrackCover:(s,override='')=>{
+    const url=override||(s&&s.picUrl)||'';
+    if(s&&/^https?:\/\//i.test(url)) rememberedCovers.push({key:`${s.platform}:${s.id}`,url});
+  },
+  rememberRecommendTrackCovers:(list=[])=>{for(const s of list) ctx.rememberRecommendTrackCover(s);},
 };
 const api=runInNewContext(strip(between(source,'function imageSrcOfLocal','/** 歌曲 key 安全化')+between(source,'class PlayerStore {','\nconst player = reactive(new PlayerStore())'))+'\n({PlayerStore,imageSrcOfLocal,coverSrcUsable})',ctx);
 const song=()=>({id:'a',platform:'wyy',name:'自由的你',singer:'G.E.M.邓紫棋',picUrl:'',url:'/song.mp3'});
 const host=()=>{const s=song();return Object.assign(Object.create(api.PlayerStore.prototype),{current:s,playSeq:1,coverLoads:new Map(),coverRetryAt:new Map(),embeddedCover:'',embeddedCoverKey:'',embeddedDiag:'内嵌标签：封面 0B',embeddedDiagKey:'wyy:a',localPathByMid:new Map([['wyy:a','/song.mp3']]),applyCover(song,url){song.picUrl=url;}});};
 const wait=async p=>{await Promise.all([...p.coverLoads.values()]);await Promise.resolve();};
-function reset(){disk='';downloaded='';fetches=[];savedUrls=[];resolveNetwork=null;invalidated=0;}
+function reset(){disk='';downloaded='';fetches=[];savedUrls=[];rememberedCovers=[];resolveNetwork=null;invalidated=0;}
 reset();{
-  const p=host();disk='/private/media-cover-a.img';p.resolveLocalCover(p.current,null);
+  const p=host();p.current.picUrl='https://origin-cover.example/a.jpg';disk='/private/media-cover-a.img';p.resolveLocalCover(p.current,null);
   assert.equal(p.coverOf(p.current),'file:///private/media-cover-a.img');assert.equal(fetches.length,0);
+  assert.deepEqual(rememberedCovers,[{key:'wyy:a',url:'https://origin-cover.example/a.jpg'}],'disk-cache hit still remembers original HTTP cover before overwriting picUrl');
   p.current.picUrl='/private/legacy.jpg';assert.equal(p.coverOf(p.current),'file:///private/legacy.jpg');
   p.current.picUrl='file:///private/legacy.jpg';assert.equal(p.coverOf(p.current),p.current.picUrl);
   disk='/private/media-cover-wyy%3A3436855494.img';p.resolveLocalCover(p.current,null);
@@ -34,6 +40,7 @@ reset();{
   p.resolveLocalCover(p.current,null);p.resolveLocalCover(p.current,null);await wait(p);
   assert.equal(fetches.length,1);assert.equal(fetches[0].pic,'','missing file cannot short-circuit API');
   assert.equal(p.coverOf(p.current),'file:///private/downloaded.img');assert.match(p.embeddedDiag,/联网补齐并缓存/);
+  assert.deepEqual(rememberedCovers,[{key:'wyy:a',url:'https://cover'}],'fresh network cover is remembered before local cache overwrite');
 }
 reset();{
   const p=host();p.current.picUrl='https://expired';p.resolveLocalCover(p.current,null);await wait(p);

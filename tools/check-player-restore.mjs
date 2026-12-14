@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { stripTypeScriptTypes } from 'node:module';
+import { ListenSession } from '../services/listen-session.ts';
 
 const read = path => fs.readFileSync(new URL('../' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const compile = source => stripTypeScriptTypes(source.replace(/^import[\s\S]*?\bfrom\s*["'][^"']+["'];?\s*/gm, ''), { mode: 'strip' }).replace(/^export /gm, '');
@@ -29,9 +30,9 @@ function fixture() {
     uni: {
       getStorageSync: key => storage.get(key) ?? '',
       setStorageSync(key, value) { writes.push([key, value]); storage.set(key, value); },
-      removeStorageSync: key => storage.delete(key), $on: noop,
+      removeStorageSync: key => storage.delete(key), $on: noop, $emit: noop,
     },
-    ListenSession: class { start() {} resetSample() {} },
+    ListenSession,
     collectionStorageKey: key => key, prepareCollectionStorage: noop,
     likeSync: () => ({ load: noop }), generateGlobalPid: () => 'migrated-pid',
     DEFAULT_PLAYLIST_COVER_ASSET: '/static/icon.png', DISLIKES_CHANGED_EVENT: 'dislikes', SOURCE_POLICY_CHANGED_EVENT: 'source-policy',
@@ -42,7 +43,7 @@ function fixture() {
       pause: () => events.push('pause'), stop: () => events.push('stop'),
       clearAudioCache: () => { events.push('clear-cache'); return true; },
     },
-    setInterval: () => 1, clearInterval: noop, isLocalAudioPath: () => false,
+    setInterval: () => 1, clearInterval: noop, setTimeout, clearTimeout, isLocalAudioPath: () => false,
     isHarmonyOs: () => false,
   });
   vm.runInContext(compile(jsonCode + '\n' + read('stores/persist-codec.ts') + '\n' + playerCode)
@@ -64,6 +65,181 @@ function fixture() {
 
 let passed = 0;
 async function check(name, fn) { await fn(); console.log('PASS ' + name); passed++; }
+await check('opening a restored track ignores an absent or unrelated native timeline', () => {
+  const scenario = fixture(); scenario.seed();
+  const player = new scenario.PlayerStore(); player.restore();
+  const native = scenario.context.audioPlayer;
+  native.currentTime = () => 0;
+  native.isDlnaActive = () => false;
+  for (const mediaId of ['', 'qq:next-track', 'other:saved-track']) {
+    native.currentMediaId = () => mediaId;
+    player.syncProgressNow();
+    assert.equal(player.progress, 37.5);
+  }
+  native.currentMediaId = () => 'qq:saved-track';
+  native.currentTime = () => 51;
+  player.syncProgressNow();
+  assert.equal(player.progress, 51);
+  native.currentTime = () => 0;
+  player.syncProgressNow();
+  assert.equal(player.progress, 0);
+});
+await check('paused seeks survive immediate process death, including backwards and zero, without writing the queue', () => {
+  const scenario = fixture(); scenario.seed();
+  const native = scenario.context.audioPlayer;
+  Object.assign(native, { dlnaPlaybackState: () => null, seek: noop, isDlnaActive: () => false,
+    currentMediaId: () => 'qq:saved-track', currentTime: () => 37.5 });
+  for (const position of [151, 14, 0]) {
+    const player = new scenario.PlayerStore(); player.restore();
+    player.persist();
+    const before = scenario.writes.length;
+    player.seek(position);
+    player.syncProgressNow();
+    assert.equal(player.progress, position, 'ignore native position before seek completes');
+    assert.deepEqual(scenario.writes.slice(before).map(([key]) => key), ['qt-player-progress']);
+    const restarted = new scenario.PlayerStore(); restarted.restore();
+    assert.equal(restarted.progress, position);
+    assert.equal(restarted.current, restarted.queue[2]);
+    assert.equal(restarted.playing, false);
+  }
+});
+await check('an older checkpoint cannot overwrite a newer full save of the same track', () => {
+  const scenario = fixture(); scenario.seed();
+  scenario.storage.set('qt-player-progress', JSON.stringify({key:'qq:saved-track', progress:70, duration:240}));
+  const player = new scenario.PlayerStore(); player.restore();
+  assert.equal(player.progress, 70);
+  player.progress = 181; player.saveProgressLight();
+  player.progress = 6; player.persist();
+  const restarted = new scenario.PlayerStore(); restarted.restore();
+  assert.equal(restarted.progress, 6);
+  assert.equal(restarted.lastPersistAt, 6);
+});
+await check('single taps append one track only and preserve prior queue order', async () => {
+  const scenario = fixture();
+  const player = new scenario.PlayerStore();
+  player.queue = [song('A'), song('B')];
+  const played = [];
+  player.play = async (track, replacement) => {
+    assert.equal(replacement.length, 0);
+    played.push(track.id);
+  };
+  for (const track of [song('D'), song('D'), song('A')]) await player.playSingle(track);
+  assert.deepEqual([...player.queue].map(track => track.id), ['A', 'B', 'D']);
+  assert.deepEqual(played, ['D', 'D', 'A']);
+});
+await check('missing native time callbacks use real positions, never extrapolation, stale tracks or seeks', () => {
+  const scenario = fixture(); scenario.seed();
+  let now = 100000, position = 1, nativeId = 'qq:saved-track', tick, nativeTime;
+  const samples = [];
+  Object.assign(scenario.context, {
+    Date:{ now: () => now }, listenClockNow: () => now,
+    setInterval(callback) { tick = callback; return 1; },
+    useListenStatsStore: () => ({ load:noop, flush:noop, recordProgress: (track, seconds) => samples.push([track.id, seconds]) }),
+  });
+  Object.assign(scenario.context.audioPlayer, {
+    bind(callback) { nativeTime = callback; }, currentTime:() => position, currentMediaId:() => nativeId,
+    isDlnaActive:() => false, dlnaPlaybackState:() => null, isNativeIntendingToPlay:() => true, rate:1,
+  });
+  const player = new scenario.PlayerStore(); player.restore();
+  player.playing = true;
+  player.lastPersistAt = 1000;
+  const advance = value => { now += 1000; position = value; tick(); };
+  nativeTime(position, 240);
+  advance(2); advance(3);
+  assert.deepEqual(samples, [['saved-track', 1], ['saved-track', 1]]);
+  nativeTime(3, 240);
+  advance(3); advance(95);
+  assert.equal(samples.length, 2);
+  nativeId = 'qq:next-track'; advance(96);
+  nativeId = 'qq:saved-track'; advance(97);
+  assert.equal(samples.length, 2);
+  player.playing = false; player.listenSession.resetSample(); advance(97);
+  player.playing = true; advance(98); advance(99);
+  assert.equal(samples.length, 3);
+  now += 1000; nativeTime(100, 240); position = 100; tick();
+  assert.equal(samples.length, 4);
+});
+await check('slow preparation follows only the playing request across prefetch, pause and retry', async () => {
+  const scenario = fixture(); scenario.seed();
+  const timers = new Map(), requests = [];
+  let receive, timerId = 0;
+  Object.assign(scenario.context.audioPlayer, {
+    onResolveRequest(callback) { receive = callback; }, isDlnaActive: () => false, resolveDone:noop,
+  });
+  Object.assign(scenario.context, {
+    localFirstEnabled: () => false, sourcePolicyRevision: () => 1, preferredSource: () => null,
+    musicApi:{ playRefererOf: () => '' },
+    setTimeout(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
+    clearTimeout: key => timers.delete(key),
+  });
+  const player = new scenario.PlayerStore(); player.restore();
+  player.playing = true;
+  player.effQualityOf = () => '320';
+  player.fetchUrlWithTimeout = () => new Promise(resolve => requests.push(resolve));
+  const current = player.current;
+  receive('qq:saved-track', 'original');
+  receive('qq:next-track', 'prefetch');
+  assert.equal(player.preparingPlayback, false);
+  const expire = () => {
+    for (const [key, timer] of timers) {
+      if (timer.delay !== 700) continue;
+      timers.delete(key); timer.callback();
+    }
+  };
+  expire();
+  assert.equal(player.preparingPlayback, true);
+  player.playing = false;
+  assert.equal(player.preparingPlayback, false);
+  player.playing = true;
+  player.current = song('unrelated');
+  assert.equal(player.preparingPlayback, false);
+  player.current = current;
+  receive('qq:saved-track', 'replacement');
+  assert.equal(player.preparingPlayback, false);
+  expire();
+  requests[0]({ url:'https://owned.invalid/old', stalled:false });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.preparingPlayback, true);
+  requests[2]({ url:'https://owned.invalid/current', stalled:false });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.preparingPlayback, false);
+});
+await check('install retries only the failed current track once, never a prefetch, pause or new selection', async () => {
+  for (const action of ['install', 'pause', 'switch', 'prefetch', 'cancel']) {
+    const scenario = fixture(); scenario.seed();
+    let receive, installed = false;
+    const native = scenario.context.audioPlayer;
+    native.onResolveRequest = callback => { receive = callback; };
+    native.isDlnaActive = () => false;
+    native.resolveFail = noop;
+    Object.assign(scenario.context, {
+      activePack: () => installed ? {} : null, activeMetaPack: () => ({}),
+      localFirstEnabled: () => false, sourcePolicyRevision: () => 1, preferredSource: () => null,
+    });
+    const player = new scenario.PlayerStore(); player.restore();
+    player.playing = true;
+    player.effQualityOf = () => '320';
+    player.fetchUrlWithTimeout = async () => ({ url: '', stalled: false });
+    const calls = [];
+    player.pushTimeline = (track, position) => calls.push([track.id, position]);
+    const revision = player.playbackRevision();
+    receive(action == 'prefetch' ? 'qq:next-track' : 'qq:saved-track', 'load');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(player.waitingForPlayPack(), action != 'prefetch');
+    if (action != 'prefetch') {
+      player.handlePlaybackError();
+      assert.equal(player.playing, false);
+      assert.equal(player.current.id, 'saved-track');
+    }
+    if (action == 'pause') player.pause();
+    if (action == 'switch') player.current = player.queue[1];
+    installed = action != 'cancel';
+    player.retryAfterPackInstall(revision);
+    player.retryAfterPackInstall(revision);
+    assert.deepEqual(calls, action == 'install' ? [['saved-track', 37.5]] : [], action);
+    assert.equal(player.queue.length, 3);
+  }
+});
 for (const legacy of [false, true]) await check('cold start preserves paused current, exact queue occurrence and progress; legacy=' + legacy, () => {
   const f = fixture(); f.seed({ legacy });
   const player = new f.PlayerStore(); player.restore();

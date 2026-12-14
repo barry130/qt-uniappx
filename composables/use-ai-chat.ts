@@ -1255,11 +1255,17 @@ export function titleOf(content: string): string {
  * 全被摘空时回落原文——宁可搜得宽，也不能不搜。
  */
 export function searchKeyword(content: string): string {
+  const title = content.match(/《([^》]+)》/);
+  if (title != null) return title[1].trim();
   let text = content.replace(/[，。！？、,.!?~～;；:：\-—()（）"“”'‘’]+/g, " ");
   for (let i = 0; i < FILLER_WORDS.length; i++) {
     text = text.split(FILLER_WORDS[i]).join(" ");
   }
   text = text.replace(/\s+/g, " ").trim();
+  if (/写代码|编程|写程序|敲代码/.test(text)) {
+    const named = text.replace(/随便|适合|晚上|夜晚|深夜|夜间|白天|写代码|编程|写程序|敲代码|时候|时听|用来|可以|听的|的|些|适用|\s/g, "");
+    if (!named) return /晚上|夜晚|深夜|夜间/.test(text) ? "夜晚 专注 LoFi" : "专注 轻音乐";
+  }
   if (text.length == 0) text = content.replace(/\s+/g, " ").trim();
   if (text.length > 40) text = text.substring(0, 40);
   return text;

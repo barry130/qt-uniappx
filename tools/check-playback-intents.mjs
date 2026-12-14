@@ -16,13 +16,40 @@ const between = (s, a, b) => s.slice(s.indexOf(a), s.indexOf(b, s.indexOf(a)));
 const playerSource = read('stores/player.ts');
 const playerClass = between(playerSource, 'class PlayerStore {', '\nconst player = reactive(new PlayerStore())');
 function load(s, names, extra = {}) {
-  const ctx = vm.createContext({ console, logMsg: noop, logWarn: noop, logErrV: noop, logMsgWarn: noop, qtShowToast: noop, ...extra });
+  const ctx = vm.createContext({ console, uni: { $emit: noop, $on: noop, $off: noop }, logMsg: noop, logWarn: noop, logErrV: noop, logMsgWarn: noop, qtShowToast: noop, ...extra });
   vm.runInContext(compile(s) + '\n;globalThis.api={' + names.join(',') + '}', ctx);
   return ctx.api;
 }
 const song = (id, platform = 'wyy') => ({ id, platform, name: id, singer: '', album: '', picUrl: '' });
 let passed = 0;
 async function check(name, fn) { await fn(); console.log('  ok ' + name); passed++; }
+await check('real daily/player entry points carry explicit attribution; manual playback clears it and FM navigation preserves it', async () => {
+  const host = await listFixture({ initialStorage: { 'qt-gapless': false } });
+  try {
+    host.player.restore();
+    const attribution = host.load('services/server-recommend.ts');
+    const songs = ['attribution-a', 'attribution-b', 'attribution-c'].map(id => ({ ...song(id), duration: 180 }));
+    const page = load(between(read('pages/daily-recommend/index.uvue'), 'function playAll(): void {', '\nconst {'), ['playAll', 'playSong'], {
+      player: host.player, visibleSongs: { value: songs }, result: { value: { recommendationId: 'daily-request' } },
+    });
+    page.playAll(); await host.flush();
+    assert.deepEqual(JSON.parse(JSON.stringify(attribution.getActivePlayAttribution())), { playSource: 'daily_recommend', recommendationId: 'daily-request' });
+    host.player.next(true); await host.flush();
+    assert.equal(attribution.getActivePlayAttribution().recommendationId, 'daily-request');
+    await host.player.play(songs[2]); await host.flush();
+    assert.deepEqual(JSON.parse(JSON.stringify(attribution.getActivePlayAttribution())), { playSource: 'manual', recommendationId: null });
+    page.playSong(songs[0]); await host.flush();
+    assert.equal(attribution.getActivePlayAttribution().recommendationId, 'daily-request');
+    await host.player.playSingle(songs[1]); await host.flush();
+    assert.equal(attribution.getActivePlayAttribution().playSource, 'manual');
+    host.player.radioActive = true;
+    attribution.setActivePlayAttribution('fm', 'fm-request');
+    host.player.next(false, false, true); await host.flush();
+    assert.deepEqual(JSON.parse(JSON.stringify(attribution.getActivePlayAttribution())), { playSource: 'fm', recommendationId: 'fm-request' });
+    host.player.previous(); await host.flush();
+    assert.equal(attribution.getActivePlayAttribution().recommendationId, 'fm-request');
+  } finally { await host.close(); }
+});
 for (const result of [song('sub'), null]) await check('stale local substitute cannot change the new selection: ' + (result?.id ?? 'failure'), async () => {
   const d = defer(), events = [];
   const { PlayerStore } = load(playerClass, ['PlayerStore'], { findSubstituteSong: () => d.promise });
@@ -211,6 +238,38 @@ if (process.env.QT_HARMONY_DIST) await check('generated Harmony artifact contain
   assert.ok(native.includes('convertKey({ data: bytes }, null)'));
   assert.ok(native.includes("createVerify('Ed25519')"));
 });
+await check('only the exact verified preview may be consumed once by installation', async () => {
+  const pack = 'track/*__QT_SIGN__' + JSON.stringify({ alg:'ed25519', sig:Buffer.alloc(64).toString('base64') }) + '*/';
+  let calls = 0;
+  const timers = new Map();
+  const api = load(read('services/pack-signature.uts'), ['verifyOfficialSignature', 'verifyPackPreview', 'discardPackPreview'], {
+    parseJsonToUtso: text => ({ get: key => JSON.parse(text)[key] }),
+    verifyPackSignature(content, signature, publicKey, callback) {
+      calls++;
+      callback({ ok:true, value:content === 'track' ? 'ok' : 'bad', error:'' });
+    },
+    setTimeout(callback, delay) { timers.set(delay, callback); return delay; }, clearTimeout: key => timers.delete(key),
+  });
+  assert.ok((await api.verifyPackPreview(pack)).ok);
+  assert.ok((await api.verifyOfficialSignature(pack)).ok);
+  assert.equal(calls, 1);
+  assert.equal(timers.size, 0);
+  assert.ok((await api.verifyOfficialSignature(pack)).ok);
+  assert.equal(calls, 2);
+  await api.verifyPackPreview(pack);
+  assert.equal((await api.verifyOfficialSignature('changed' + pack)).ok, false);
+  api.discardPackPreview(pack);
+  assert.equal(timers.size, 0);
+  await api.verifyOfficialSignature(pack);
+  assert.equal(calls, 5);
+  await api.verifyPackPreview(pack);
+  for (const expire of [...timers.values()]) expire();
+  await api.verifyOfficialSignature(pack);
+  assert.equal(calls, 7);
+  assert.equal((await api.verifyPackPreview('changed' + pack)).ok, false);
+  assert.equal((await api.verifyOfficialSignature('changed' + pack)).ok, false);
+  assert.equal(calls, 9);
+});
 await check('verification settles even when the native bridge never calls back', async () => {
   // 模拟原生桥未执行或未回调导致 Promise 悬挂，调用方 await 与 loading 一直等待。
   // 这里验证服务侧超时收口；具体桥接故障原因由生成产物检查另行核对。
@@ -228,6 +287,7 @@ await check('verification settles even when the native bridge never calls back',
   ]);
   assert.notEqual(raced, 'still-pending', 'bridge silence must not hang the caller forever');
   assert.equal(raced.ok, false);
+  assert.equal(raced.retryable, true);
   assert.ok(String(raced.message).length > 0, 'timeout path still carries a user-facing reason');
   // 同步抛错的桥也必须收口，而不是把异常冒到页面
   const { verifyOfficialSignature: throwing } = load(src, ['verifyOfficialSignature'], {
@@ -238,6 +298,51 @@ await check('verification settles even when the native bridge never calls back',
   const thrown = await throwing(pack);
   assert.equal(thrown.ok, false);
   assert.ok(String(thrown.message).includes('bridge exploded'));
+});
+await check('pack preview retries the same file only on request and ignores late verification', async () => {
+  const signature = Buffer.alloc(64).toString('base64');
+  const pack = 'music/*__QT_SIGN__' + JSON.stringify({ alg: 'ed25519', sig: signature }) + '*/';
+  const page = read('pages/source-pack/index.uvue');
+  for (const scenario of ['retry', 'cancel', 'leave', 'invalid']) {
+    const callbacks = [], prompts = [], installs = [], choices = [], guards = [];
+    const service = load(read('services/pack-signature.uts'), ['verifyPackPreview', 'discardPackPreview'], {
+      parseJsonToUtso: text => ({ get: key => JSON.parse(text)[key] }),
+      verifyPackSignature: (text, sig, key, callback) => { assert.equal(text, 'music'); callbacks.push(callback); },
+      setTimeout: (callback, delay) => { if (delay === 10000) guards.push(callback); return 1; }, clearTimeout: noop,
+    });
+    const api = load('let pageAlive = true; function leave(){pageAlive = false;}\n' +
+      between(page, 'let installPending', '/** URL 输入弹层状态'), ['confirmAndInstall', 'leave'], {
+      ...service, beginLoading: noop, finishLoading: noop, refreshSourceUi: noop, truncateText: text => text,
+      isOfficialPackId: () => true, parsePackHeader: () => ({ id: 'play-official', name: 'play', kind: 'play' }),
+      pickSmokeSongs: async () => [], installFromText: async (...args) => { installs.push(args); return { ok: true }; },
+      qtConfirm: options => { prompts.push(options); const choice = defer(); choices.push(choice); return choice.promise; },
+    });
+    const pending = api.confirmAndInstall(pack, 'file', 'play.js');
+    await api.confirmAndInstall(pack, 'file', 'play.js');
+    assert.equal(callbacks.length, 1);
+    if (scenario === 'invalid') callbacks[0]({ ok: true, value: 'bad' });
+    else guards[0]();
+    await drain();
+    callbacks[0]({ ok: true, value: 'ok' }); await drain();
+    assert.equal(prompts.length, 1);
+    if (scenario === 'invalid') assert.equal(prompts[0].showCancel, false);
+    else {
+      assert.equal(prompts[0].confirmText, '重新校验');
+      assert.equal(prompts[0].showCancel, true);
+    }
+    if (scenario === 'leave') api.leave();
+    choices[0].resolve(scenario !== 'cancel'); await drain();
+    if (scenario === 'retry') {
+      assert.equal(callbacks.length, 2);
+      callbacks[1]({ ok: true, value: 'ok' }); await drain();
+      assert.equal(prompts[1].confirmText, '安装');
+      assert.equal(installs.length, 0);
+      choices[1].resolve(true); await drain();
+      assert.deepEqual(installs[0], [pack, [], 'file', 'play.js']);
+    } else assert.equal(callbacks.length, 1);
+    await pending;
+    assert.equal(installs.length, scenario === 'retry' ? 1 : 0);
+  }
 });
 await check('fallback timeline starts local audio and resolves remote audio', () => {
   const src = read('services/audio-player.uts');

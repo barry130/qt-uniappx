@@ -68,8 +68,24 @@
 import { musicApi } from "./music-api";
 import { sourceEnabled, sourcePolicyFingerprint, sourcePolicyConfigured, sourcePolicyRevision, assertSourcePolicyCurrent } from "./source-policy";
 import { loadAccountTodayResult, generateAccountDailyRecommend, clearAccountTodayResult } from "./account-daily-recommend";
-import { readRecommendationChoice, recommendationChoiceRevision, recommendationChoiceCurrent } from "@/stores/recommendation-source";
+import {
+  readRecommendationChoice,
+  recommendationChoiceRevision,
+  recommendationChoiceCurrent,
+  resolveRecommendationOrigin,
+} from "@/stores/recommendation-source";
 import type { RecommendationChoice } from "@/stores/recommendation-source";
+import {
+  canShowServerRecommend,
+  canUseServerRecommend,
+  currentRecommendAccountId,
+  enabledServerRecommendPlatforms,
+  readServerDailyCache,
+  writeServerDailyCache,
+  clearServerDailyCache,
+  fetchServerDailyRecommend,
+} from "./server-recommend";
+import type { ServerRecommendPayload } from "./server-recommend";
 import { readAggregateSources } from "./aggregate-sources";
 import { collectDimensionLanes, interleaveByLanes, laneCoverage } from "./recommend-dimensions";
 import type { DimensionLanes } from "./recommend-dimensions";
@@ -375,10 +391,11 @@ export interface DailyRecommendItem {
 /** 一次生成的结果 */
 export interface DailyRecommendResult {
   /** Missing on legacy application results; account supply never uses app ranking. */
-  origin?: "app" | "account";
+  origin?: "app" | "account" | "server";
   sourceId?: string;
   accountId?: string;
   accountNickname?: string;
+  recommendationId?: string;
   sourcePolicy?: string;
   /** 本地日期 `YYYY-MM-DD` */
   date: string;
@@ -642,20 +659,86 @@ function writeDailyCache(store: DailyCacheStore): void {
  * 若按 `mode` 比对，下次进页面又算「模式不符」→ 重新搜全部音源再超时一次。
  * `taste` 同理：换了口味（心动 → 探索）必须重算，否则用户点了没反应。
  */
+function serverPayloadToDailyResult(
+  payload: ServerRecommendPayload,
+  taste: DailyTaste,
+  accountId: string,
+): DailyRecommendResult {
+  const dislikes = useDislikesStore();
+  const items: DailyRecommendItem[] = [];
+  for (let idx = 0; idx < payload.songs.length; idx++) {
+    const song = payload.songs[idx];
+    if (dislikes.isDisliked(song)) continue;
+    const reasonKey = song.platform + ":" + song.id;
+    const reason =
+      payload.reasons[reasonKey] != null && payload.reasons[reasonKey].length > 0
+        ? payload.reasons[reasonKey]
+        : "轻听服务端推荐";
+    items.push({ song, reason });
+  }
+  const tasteTitle = DAILY_TASTE_LABEL[taste] != null ? DAILY_TASTE_LABEL[taste] : "心动";
+  const notice =
+    items.length == 0
+      ? "轻听服务端暂无可用每日推荐，请先多听几首歌或切换推荐来源。"
+      : payload.coldStart
+        ? "历史收听记录较少，已为你补充轻听服务端热门候选。"
+        : null;
+  return {
+    origin: "server",
+    accountId,
+    recommendationId: payload.recommendationId,
+    sourcePolicy: sourcePolicyFingerprint(),
+    date: payload.date,
+    mode: "rule",
+    requested: "rule",
+    taste,
+    generatedAt: Date.now(),
+    title: "轻听服务端 · " + tasteTitle,
+    summary: "由轻听服务端基于你的历史收听、收藏与曲风偏好生成",
+    items,
+    notice,
+    profileText: "轻听服务端 · " + tasteTitle,
+    model: null,
+    styleLanes: [],
+    coldStart: payload.coldStart,
+    styleOptions: [],
+    styleSeeds: [],
+  };
+}
+
 export async function loadTodayResult(
   mode?: DailyRecommendMode,
   taste?: DailyTaste,
 ): Promise<DailyRecommendResult | null> {
   const choice = readRecommendationChoice("daily");
   const revision = recommendationChoiceRevision("daily");
+  const effectiveOrigin = resolveRecommendationOrigin(choice.origin, canShowServerRecommend());
   const account = { current: null as (() => boolean) | null };
   const policyToken = sourcePolicyRevision();
-  const result = choice.origin == "account"
+  if (effectiveOrigin == "server") {
+    if (!canUseServerRecommend()) return null;
+    const accountId = currentRecommendAccountId();
+    const resolvedTaste = taste != null ? taste : readTaste();
+    const platforms = enabledServerRecommendPlatforms();
+    const cached = readServerDailyCache({ accountId, taste: resolvedTaste, platforms });
+    if (cached == null) return null;
+    if (
+      !recommendationChoiceCurrent("daily", choice, revision) ||
+      sourcePolicyRevision() != policyToken ||
+      !canUseServerRecommend() ||
+      currentRecommendAccountId() != accountId
+    ) {
+      return null;
+    }
+    const mapped = serverPayloadToDailyResult(cached, resolvedTaste, accountId);
+    return mapped.items.length > 0 ? mapped : null;
+  }
+  const result = effectiveOrigin == "account"
     ? await loadAccountTodayResult(choice, revision, (current: () => boolean): void => { account.current = current; })
     : await loadAppTodayResult(mode, taste, choice, revision);
   const current = account.current;
   return recommendationChoiceCurrent("daily", choice, revision) &&
-    (choice.origin == "account" ? current != null && current() : sourcePolicyRevision() == policyToken) ? result : null;
+    (effectiveOrigin == "account" ? current != null && current() : sourcePolicyRevision() == policyToken) ? result : null;
 }
 
 function assertDailyChoiceCurrent(choice: RecommendationChoice, revision: number): void {
@@ -674,7 +757,7 @@ async function loadAppTodayResult(
   const cache = await readDailyCache();
   if (!recommendationChoiceCurrent("daily", choice, revision)) return null;
   const today = cache.today;
-  if (today != null && today.origin == "account") return null;
+  if (today != null && (today.origin == "account" || today.origin == "server")) return null;
   if (today == null) return null;
   if ((today.sourcePolicy != null || sourcePolicyConfigured()) && today.sourcePolicy != sourcePolicyFingerprint()) return null;
   if (today.date != todayKey()) return null;
@@ -692,8 +775,16 @@ async function loadAppTodayResult(
 export async function clearTodayResult(): Promise<void> {
   const choice = readRecommendationChoice("daily");
   const revision = recommendationChoiceRevision("daily");
-  if (choice.origin == "account") {
+  const effectiveOrigin = resolveRecommendationOrigin(choice.origin, canShowServerRecommend());
+  if (effectiveOrigin == "account") {
     clearAccountTodayResult(choice, revision);
+    return;
+  }
+  if (effectiveOrigin == "server") {
+    assertDailyChoiceCurrent(choice, revision);
+    if (canUseServerRecommend()) {
+      clearServerDailyCache(currentRecommendAccountId(), readTaste());
+    }
     return;
   }
   assertDailyChoiceCurrent(choice, revision);
@@ -2631,13 +2722,52 @@ export async function generateDailyRecommend(
 ): Promise<DailyRecommendResult> {
   const choice = readRecommendationChoice("daily");
   const revision = recommendationChoiceRevision("daily");
-  if (choice.origin == "account") {
+  const effectiveOrigin = resolveRecommendationOrigin(choice.origin, canShowServerRecommend());
+  if (effectiveOrigin == "account") {
     const account = { current: null as (() => boolean) | null };
     const result = await generateAccountDailyRecommend(options, choice, revision, (current: () => boolean): void => { account.current = current; });
     assertDailyChoiceCurrent(choice, revision);
     const current = account.current;
     if (current == null || !current()) throw new Error("账号、授权或账号每日推荐有效期已变化，请重新获取。");
     return result;
+  }
+  if (effectiveOrigin == "server") {
+    const policyToken = sourcePolicyRevision();
+    const accountId = currentRecommendAccountId();
+    assertDailyChoiceCurrent(choice, revision);
+    if (!canUseServerRecommend() || accountId.length == 0) {
+      throw new Error("请先登录轻听账号后使用轻听服务端推荐");
+    }
+    const taste = options.taste != null ? options.taste : readTaste();
+    const platforms = enabledServerRecommendPlatforms();
+    if (options.force != true) {
+      const cached = readServerDailyCache({ accountId, taste, platforms });
+      if (cached != null) {
+        assertSourcePolicyCurrent(policyToken);
+        assertDailyChoiceCurrent(choice, revision);
+        if (!canUseServerRecommend() || currentRecommendAccountId() != accountId) {
+          throw new Error("账号或权限已变化，请重新获取。");
+        }
+        const mappedCached = serverPayloadToDailyResult(cached, taste, accountId);
+        if (mappedCached.items.length > 0) return mappedCached;
+      }
+    }
+    if (options.onProgress != null) {
+      assertSourcePolicyCurrent(policyToken);
+      assertDailyChoiceCurrent(choice, revision);
+      options.onProgress("正在向轻听服务端请求每日推荐…");
+      assertDailyChoiceCurrent(choice, revision);
+    }
+    const payload = await fetchServerDailyRecommend({ taste, platforms, limit: 30 });
+    assertSourcePolicyCurrent(policyToken);
+    assertDailyChoiceCurrent(choice, revision);
+    if (!canUseServerRecommend() || currentRecommendAccountId() != accountId) {
+      throw new Error("账号或权限已变化，请重新获取。");
+    }
+    if (payload.songs.length > 0) {
+      writeServerDailyCache({ accountId, taste, platforms, payload });
+    }
+    return serverPayloadToDailyResult(payload, taste, accountId);
   }
   const policyToken = sourcePolicyRevision();
   assertDailyChoiceCurrent(choice, revision);

@@ -71,7 +71,7 @@ export function choiceFixture(host) {
   const instances = new Map();
   return loadProduction(readProduction('stores/recommendation-source.ts'), [
     'readRecommendationChoice', 'writeRecommendationChoice', 'recommendationChoiceRevision',
-    'recommendationChoiceCurrent', 'RECOMMENDATION_SOURCE_CHANGED_EVENT',
+    'recommendationChoiceCurrent', 'resolveRecommendationOrigin', 'RECOMMENDATION_SOURCE_CHANGED_EVENT',
   ], {
     uni: host.uni, createPinia: () => ({}),
     defineStore: (id, options) => () => { if (!instances.has(id)) instances.set(id, options.state()); return instances.get(id); },
@@ -180,7 +180,9 @@ export function radioFixture({ choice = { origin: 'account', sourceId: 'wyy' }, 
     fetchAccountFmNext: (...args) => env.account.fetchAccountFmNext(...args).then(batch => { env.settlement.afterFacade?.(); return batch; }),
     usePlayerStore: () => player, useDislikesStore: () => dislikes, useDownloadsStore: () => { throw new Error('account mode must not read local downloads'); },
     loadPreference: () => { throw new Error('account mode must not load app preference'); }, readTaste: () => 'heart', saveTaste: noop, logMsg: noop, logMsgWarn: noop,
-    SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed', SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: 'qt-source-policy-changed',
+    canShowServerRecommend: () => false, canUseServerRecommend: () => false, currentRecommendAccountId: () => '', enabledServerRecommendPlatforms: () => [],
+    fetchServerFmBatch: () => { throw new Error('account mode must not fetch server FM'); }, setActivePlayAttribution: noop,
+    SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed', SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: 'qt-source-policy-changed', SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
   }, 'stores/radio.ts');
   function respond(index, ids, extra = {}) {
     const request = env.requests[index]; assert.ok(request, `owned request ${index} exists`);
@@ -209,10 +211,12 @@ async function nativeRadioFixture({ holdStartDispatch = false } = {}) {
     useDislikesStore: () => ({ isDisliked: song => base.banned.has(`${song.platform}:${song.id}`), banSong: song => base.feedback.push(['ban', song.id]) }),
     useDownloadsStore: () => { throw new Error('native account FM cannot read app downloads'); },
     loadPreference: () => { throw new Error('native account FM cannot load app preference'); }, readTaste: () => 'heart', saveTaste: noop, logMsg: noop, logMsgWarn: noop,
+    canShowServerRecommend: () => false, canUseServerRecommend: () => false, currentRecommendAccountId: () => '', enabledServerRecommendPlatforms: () => [],
+    fetchServerFmBatch: () => { throw new Error('native account FM cannot fetch server FM'); }, setActivePlayAttribution: noop,
     prepareAccountRecommendationContext: (...args) => native.service.prepareAccountRecommendationContext(...args).then(context => {
       facts.context = context; if (holdStartDispatch) native.state.restoreGate = deferred(); return context;
     }),
-    SOURCE_AUTH_CHANGED_EVENT: native.auth.SOURCE_AUTH_CHANGED_EVENT, SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: native.policy.SOURCE_POLICY_CHANGED_EVENT,
+    SOURCE_AUTH_CHANGED_EVENT: native.auth.SOURCE_AUTH_CHANGED_EVENT, SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: native.policy.SOURCE_POLICY_CHANGED_EVENT, SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
   }, 'stores/radio.ts');
   return { native, facts, base, radio: useRadioStore(), calls: () => native.state.calls.filter(entry => entry.name === 'accountFmNext'),
     cleanup: () => useRadioStore().stop(false) };

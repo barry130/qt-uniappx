@@ -183,6 +183,7 @@ class DislikesStore {
     ];
     this.save();
     this.emitChanged();
+    uni.$emit("qt-recommend-preference", { song, value: "block" });
     return true;
   }
 
@@ -210,6 +211,7 @@ class DislikesStore {
       this.rules = kept;
       this.save();
       this.emitChanged();
+      uni.$emit("qt-recommend-preference", { song, value: "neutral" });
     }
     return removed;
   }

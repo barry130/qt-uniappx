@@ -2,7 +2,8 @@ import { createPinia, defineStore } from "pinia";
 import { parseJsonToUtso } from "@/services/http";
 
 export type RecommendationKind = "daily" | "fm";
-export type RecommendationChoice = { origin: "app" | "account"; sourceId: string };
+export type RecommendationOrigin = "app" | "account" | "server";
+export type RecommendationChoice = { origin: RecommendationOrigin; sourceId: string };
 export const RECOMMENDATION_SOURCE_CHANGED_EVENT = "qt-recommendation-source-changed";
 const SOURCE_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const DAILY_KEY = "qt-recommendation-choice-daily-v1";
@@ -11,6 +12,7 @@ const FM_KEY = "qt-recommendation-choice-fm-v1";
 function normalizeChoice(value: RecommendationChoice | null): RecommendationChoice | null {
   if (value == null || typeof value != "object" || Array.isArray(value)) return null;
   if (value.origin == "app") return { origin: "app", sourceId: "" };
+  if (value.origin == "server") return { origin: "server", sourceId: "" };
   if (value.origin == "account" && typeof value.sourceId == "string" && SOURCE_ID.test(value.sourceId)) {
     return { origin: "account", sourceId: value.sourceId };
   }
@@ -26,6 +28,7 @@ function storedChoice(key: string): RecommendationChoice {
         const origin = value.getString("origin");
         const sourceId = value.getString("sourceId");
         if (origin == "app") return { origin: "app", sourceId: "" };
+        if (origin == "server") return { origin: "server", sourceId: "" };
         if (origin == "account" && sourceId != null && SOURCE_ID.test(sourceId)) return { origin: "account", sourceId };
       }
     }
@@ -33,6 +36,14 @@ function storedChoice(key: string): RecommendationChoice {
     // 静默：初次恢复存储损坏或不可用时只保留默认应用选择，不发账号推荐请求。
   }
   return { origin: "app", sourceId: "" };
+}
+
+export function resolveRecommendationOrigin(
+  origin: RecommendationOrigin,
+  canUseServer: boolean,
+): RecommendationOrigin {
+  if (origin == "server") return canUseServer ? "server" : "app";
+  return origin;
 }
 
 // This business store has an explicit Pinia instance: main.uts need not install one first.

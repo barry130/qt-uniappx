@@ -11,13 +11,16 @@ const noop=()=>{};
 // the app-default choice and all of their original production behavior assertions.
 const appRadioBoundary={readRecommendationChoice:()=>({origin:'app',sourceId:''}),recommendationChoiceRevision:()=>0,
   recommendationChoiceCurrent:(_kind,choice,revision)=>revision===0&&choice.origin==='app'&&choice.sourceId==='',
+  resolveRecommendationOrigin:(origin,allow)=>origin==='server'?(allow?'server':'app'):origin,
+  canShowServerRecommend:()=>false,canUseServerRecommend:()=>false,currentRecommendAccountId:()=>'',enabledServerRecommendPlatforms:()=>[],
+  fetchServerFmBatch:()=>{throw new Error('app FM must not fetch server FM');},setActivePlayAttribution:noop,
   accountRecommendationContextCurrent:()=>true,RECOMMENDATION_SOURCE_CHANGED_EVENT:'qt-recommendation-source-changed',
-  SOURCE_AUTH_CHANGED_EVENT:'qt-source-auth-changed',SOURCE_PACKS_CHANGED_EVENT:'qt-source-packs-changed',SOURCE_POLICY_CHANGED_EVENT:'qt-source-policy-changed'};
+  SOURCE_AUTH_CHANGED_EVENT:'qt-source-auth-changed',SOURCE_PACKS_CHANGED_EVENT:'qt-source-packs-changed',SOURCE_POLICY_CHANGED_EVENT:'qt-source-policy-changed',SONG_STYLE_ENABLED_CHANGED_EVENT:'qt-song-style-enabled-changed'};
 const song=(id,platform='wyy',url='')=>({id,platform,url,name:'Song '+id,singer:'Artist',album:'',picUrl:'',duration:200});
 class Json {get(k){return this[k]??null;}set(k,v){this[k]=v;}static keys(o){return Object.keys(o);}}
 const storage=new Map();let files=new Set(),downloads=[],library=[],network='4g';const calls=[];
 const context=vm.createContext({console,collectionStorageKey:k=>k,UTSJSONObject:Json,parseJsonToUtso:t=>Object.assign(new Json(),JSON.parse(t)),
-  uni:{getStorageSync:k=>storage.get(k)??(k.includes('local-audio')?library:''),setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),getNetworkType:o=>o.success({networkType:network})},
+  uni:{getStorageSync:k=>storage.get(k)??(k.includes('local-audio')?library:''),setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),getNetworkType:o=>o.success({networkType:network}),$emit:noop},
   useDownloadsStore:()=>({items:downloads,find:s=>downloads.find(d=>d.song.id===s.id&&d.song.platform===s.platform)}),
   statLocalFile:p=>files.has(p)?100:-1,logMsg:noop,logMsgWarn:noop,qtShowToast:noop,preferredSource:()=>null,
   STATE_KEY:'state',PROGRESS_KEY:'progress',DEFAULT_FAV_KEY:'fav',PRELOAD_TTL_MS:300000,RADIO_RESUME_KEY:'qt-radio-resume-on-restart',
@@ -47,6 +50,24 @@ await check('all sources: explicit file, download identity, library identity, me
   assert.equal(lookup.find({...song('2'),singer:'different',platform:'qq'}),null);
   assert.equal(lookup.find(song('missing','wyy','/gone.mp3')),null);
   storage.set('qt-playback-local-first',false);assert.equal(context.api.localFirstEnabled(),true);
+});
+await check('readable local timeline bypasses library indexing and missing paths still use a single fallback index',()=>{
+  const readStorage = context.uni.getStorageSync;
+  const key = read('services/local-first.ts').match(/const LOCAL_AUDIO_KEY = "([^"]+)"/)[1];
+  let reads = 0;
+  context.uni.getStorageSync = name => { if (name === key) reads++; return readStorage(name); };
+  try {
+    const player = host();
+    player.queue = [song('1','local','content://1'),song('2','local','/explicit.mp3')];
+    player.current = player.queue[0];
+    player.refreshLocalPathIndex();
+    assert.equal(player.localPathByMid.size, 2);
+    assert.equal(reads, 0);
+    const lookup = new LocalAudioLookup();
+    assert.equal(lookup.find(song('1','local','/gone.mp3')), 'content://1');
+    assert.equal(lookup.find(song('1','local','content://1'), 'content://1'), null);
+    assert.equal(reads, 1);
+  } finally { context.uni.getStorageSync = readStorage; }
 });
 await check('favorites preserve new local URI and repair old favorites before timeline; HTTP URL never bypasses local',()=>{
   const p=host();p.likedSongs=[];

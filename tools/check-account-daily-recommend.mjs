@@ -69,9 +69,20 @@ function fixture(options = {}) {
   const boundary = names => Object.fromEntries(names.map(name => [name, forbidden(name)]));
   const mocks = {
     "services/account-recommendation.ts": accountApi,
+    "services/server-recommend.ts": {
+      canShowServerRecommend: () => false,
+      canUseServerRecommend: () => false,
+      currentRecommendAccountId: () => "",
+      enabledServerRecommendPlatforms: () => [],
+      readServerDailyCache: () => null,
+      writeServerDailyCache: () => {},
+      clearServerDailyCache: () => {},
+      fetchServerDailyRecommend: forbidden("fetchServerDailyRecommend"),
+    },
     "services/http.ts": { parseJsonToUtso: text => toUTS(JSON.parse(text)) },
     "services/source-auth.ts": { SOURCE_AUTH_CHANGED_EVENT: "qt-source-auth-changed" },
     "services/source-update.ts": { SOURCE_PACKS_CHANGED_EVENT: "qt-source-packs-changed" },
+    "services/song-style.ts": { SONG_STYLE_ENABLED_CHANGED_EVENT: "qt-song-style-enabled-changed" },
     "services/music-api.ts": { musicApi: new Proxy({}, { get: (_target, key) => forbidden("musicApi." + String(key)) }) },
     "services/aggregate-sources.ts": boundary(["readAggregateSources"]),
     "services/recommend-dimensions.ts": boundary(["collectDimensionLanes", "interleaveByLanes", "laneCoverage"]),

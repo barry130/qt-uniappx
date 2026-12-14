@@ -1,7 +1,27 @@
 import type { ListenSong } from "@/stores/listen-stats";
 import type { Song } from "@/types/music";
 
-export type LocalMixKey = "recent" | "most_played" | "favorite_picks" | "late_night" | "nostalgic";
+export type LocalMixKey =
+  | "recent"
+  | "most_played"
+  | "favorite_picks"
+  | "late_night"
+  | "nostalgic"
+  | "style_blues"
+  | "style_brass_military"
+  | "style_children"
+  | "style_classical"
+  | "style_electronic"
+  | "style_folk_world_country"
+  | "style_funk_soul"
+  | "style_hip_hop"
+  | "style_jazz"
+  | "style_latin"
+  | "style_non_music"
+  | "style_pop"
+  | "style_rock"
+  | "style_reggae"
+  | "style_stage_screen";
 
 export type LocalMix = {
   key: LocalMixKey;
@@ -16,9 +36,36 @@ const NOSTALGIC_MS = 30 * 24 * 60 * 60 * 1000;
 const MIN_SONGS = 5;
 const MAX_SONGS = 20;
 
+type StyleMixSpec = {
+  style: string;
+  key: LocalMixKey;
+  title: string;
+  noun: string;
+};
+
+const STYLE_MIX_SPECS: StyleMixSpec[] = [
+  { style: "blues", key: "style_blues", title: "蓝调时光", noun: "布鲁斯" },
+  { style: "brass-military", key: "style_brass_military", title: "铜管与军乐", noun: "铜管军乐" },
+  { style: "children", key: "style_children", title: "童声童趣", noun: "儿童音乐" },
+  { style: "classical", key: "style_classical", title: "古典纯享", noun: "古典" },
+  { style: "electronic", key: "style_electronic", title: "高能电音", noun: "电子" },
+  { style: "folk-world-country", key: "style_folk_world_country", title: "民谣与世界", noun: "民谣世界" },
+  { style: "funk-soul", key: "style_funk_soul", title: "放克灵魂", noun: "放克灵魂" },
+  { style: "hip-hop", key: "style_hip_hop", title: "律动说唱", noun: "嘻哈" },
+  { style: "jazz", key: "style_jazz", title: "爵士微醺", noun: "爵士" },
+  { style: "latin", key: "style_latin", title: "热辣拉丁", noun: "拉丁" },
+  { style: "non-music", key: "style_non_music", title: "非音乐内容", noun: "非音乐" },
+  { style: "pop", key: "style_pop", title: "流行精选", noun: "流行" },
+  { style: "reggae", key: "style_reggae", title: "雷鬼律动", noun: "雷鬼" },
+  { style: "rock", key: "style_rock", title: "摇滚现场", noun: "摇滚" },
+  { style: "stage-screen", key: "style_stage_screen", title: "舞台与影视", noun: "影视舞台" },
+];
+
 function songKey(song: Song): string {
   return song.platform + ":" + song.id;
 }
+
+type MixRow = { song: Song; count: number; lastPlayedAt: number };
 
 function plays(row: ListenSong): number {
   // count already includes legacyCount + effectiveCount in the v2 stats contract.
@@ -29,16 +76,15 @@ function hasDate(value: number): boolean {
   return Number.isFinite(value) && value > 0;
 }
 
-function recentFirst(a: ListenSong, b: ListenSong): number {
-  return b.lastPlayedAt - a.lastPlayedAt;
+function recentFirst(left: MixRow, right: MixRow): number {
+  return right.lastPlayedAt - left.lastPlayedAt;
 }
 
-function byPlaysThenRecent(a: ListenSong, b: ListenSong): number {
-  const diff = plays(b) - plays(a);
-  return diff !== 0 ? diff : recentFirst(a, b);
+function byPlaysThenRecent(left: MixRow, right: MixRow): number {
+  return right.count - left.count || recentFirst(left, right);
 }
 
-function takeSongs(rows: ListenSong[]): Song[] {
+function takeSongs(rows: MixRow[]): Song[] {
   const out: Song[] = [];
   for (let i = 0; i < Math.min(MAX_SONGS, rows.length); i++) out.push(rows[i].song);
   return out;
@@ -61,7 +107,7 @@ function coverSrcUsable(path: string): boolean {
   return false;
 }
 
-function finish(key: LocalMixKey, title: string, subtitle: string, rows: ListenSong[]): LocalMix | null {
+function finish(key: LocalMixKey, title: string, subtitle: string, rows: MixRow[]): LocalMix | null {
   if (rows.length < MIN_SONGS) return null;
   const songs = takeSongs(rows);
   const coverUrls: string[] = [];
@@ -101,48 +147,78 @@ export function buildLocalMixes(
   likedSongs: Song[],
   validLikedPids: string[],
   now: number = Date.now(),
+  styleBySongKey: Record<string, string> | null = null,
 ): LocalMix[] {
-  const rows: ListenSong[] = [];
+  if (stats.length < MIN_SONGS) return [];
+  const recent: MixRow[] = [];
+  const most: MixRow[] = [];
+  const favorites: MixRow[] = [];
+  const late: MixRow[] = [];
+  const nostalgic: MixRow[] = [];
+  const byStyle = new Map<string, MixRow[]>();
+  const favoriteKeys = validFavoriteKeys(likedSongs, validLikedPids);
   const seen = new Set<string>();
-  for (let i = 0; i < stats.length; i++) {
-    const row = stats[i];
-    if (row == null) continue;
-    const key = songKey(row.song);
+  for (const stat of stats) {
+    if (stat == null) continue;
+    const song = stat.song;
+    const key = songKey(song);
     if (seen.has(key)) continue;
     seen.add(key);
-    rows.push(row);
+    const lastPlayedAt = stat.lastPlayedAt;
+    const row: MixRow = { song, count: plays(stat), lastPlayedAt };
+    if (row.count >= 2) most.push(row);
+    if (favoriteKeys.has(key)) favorites.push(row);
+    if (hasDate(lastPlayedAt)) {
+      if (lastPlayedAt > now - RECENT_MS && lastPlayedAt <= now) recent.push(row);
+      if (row.count >= 3 && lastPlayedAt <= now - NOSTALGIC_MS) nostalgic.push(row);
+      const hour = new Date(lastPlayedAt).getHours();
+      if (hour >= 22 || hour < 6) late.push(row);
+    }
+    const style = styleBySongKey != null ? styleBySongKey[key] : null;
+    if (style != null) {
+      const group = byStyle.get(style);
+      if (group == null) byStyle.set(style, [row]);
+      else group.push(row);
+    }
   }
 
-  const datedRows = rows.filter((row) => hasDate(row.lastPlayedAt));
   const mixes: LocalMix[] = [];
-  const recent = datedRows.filter((row) => row.lastPlayedAt > now - RECENT_MS && row.lastPlayedAt <= now).sort(recentFirst);
+  recent.sort(recentFirst);
   const recentMix = finish("recent", "最近在听", "近 14 天听过 " + recent.length + " 首", recent);
   if (recentMix != null) mixes.push(recentMix);
 
-  const most = rows.filter((row) => plays(row) >= 2).sort(byPlaysThenRecent);
-  const mostTop = most.slice(0, MAX_SONGS);
+  const mostTop = most.sort(byPlaysThenRecent).slice(0, MAX_SONGS);
   let totalPlays = 0;
-  for (let i = 0; i < mostTop.length; i++) totalPlays += plays(mostTop[i]);
+  for (const row of mostTop) totalPlays += row.count;
   const mostMix = finish("most_played", "循环最多的歌", "这 " + mostTop.length + " 首歌一共听了 " + totalPlays + " 次", mostTop);
   if (mostMix != null) mixes.push(mostMix);
 
-  const favoriteKeys = validFavoriteKeys(likedSongs, validLikedPids);
-  const favorites = rows.filter((row) => favoriteKeys.has(songKey(row.song))).sort(byPlaysThenRecent);
-  const favoriteTop = favorites.slice(0, MAX_SONGS);
+  const favoriteTop = favorites.sort(byPlaysThenRecent).slice(0, MAX_SONGS);
   const favoriteMix = finish("favorite_picks", "收藏里的常客", "收藏里循环最多的 " + favoriteTop.length + " 首", favoriteTop);
   if (favoriteMix != null) mixes.push(favoriteMix);
 
-  const late = datedRows.filter((row) => {
-    const hour = new Date(row.lastPlayedAt).getHours();
-    return hour >= 22 || hour < 6;
-  }).sort(recentFirst);
+  late.sort(recentFirst);
   const lateMix = finish("late_night", "深夜歌单", "22:00–次日 06:00 听过 " + late.length + " 首", late);
   if (lateMix != null) mixes.push(lateMix);
 
-  const cutoff = now - NOSTALGIC_MS;
-  const nostalgic = datedRows.filter((row) => plays(row) >= 3 && row.lastPlayedAt <= cutoff).sort((a, b) => a.lastPlayedAt - b.lastPlayedAt);
+  nostalgic.sort((left, right) => left.lastPlayedAt - right.lastPlayedAt);
   const nostalgicMix = finish("nostalgic", "久未重温", "有 " + nostalgic.length + " 首歌超过 30 天没听了", nostalgic);
   if (nostalgicMix != null) mixes.push(nostalgicMix);
+
+  if (byStyle.size > 0) {
+    for (const spec of STYLE_MIX_SPECS) {
+      const matched = byStyle.get(spec.style);
+      if (matched == null || matched.length < MIN_SONGS) continue;
+      matched.sort(byPlaysThenRecent);
+      const styleMix = finish(
+        spec.key,
+        spec.title,
+        "已识别 " + matched.length + " 首" + spec.noun + "曲目",
+        matched,
+      );
+      if (styleMix != null) mixes.push(styleMix);
+    }
+  }
 
   return mixes;
 }

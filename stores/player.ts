@@ -10,6 +10,7 @@ import { exitApp } from "@/services/app-native";
 import { QT_SLEEP_AFTER_CURRENT, QT_SLEEP_MAX_MINUTES } from "@/services/player-setting-options";
 import { isContentFailError, musicApi } from "@/services/music-api";
 import { isSourcePolicyError, sourcePolicyRevision, SOURCE_POLICY_CHANGED_EVENT } from "@/services/source-policy";
+import { activePack, activeMetaPack } from "@/services/source-bundle-fs";
 import { findSubstituteSong, localFileFor, localFirstEnabled, LocalAudioLookup, isLocalAudioPath } from "@/services/local-first";
 import { readSongEmbedded, rejectLocalMedia } from "@/services/local-media";
 import { cacheCoverFile, cachedCoverFile, invalidateCachedCover } from "@/services/cover-disk-cache";
@@ -40,6 +41,15 @@ import { setSourcePlayQuality, sourcePlayQualityOf, sourceDownloadQualityOf } fr
 import { currentNetworkKind, NETWORK_ONLINE_EVENT } from "@/services/network-kind";
 import { useDownloadsStore } from "@/stores/downloads";
 import { useLyricOffsetStore } from "@/stores/lyric-offset";
+import { ensureSongStyleCoordinator } from "@/services/song-style";
+import {
+  getActivePlayAttribution,
+  rememberRecommendTrackCover,
+  rememberRecommendTrackCovers,
+  resolvePlayAttributionForPlayback,
+  setActivePlayAttribution,
+} from "@/services/server-recommend";
+import type { ActivePlayAttribution } from "@/services/server-recommend";
 
 type PreparedCollectChoice = {
   playlistId: string;
@@ -213,6 +223,7 @@ class PlayerStore {
       this.lockedNextMid = "";
       this.playRequestedAt = 0;
       this.resolveInFlightMid = "";
+      uni.$emit("qt-listen-session-end", { reason: "user_stop", at: Date.now() });
       this.listenSession.start("");
       this.stopProgressClock();
       audioPlayer.stop();
@@ -284,6 +295,8 @@ class PlayerStore {
   // 可能又点了另一首。await 回来必须确认自己仍是最新请求，否则会把旧歌顶回
   // （this.current = 旧歌）或把新歌进度清掉（seek(0)）——2026-11-02 审阅实测。
   private playSeq = 0;
+  private missingPackRevision = -1;
+  private missingPackMedia = "";
   /** 本地歌替身链已替过的歌（platform:id）与时刻，口径对齐 urlRetryKey：
    *  同一首一分钟内只替一次，防止「替身也失效→再替→再失效」无限拉锯 */
   private substituteKey = "";
@@ -297,6 +310,7 @@ class PlayerStore {
   private earlyEosAt = 0;
   /** 上次进度持久化时间点（用于节流 saveState，避免每帧写存储） */
   private lastPersistAt = 0;
+  private stateRevision = 0;
   /**
    * 三个「重键」的脏标记：收藏总表 / 收藏歌单 / 自建歌单。
    *
@@ -327,6 +341,7 @@ class PlayerStore {
   private lastNativeTime = -1;
   /** 统计用独立采样基准，避免 seek 后旧回调/切歌位置被登记为播放时长。 */
   private listenSession = new ListenSession();
+  private lastListenSampleAt = 0;
   /** 连续「位置真在前进」的累计秒数：只有累计到 3 秒才算这首歌真的播起来了（见 onTime） */
   private healthyRun = 0;
   /** 重推时间线（切歌/重取地址）后的抑制窗口：位置会跳到新起播点，这段窗口内的位移不算「在前进」 */
@@ -364,6 +379,12 @@ class PlayerStore {
   private resolveInFlightMid = "";
   private resolveSequence = 0;
   private resolveRequests = new Map<string, number>();
+  private slowResolveRequest = 0;
+
+  get preparingPlayback(): boolean {
+    return this.playing && this.current != null && this.slowResolveRequest > 0 &&
+      this.resolveRequests.get(this.mediaIdOf(this.current)) == this.slowResolveRequest;
+  }
   /** media3 时间线里的条目顺序（mediaId 列表）：时间线下标 ≠ 展示队列下标，定位用 */
   private timelineIds: string[] = [];
   /** 「下一首播放」在随机模式下锁定的曲目 mediaId（空 = 没锁，2026-10-30）。
@@ -552,12 +573,17 @@ class PlayerStore {
           if (t > 0 || this.markValue == 0 || loopRestart) {
             if (loopRestart) {
               this.markProgress(0);
+              this.lastPersistAt = 0;
+              this.saveProgressLight();
               this.stuckPos = 0;
             }
             // 外推可能略微超前：真实位置追上之前 UI 不退，外推基准照常刷新
             if (t >= this.progress - 0.3) this.progress = t;
             this.markValue = t;
             this.markAt = now;
+            if (nativeIntending && cur != null && (now < this.lastListenSampleAt || now - this.lastListenSampleAt >= 800)) {
+              this.sampleListening(cur, t, this.duration, now, true);
+            }
             if (this.desktopLyricHook != null) this.desktopLyricHook(t);
             // 节流持久化进度（约每 5 秒一次），原生回调不送达时也能记住位置
             // 与原生 onTime 分支同口径：只写轻量进度键。这里原来写全量 saveState，
@@ -635,6 +661,7 @@ class PlayerStore {
     // 歌单迁移里的 collectSongInto 会调用 persist()，同时写播放态和刷新统计。
     // 必须先恢复这两份数据，否则首次迁移会把上次歌曲/队列覆盖成空态，播放栏也随之消失。
     this.loadState();
+    this.rememberSongCovers([...this.queue, ...this.likedSongs, ...this.history]);
     useListenStatsStore().load(this.history, this.playCounts);
     this.loadLikeSync();
     // 不再预置任何默认歌单：需要歌单由用户自己创建，避免凭空多出一个没见过的“我的收藏”。
@@ -687,18 +714,7 @@ class PlayerStore {
           return;
         }
         const listenSong = this.current;
-        if (listenSong != null) {
-          const listenKey = this.mediaIdOf(listenSong);
-          const nativeKey = audioPlayer.currentMediaId();
-          if (nativeKey.length == 0 || nativeKey == listenKey) {
-            const listenDuration = duration > 0 ? duration : (listenSong.duration ?? 0);
-            const delta = this.listenSession.sample(listenKey, time, listenDuration,
-              this.playing, listenClockNow(), audioPlayer.isDlnaActive() ? 1 : audioPlayer.rate, Date.now());
-            this.applyListenDelta(listenSong, delta);
-          } else {
-            this.listenSession.resetSample();
-          }
-        }
+        if (listenSong != null) this.sampleListening(listenSong, time, duration, Date.now(), false);
         // 「真的在播」的判据：位置连续小步前进（200ms 一次的回调里每次约 0.2 秒）。
         // 三类位移不算「前进」：拖动进度条/切歌的大跳（>5 秒）、重推时间线后跳到新
         // 起播点的位移（抑制窗口内），以及加载失败时冻住不动（位移≈0）。
@@ -721,6 +737,10 @@ class PlayerStore {
         // 只有「连续前进满 3 秒且已过 3 秒」才算地址有效，清掉「重取地址」标记，
         // 下次失效时可再重试一次；同时重开自动切歌熔断。
         if (this.healthyRun >= 3 && time > 3) {
+          if (!this.hasPlayedAudio) {
+            this.hasPlayedAudio = true;
+            uni.$emit("qt-first-audio-playing");
+          }
           this.healthyRun = 0;
           this.failStreak = 0;
           this.autoNext = true;
@@ -806,7 +826,13 @@ class PlayerStore {
       if (!ownsPlayback()) return;
       const request = ++this.resolveSequence;
       this.resolveRequests.set(mediaId, request);
+      const preparingTimer = setTimeout(() => {
+        if (this.resolveRequests.get(mediaId) != request || !ownsPlayback()) return;
+        const current = this.current;
+        if (current != null && current.platform + ":" + current.id == mediaId) this.slowResolveRequest = request;
+      }, 700);
       const finishRequest = (): void => {
+        clearTimeout(preparingTimer);
         if (this.resolveRequests.get(mediaId) == request) this.resolveRequests.delete(mediaId);
       };
       const stillCurrent = (): boolean => {
@@ -834,8 +860,8 @@ class PlayerStore {
         curNow.platform + ":" + curNow.id == mediaId
       ) {
         this.playRequestedAt = Date.now();
+        this.resolveInFlightMid = mediaId;
       }
-      this.resolveInFlightMid = mediaId;
       // 本地歌不走网络取链：地址就是 content:// 本体（pushTimeline 已直接推真实地址，
       // 正常不会进来；url 缺失的脏数据兜底在这里回填，缺失则按失败处理）
       if (song.platform == "local") {
@@ -891,6 +917,10 @@ class PlayerStore {
               if (this.playing) this.playRequestedAt = Date.now();
               audioPlayer.resolveDone(mediaId, res.url, dlnaGeneration, musicApi.playRefererOf(song, reqQuality), requestId);
             } else {
+              if (res.policyError == null && !res.stalled && this.current != null && this.mediaIdOf(this.current) == mediaId && this.pauseIntentAt == 0 && activePack() == null) {
+                this.missingPackRevision = this.playSeq;
+                this.missingPackMedia = mediaId;
+              }
               audioPlayer.resolveFail(mediaId, dlnaGeneration, requestId);
             }
             finishRequest();
@@ -1017,7 +1047,23 @@ class PlayerStore {
     return source.length > 0 && setSourcePlayQuality(source, q);
   }
 
+  private hasPlayedAudio = false;
   playbackRevision(): number { return this.playSeq; }
+
+  waitingForPlayPack(): boolean {
+    return this.current != null && this.missingPackRevision == this.playSeq && this.pauseIntentAt == 0 && this.mediaIdOf(this.current) == this.missingPackMedia;
+  }
+
+  retryAfterPackInstall(revision: number): void {
+    const song = this.current;
+    if (song == null || revision != this.playSeq || !this.waitingForPlayPack() || activePack() == null || activeMetaPack() == null) return;
+    this.missingPackRevision = -1;
+    this.playSeq++;
+    this.clearStallRetryTimer();
+    this.playing = true;
+    this.pushTimeline(song, this.progress);
+    this.persist();
+  }
 
   /** 播放模式切换后立即同步循环模式给 media3（否则要等下一次推时间线才生效：
       播放中把顺序切成单曲循环，当前这首播完就该重头而不是进下一首） */
@@ -1248,18 +1294,17 @@ class PlayerStore {
       const duration = obj.get("duration") as number | null;
       this.progress = progress != null ? progress : 0;
       this.duration = duration != null ? duration : 0;
-      // 轻量进度键比全量态新鲜（进度时钟只写它）：当前曲对得上且进度更靠前
-      // 才采信 —— 正常退出时 persist() 会写全量态（含 seek 后的进度），轻量键
-      // 只在崩溃/被杀没来得及全量落盘的场景兜底
+      this.stateRevision = (obj.get("stateRevision") as number | null) ?? 0;
       try {
         const lightRaw = uni.getStorageSync(PROGRESS_KEY) as string;
         if (lightRaw.length > 0 && this.current != null) {
           const light = parseJsonToUtso(lightRaw);
           const key = light.get("key") as string | null;
-          if (key != null && key == this.mediaIdOf(this.current)) {
+          const revision = light.get("stateRevision") as number | null;
+          if (key != null && key == this.mediaIdOf(this.current) && (revision ?? 0) == this.stateRevision) {
             const lightProgress = light.get("progress") as number | null;
             const lightDuration = light.get("duration") as number | null;
-            if (lightProgress != null && lightProgress > this.progress) {
+            if (lightProgress != null && lightProgress >= 0 && (revision != null || lightProgress > this.progress)) {
               this.progress = lightProgress;
             }
             if (lightDuration != null && lightDuration > 0) {
@@ -1270,18 +1315,19 @@ class PlayerStore {
       } catch (_) {
         // 静默：轻量进度键缺失或损坏时退回全量态里的进度
       }
+      this.lastPersistAt = this.progress;
     } catch (_) {
       // 静默：全量播放状态损坏时按默认状态启动，不阻断进 App
     }
   }
 
-  /** 轻量进度持久化：几十字节的当前曲+进度，进度时钟专用（见 PROGRESS_KEY） */
   private saveProgressLight(): void {
     try {
       const cur = this.current;
       if (cur == null) return;
       const obj = new UTSJSONObject();
       obj.set("key", this.mediaIdOf(cur));
+      obj.set("stateRevision", this.stateRevision);
       obj.set("progress", this.progress);
       obj.set("duration", this.duration);
       uni.setStorageSync(PROGRESS_KEY, JSON.stringify(obj));
@@ -1311,7 +1357,11 @@ class PlayerStore {
       obj.set("duration", this.duration);
       // 随机模式「下一首播放」的锁定随播放态一起落盘（2026-10-30）
       if (this.lockedNextMid.length > 0) obj.set("lockedNext", this.lockedNextMid);
+      const revision = this.stateRevision + 1;
+      obj.set("stateRevision", revision);
       uni.setStorageSync(STATE_KEY, JSON.stringify(obj));
+      this.stateRevision = revision;
+      this.lastPersistAt = this.progress;
       return true;
     } catch (_) {
       // 静默：全量态写失败时下次 persist 再试，播放不受影响
@@ -1399,10 +1449,20 @@ class PlayerStore {
     this.saveLocalPlaylistList();
   }
 
-  async play(song: Song, queue: Song[] = [], restorePosition = false, auto = false, radioRequest = false, startPlaying = true, initialPosition = 0): Promise<void> {
+  async play(song: Song, queue: Song[] = [], restorePosition = false, auto = false, radioRequest = false, startPlaying = true, initialPosition = 0, requestedAttribution: ActivePlayAttribution | null = null): Promise<void> {
+    this.rememberSongCover(song);
+    if (queue.length > 0) this.rememberSongCovers(queue);
     if (startPlaying) uni.$emit("qt-music-play-intent");
     if (this.radioActive && !radioRequest && queue.length > 0) this.endRadio(false);
     if (this.radioActive && !radioRequest && !auto && !restorePosition && !this.queue.some((s: Song): boolean => s.id == song.id && s.platform == song.platform)) this.endRadio(true, false);
+    const playAttribution = resolvePlayAttributionForPlayback(
+      getActivePlayAttribution(),
+      requestedAttribution,
+      auto,
+      restorePosition,
+      radioRequest,
+    );
+    setActivePlayAttribution(playAttribution.playSource, playAttribution.recommendationId);
     // 每次播放请求递增；下面快路的 await 之后只认「我还是最新那次」
     this.playSeq += 1;
     const playSeq = this.playSeq;
@@ -1435,7 +1495,10 @@ class PlayerStore {
     // 与 qt-pc 的 Queue::commit_index 同口径 —— 不清的话旧锁可能在后来的某次
     // 「下一首」上凑巧复活，把用户没指定过的歌顶上来（2026-10-30）
     if (switched) this.lockedNextMid = "";
-    if (switched || !restorePosition) this.listenSession.start(this.mediaIdOf(song));
+    if (switched || !restorePosition) {
+      uni.$emit("qt-listen-session-end", { reason: "user_next", at: Date.now() });
+      this.listenSession.start(this.mediaIdOf(song));
+    }
     // 同一首重播（点列表里正在播的歌/队列环绕/切回旧歌）：底层时间线当前条目就是
     // 这首歌时 seek(0)+resume 即可（不重复记历史/播放次数）。不能盲目 seek+resume ——
     // 冷启动后播放器还没建（时间线为空），那样会静默空转「点了没反应」，必须落到
@@ -2115,7 +2178,8 @@ class PlayerStore {
    * 点击单首歌曲：播放这一首，并只把这一首追加到播放队列（按 id+platform 去重），
    * 不替换整个队列。「播放全部」才替换整体队列（见各页 playAll）。
    */
-  async playSingle(song: Song): Promise<void> {
+  async playSingle(song: Song, requestedAttribution: ActivePlayAttribution | null = null): Promise<void> {
+    this.rememberSongCover(song);
     if (this.radioActive) this.endRadio(true, false);
     const dup = this.queue.findIndex(
       (item) => item.id == song.id && item.platform == song.platform
@@ -2123,7 +2187,7 @@ class PlayerStore {
     if (dup < 0) {
       this.queue = [...this.queue, song];
     }
-    await this.play(song);
+    await this.play(song, [], false, false, false, true, 0, requestedAttribution);
   }
 
   /**
@@ -2131,11 +2195,28 @@ class PlayerStore {
    * 不阻塞播放，封面取到后再刷新 UI。
    */
   /** 封面回填：写 Song 本体/当前歌/队列/所在歌单 + 收藏表脏标记 + 落盘（网络回填与本地内嵌封面共用路径） */
+  private rememberSongCover(song: Song | null | undefined, overrideUrl: string = ""): void {
+    if (typeof rememberRecommendTrackCover == "function") {
+      rememberRecommendTrackCover(song, overrideUrl);
+    }
+  }
+
+  private rememberSongCovers(songs: Song[] | null | undefined): void {
+    if (typeof rememberRecommendTrackCovers == "function") {
+      rememberRecommendTrackCovers(songs);
+    }
+  }
+
   private applyCover(song: Song, cover: string): void {
     if (cover.length == 0) return;
     // song may be the raw object behind current's reactive proxy. Mutating it first
     // makes the subsequent proxy assignment look unchanged, leaving mounted bars blank.
     const cur = this.current;
+    this.rememberSongCover(song);
+    if (cur != null && cur.id == song.id && cur.platform == song.platform) {
+      this.rememberSongCover(cur);
+    }
+    this.rememberSongCover(song, cover);
     if (cur != null && cur.id == song.id && cur.platform == song.platform) {
       this.current = { ...cur, picUrl: cover };
       audioPlayer.setTrackCover(this.mediaIdOf(song), imageSrcOfLocal(cover));
@@ -2204,6 +2285,7 @@ class PlayerStore {
    * ③ 都失败保持空，界面显示占位图，不写脏数据。
    */
   private resolveLocalCover(song: Song, embedded: EmbeddedReadResult | null): void {
+    this.rememberSongCover(song);
     if (embedded != null && embedded.coverPath.length > 0) {
       const saved = this.persistEmbeddedCover(song, embedded.coverPath);
       if (saved.length > 0) {
@@ -2245,6 +2327,7 @@ class PlayerStore {
         }
         if (!current()) return;
         if (url.length == 0) { this.appendCoverDiag("暂未找到网络封面"); return; }
+        this.rememberSongCover(song, url);
         this.applyCover(song, saved.length > 0 ? imageSrcOfLocal(saved) : url);
         this.appendCoverDiag(saved.length > 0 ? "联网补齐并缓存" : "使用网络封面（缓存未成功）");
       } catch (_) {
@@ -2476,6 +2559,10 @@ class PlayerStore {
 
   private async ensurePlayback(): Promise<void> {
     if (this.current == null) return;
+    if (this.waitingForPlayPack() && activePack() != null && activeMetaPack() != null) {
+      this.retryAfterPackInstall(this.playSeq);
+      return;
+    }
     uni.$emit("qt-music-play-intent");
     // Sleep stop releases the clock while retaining the track for explicit resume.
     this.startProgressClock();
@@ -2563,6 +2650,7 @@ class PlayerStore {
       this.recoverTimer = null;
     }
     this.swFallbackMid = "";
+    uni.$emit("qt-listen-session-end", { reason: "user_stop", at: Date.now() });
     this.listenSession.start("");
     this.stopProgressClock();
     this.current = null;
@@ -2637,6 +2725,9 @@ class PlayerStore {
     }
     // Page buttons, swipes, notification controls and EOF all enter here.
     // Radio's final dispatch bypasses the delegate to avoid recursive skips.
+    if (failure) {
+      uni.$emit("qt-listen-session-end", { reason: "playback_error", at: Date.now() });
+    }
     if (this.radioActive && !radioRequest && this.radioNextHandler != null) {
       void this.radioNextHandler(auto, failure).catch((error) => logMsgWarn("[radio] 下一首失败：" + error));
       return;
@@ -2676,7 +2767,7 @@ class PlayerStore {
       const locked = this.findSongByMediaId(this.lockedNextMid);
       this.lockedNextMid = "";
       if (locked != null && !dislikes.isDisliked(locked)) {
-        this.play(locked, [], false, auto);
+        this.play(locked, [], false, auto, radioRequest);
         return;
       }
     }
@@ -2724,7 +2815,7 @@ class PlayerStore {
     }
     // auto 透传：自动切歌时解析失败要继续往下切，手动点「下一首」则停住提示。
     // 同曲重播不再单独 seek+resume —— play() 的同曲分支已按「时间线是否已加载」分流
-    this.play(target, [], false, auto);
+    this.play(target, [], false, auto, radioRequest);
   }
 
   /**
@@ -2792,6 +2883,8 @@ class PlayerStore {
     if (naturalEnd && !suppressNaturalFinish) {
       this.skipNextEndedAt = Date.now();
       this.finishListenSession();
+    } else {
+      uni.$emit("qt-listen-session-end", { reason: "user_next", at: Date.now() });
     }
     this.listenSession.start(mediaId);
     logMsg("[QT Media] 原生切歌 → " + mediaId);
@@ -2932,6 +3025,10 @@ class PlayerStore {
   private handlePlaybackError(message: string = ""): void {
     // A late native failure cannot undo an explicit pause or sleep stop.
     if (!this.playing && this.pauseIntentAt > 0) return;
+    if (this.waitingForPlayPack()) {
+      this.autoPause();
+      return;
+    }
     this.listenSession.resetSample();
     const song = this.current;
     const policyError = song != null ? this.policyBlockedMap.get(this.mediaIdOf(song)) : null;
@@ -3288,7 +3385,7 @@ class PlayerStore {
     if (this.queue.length <= 1) {
       // 单曲队列没有上一首：重头播。走 play() 同曲分支（已加载 → seek+resume；
       // 冷启动没建播放器 → 完整推时间线），旧直调 seek+resume 在冷启动会空转
-      this.play(this.current!, [], false, false);
+      this.play(this.current!, [], false, false, this.radioActive);
       return;
     }
     const index = this.queue.findIndex(
@@ -3298,7 +3395,7 @@ class PlayerStore {
     if (index < 0) return;
     const target = this.queue[(index - 1 + this.queue.length) % this.queue.length];
     // 相邻重复歌曲（或环绕后仍是同一首）：重头播，同上交给 play() 同曲分支
-    this.play(target);
+    this.play(target, [], false, false, this.radioActive);
   }
 
   seek(value: number): void {
@@ -3309,11 +3406,16 @@ class PlayerStore {
     this.markProgress(value);
     // seek 后播放器位置要过一小会儿才跟上，这段窗口内进度按外推走，避免显示跳回去
     this.seekFreezeUntil = Date.now() + 600;
+    this.lastPersistAt = value;
+    this.saveProgressLight();
   }
 
   /** 从底层播放器立即同步一次当前进度（返回播放页时调用，避免进度条滞后/停在起点） */
   syncProgressNow(): void {
     try {
+      if (Date.now() < this.seekFreezeUntil) return;
+      const song = this.current;
+      if (song == null || audioPlayer.isDlnaActive() || audioPlayer.currentMediaId() != this.mediaIdOf(song)) return;
       const t = audioPlayer.currentTime();
       if (t >= 0) this.markProgress(t);
     } catch (_) {
@@ -3342,6 +3444,7 @@ class PlayerStore {
    * 「下一首」就不是它了——所以同时把 mediaId 插到时间线里当前曲之后。
    */
   playNext(song: Song): void {
+    this.rememberSongCover(song);
     if (this.radioActive) this.endRadio(true, false);
     // 不喜欢列表：与 addToQueue 同口径——被屏蔽的歌不进队列。syncTimeline 的
     // 过滤也会把它从原生时间线剔掉，不拦就是「队列里有、播不到」的错位。
@@ -3420,6 +3523,7 @@ class PlayerStore {
   }
 
   addToQueue(song: Song): void {
+    this.rememberSongCover(song);
     if (this.radioActive) this.endRadio(true, false);
     // 不喜欢列表：被屏蔽的歌不进队列（用户明确表达过「别自动出现」）
     if (useDislikesStore().isDisliked(song)) {
@@ -3443,6 +3547,7 @@ class PlayerStore {
    * 返回真正加进去的首数：调用方据此判断是不是一首都没加（曲库/屏蔽把候选吃光了）。
    */
   enqueueMany(songs: Song[], silent: boolean = false, radioRequest = false): number {
+    this.rememberSongCovers(songs);
     if (this.radioActive && !radioRequest) this.endRadio(true, false);
     let added = 0;
     let blocked = 0;
@@ -4000,6 +4105,7 @@ class PlayerStore {
     }
     this.collectSongInto(song, pid);
     this.pushSongPid(song, pid, "add");
+    uni.$emit("qt-recommend-preference", { song, value: "like" });
   }
 
   /**
@@ -4019,6 +4125,7 @@ class PlayerStore {
       this.likedSongs.splice(idx, 1);
       this.likedDirty = true;
       this.persist();
+      uni.$emit("qt-recommend-preference", { song: entry, value: "neutral" });
     }
   }
 
@@ -4322,10 +4429,36 @@ class PlayerStore {
       qtShowToast({ title: "收藏保存失败，原有歌曲已保留", icon: "none" });
       return false;
     }
+    const prevLikedKeys = new Set<string>();
+    for (let idx = 0; idx < this.likedSongs.length; idx++) {
+      prevLikedKeys.add(collectKey(this.likedSongs[idx]));
+    }
+    const nextLikedKeys = new Set<string>();
+    for (let idx = 0; idx < next.length; idx++) {
+      nextLikedKeys.add(collectKey(next[idx]));
+    }
+    const prefUpdates: { song: Song; value: string }[] = [];
+    for (let idx = 0; idx < next.length; idx++) {
+      const item = next[idx];
+      if (!prevLikedKeys.has(collectKey(item))) {
+        prefUpdates.push({ song: item, value: "like" });
+      }
+    }
+    for (let idx = 0; idx < this.likedSongs.length; idx++) {
+      const item = this.likedSongs[idx];
+      if (!nextLikedKeys.has(collectKey(item))) {
+        prefUpdates.push({ song: item, value: "neutral" });
+      }
+    }
     this.likedSongs = next;
     this.likedDirty = false;
     this.enqueueLikeOps(ops);
     this.refreshNativeRating();
+    if (prefUpdates.length > 0 && prefUpdates.length <= 5) {
+      for (let idx = 0; idx < prefUpdates.length; idx++) {
+        uni.$emit("qt-recommend-preference", prefUpdates[idx]);
+      }
+    }
     return true;
   }
 
@@ -4746,16 +4879,39 @@ class PlayerStore {
       pic !== "/static/qt-media/default-playlist-cover.png"
     ) return pic;
     const pid = pl.pid != null && pl.pid.length > 0 ? pl.pid! : pl.id;
-    const songs = this.songsOfPid(pid);
-    if (songs.length > 0 && songs[0].picUrl != null && songs[0].picUrl.length > 0) {
-      return songs[0].picUrl;
+    for (let i = 0; i < this.likedSongs.length; i++) {
+      const song = this.likedSongs[i];
+      if (!this.songHasPid(song, pid)) continue;
+      return song.picUrl != null && song.picUrl.length > 0 ? song.picUrl : DEFAULT_PLAYLIST_COVER_ASSET;
     }
     return DEFAULT_PLAYLIST_COVER_ASSET;
+  }
+
+  private sampleListening(song: Song, position: number, duration: number, now: number, polling: boolean): void {
+    this.lastListenSampleAt = now;
+    const key = this.mediaIdOf(song);
+    const nativeKey = audioPlayer.currentMediaId();
+    if (nativeKey != key && (polling || nativeKey.length > 0)) {
+      this.listenSession.resetSample();
+      return;
+    }
+    const length = duration > 0 ? duration : (song.duration ?? 0);
+    const rate = audioPlayer.isDlnaActive() ? 1 : audioPlayer.rate;
+    const delta = this.listenSession.sample(key, position, length, this.playing, listenClockNow(), rate, now);
+    this.applyListenDelta(song, delta);
   }
 
   private applyListenDelta(song: Song, delta: ListenDelta | null): void {
     if (delta == null) return;
     useListenStatsStore().recordProgress(song, delta.seconds, delta.plays, delta.completed, delta.at);
+    if (delta.seconds > 0 || delta.completed > 0) {
+      uni.$emit("qt-listen-progress", {
+        song,
+        seconds: delta.seconds,
+        completed: delta.completed,
+        at: delta.at,
+      });
+    }
   }
 
   private finishListenSession(): void {
@@ -4821,4 +4977,7 @@ function likeSync(): LikeSyncEngine {
 }
 
 const player = reactive(new PlayerStore()) as PlayerStore;
-export function usePlayerStore(): PlayerStore { return player; }
+export function usePlayerStore(): PlayerStore {
+  ensureSongStyleCoordinator(player);
+  return player;
+}

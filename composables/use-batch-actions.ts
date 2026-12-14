@@ -23,6 +23,7 @@
 import { usePlayerStore } from "@/stores/player";
 import { useDownloadsStore } from "@/stores/downloads";
 import type { Playlist, Song } from "@/types/music";
+import { qtSongKey } from "@/uni_modules/qt-ui/composables/use-batch-select";
 import { qtToast, qtToastError } from "@/uni_modules/qt-ui/stores/toast";
 
 /** 本地曲目（拷贝/扫描进来的文件）没有播放地址，也不该被下载 */
@@ -31,6 +32,13 @@ const LOCAL_PLATFORM = "local";
 export function useBatchActions() {
   const player = usePlayerStore();
   const downloads = useDownloadsStore();
+
+  function batchEnqueue(visible: Song[], keys: string[]): void {
+    if (keys.length == 0) return;
+    const selected = new Set(keys);
+    const songs = visible.filter((song: Song) => selected.has(qtSongKey(song)));
+    if (songs.length > 0) player.enqueueMany(songs);
+  }
 
   /**
    * 批量下载。回执分三种：全已在队列 / 部分新入队 / 全部新入队 ——
@@ -147,6 +155,7 @@ export function useBatchActions() {
   }
 
   return {
+    batchEnqueue,
     batchDownload,
     memberCount,
     isFullyCollected,
