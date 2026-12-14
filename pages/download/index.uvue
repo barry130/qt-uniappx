@@ -13,13 +13,13 @@
 
     <!-- 操作行：固定行高、左右等高替换，切换选择态时页面零位移。
          任务侧（下载中/等待中/暂停/失败）：N 个任务 | 全部继续 / 全部重试 / 全部暂停 / 全部取消；
-         已完成侧：共 N 首 | 管理，选择态换成 已选 K 首 | 全选 / 删除(K) / 完成
+         已完成侧：共 N 首 | 管理，选择态换成 已选 K 首 | 全选 / 加入队列 / 删除(K) / 完成
          每个可点动作都包一层 .hit（撑满行高 + 左右内边距），@click 挂在 .hit 上：
          直接点裸 <text> 时命中区只有文字本身那 ~25px，行高 48px 里上下都点不中，
          真机上就是「按了没反应」。 -->
-    <view class="ops-line" :class="layout.isWide ? 'ops-line-wide' : ''" :style="tvOpsStyle">
+    <view class="ops-line" :class="[layout.isWide ? 'ops-line-wide' : '', selecting ? 'ops-line-selecting' : '']" :style="tvOpsStyle">
       <template v-if="!isItemsView">
-        <text class="ops-count" :class="layout.isWide ? 'ops-count-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 15)">{{ visibleCount }} 个任务</text>
+        <text class="ops-count" :class="layout.isWide ? 'ops-count-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 15)">{{ visibleCount }} 个任务{{ totalSpeedText }}</text>
         <view class="line-right">
           <view v-if="pausedCount > 0" class="hit" :class="layout.isWide ? 'hit-wide' : ''" :style="tvHeaderActionStyle" @click="resumeAll">
             <text class="ops-link" :class="layout.isWide ? 'ops-link-wide' : ''" :style="('color:' + theme.skin.accent + ';') + qtFontDual(24, 13)">全部继续</text>
@@ -47,6 +47,7 @@
             <view class="hit" :class="layout.isWide ? 'hit-wide' : ''" :style="tvHeaderActionStyle" @click="toggleSelectAll">
               <text class="ops-link" :class="layout.isWide ? 'ops-link-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(24, 13)">{{ allSel ? '取消全选' : '全选' }}</text>
             </view>
+            <QtButton :label="layout.isWide ? '加入播放队列' : '加入队列'" :style="layout.isWide ? '' : 'padding:0 12rpx;'" data-qt-tv-id="download:batch-enqueue" variant="secondary" size="sm" :compact="true" :pill="true" :disabled="selected.length == 0" @click="enqueueSelected" />
             <view
               class="manage-btn"
               :class="layout.isWide ? (selected.length == 0 ? 'manage-btn-wide manage-btn-off' : 'manage-btn-wide') : (selected.length == 0 ? 'manage-btn-off' : '')"
@@ -148,6 +149,9 @@
         :title="emptyText"
         :description="hasAny ? '其它状态的任务在上面的分档里，切过去看看' : '在歌曲、歌单或专辑里点下载，任务会出现在这里'"
         :compact="hasAny"
+        :action-text="hasAny ? '' : '去找歌'"
+        action-icon="search"
+        @action="findSongs"
       />
     </view>
     <!-- 列表为空时按钮可能残留（滚到底后任务被删光），一并收掉 -->
@@ -165,6 +169,7 @@ import { computed, ref } from "vue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
 import QtCheckbox from "@/uni_modules/qt-ui/components/qt-checkbox/qt-checkbox.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import QtBackToTop from "@/uni_modules/qt-ui/components/qt-back-to-top/qt-back-to-top.uvue";
 import QtEmpty from "@/uni_modules/qt-ui/components/qt-empty/qt-empty.uvue";
 import { useDownloadsStore, type DownloadItem, type DownloadTask } from "@/stores/downloads";
@@ -198,7 +203,7 @@ const tvRowActionStyle = computed((): string => layout.isTv
   ? 'height:' + QT_TV_TOKENS.controlPx + 'px;width:' + QT_TV_TOKENS.controlPx + 'px;padding:0;'
   : '');
 const tvOpsStyle = computed((): string => layout.isTv
-  ? 'height:' + QT_TV_TOKENS.controlPx + 'px;'
+  ? (selecting.value ? 'min-height:' : 'height:') + QT_TV_TOKENS.controlPx + 'px;'
   : '');
 const tvHeaderActionStyle = computed((): string => layout.isTv
   ? 'height:' + QT_TV_TOKENS.controlPx + 'px;min-width:' + QT_TV_TOKENS.controlPx + 'px;'
@@ -244,6 +249,12 @@ function countStatus(status: string): number {
 const failedCount = computed<number>(() => countStatus("failed"));
 const pausedCount = computed<number>(() => countStatus("paused"));
 const downloadingCount = computed<number>(() => countStatus("downloading"));
+const totalSpeedText = computed((): string => {
+  if (filter.value != FILTER_DOWNLOADING) return "";
+  const speed = downloads.tasks.reduce((sum, task) => sum + (task.status == "downloading" && task.speed > 0 ? task.speed : 0), 0);
+  return speed > 0 ? " · " + formatSpeed(speed) : "";
+});
+function findSongs(): void { uni.navigateTo({ url: "/pages/search/index" }); }
 /** 等待中：已排队但还没拿到连接的任务 */
 const pendingCount = computed<number>(() => countStatus("pending"));
 /** 可暂停数：在途 + 等待中（全部暂停的显隐条件） */
@@ -547,13 +558,14 @@ function onItemTap(item: DownloadItem): void {
   play(item);
 }
 
-function selectedSongs(): Song[] {
-  const songs: Song[] = [];
-  for (let i = 0; i < downloads.items.length; i++) {
-    const item = downloads.items[i];
-    if (selected.value.indexOf(keyOf(item.song)) >= 0) songs.push(item.song);
-  }
-  return songs;
+function selectedItems(): DownloadItem[] {
+  const keys = new Set(selected.value);
+  return downloads.items.filter((item: DownloadItem) => keys.has(keyOf(item.song)));
+}
+
+function enqueueSelected(): void {
+  const songs = selectedItems().map(downloadedSong);
+  if (songs.length > 0) player.enqueueMany(songs);
 }
 
 function removeToast(removed: number, filesFailed: number): void {
@@ -575,7 +587,7 @@ function confirmBatchDelete(): void {
     danger: true,
   }).then((ok: boolean) => {
       if (!ok) return;
-      const r = downloads.removeMany(selectedSongs(), !keep);
+      const r = downloads.removeMany(selectedItems().map((item: DownloadItem) => item.song), !keep);
       selecting.value = false;
       selected.value = [];
       removeToast(r.removed, r.filesFailed);
@@ -598,10 +610,9 @@ function removeSingle(item: DownloadItem): void {
   });
 }
 
-function play(item: DownloadItem): void {
+function downloadedSong(item: DownloadItem): Song {
   const song = item.song;
-  const queue = downloads.items.map((d) => d.song);
-  const local: Song = {
+  return {
     id: song.id,
     name: song.name,
     singer: song.singer,
@@ -611,7 +622,10 @@ function play(item: DownloadItem): void {
     url: item.path,
     duration: song.duration,
   };
-  player.playSingle(local);
+}
+
+function play(item: DownloadItem): void {
+  player.playSingle(downloadedSong(item));
 }
 
 async function openItemActions(item: DownloadItem): Promise<void> {
@@ -761,10 +775,10 @@ function removeTask(song: Song): void {
 .filter-row {
   flex-direction: row;
   align-items: stretch;
-  margin: 20rpx 24rpx 0;
+  margin: 4rpx 24rpx 0;
 }
 .filter-row-wide {
-  margin: 16px 24px 0;
+  margin: 6px 24px 0;
 }
 .chip {
   flex: 1;
@@ -791,6 +805,11 @@ function removeTask(song: Song): void {
 .ops-line-wide {
   height: 50px;
   margin: 0 24px;
+}
+.ops-line-selecting {
+  height: auto;
+  flex-wrap: wrap;
+  flex-shrink: 0;
 }
 .ops-count {
   flex-shrink: 1;

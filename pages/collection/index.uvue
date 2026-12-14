@@ -32,6 +32,7 @@
             :style="favHeroStyle"
             hover-class="fav-hero-press"
             @click="openPlaylist(defaultFavCard)"
+            @longpress="manageDefaultFav"
           >
             <view class="fav-hero-cover-wrap" :class="layout.isWide ? 'fav-hero-cover-wrap-wide' : ''" :style="favHeroCoverStyle">
               <image
@@ -60,9 +61,9 @@
               <QtIcon name="play" :size="layout.isWide ? 18 : 32" :color="themeStore.skin.onAccent || '#ffffff'" />
             </view>
           </view>
-          <view v-if="allPlaylists.length > 0" class="pl-grid">
+          <view v-if="gridPlaylists.length > 0" class="pl-grid">
             <view
-              v-for="pl in allPlaylists"
+              v-for="pl in gridPlaylists"
               :key="pl.id + pl.platform"
               class="pl-item" :class="layout.isWide ? 'pl-item-wide' : ''"
               :style="plItemStyle"
@@ -77,7 +78,7 @@
                   class="pl-badge" :class="layout.isWide ? 'pl-badge-wide' : ''"
                   :style="'background-color:' + themeStore.skin.mediaSurface + ';'"
                 >
-                  <text class="pl-badge-text" :class="layout.isWide ? 'pl-badge-text-wide' : ''" :style="qtFontDual(22, 12)">{{ pl.platform === 'local' ? '本地' : platformShort(pl.platform) }}</text>
+                  <text class="pl-badge-text" :class="layout.isWide ? 'pl-badge-text-wide' : ''" :style="qtFontDual(22, 12)">{{ pl.platform === 'local' ? (pinnedIds.includes(pl.id) ? '已置顶' : '本地') : platformShort(pl.platform) }}</text>
                 </view>
                 <view
                   v-if="isDefaultFav(pl)"
@@ -93,7 +94,7 @@
               </view>
             </view>
           </view>
-          <view v-else class="empty" :class="layout.isWide ? 'empty-wide' : ''">
+          <view v-else-if="defaultFavCard == null" class="empty" :class="layout.isWide ? 'empty-wide' : ''">
             <view class="empty-chip" :class="layout.isWide ? 'empty-chip-wide' : ''" :style="chipStyle">
               <QtIcon name="heart" :size="layout.isWide ? 36 : 64" :color="themeStore.skin.accent" />
             </view>
@@ -170,6 +171,8 @@
 </template><script setup lang="ts">
 import { qtShowToast } from "@/services/toast";
 import { qtShowActionSheet } from "@/services/action-sheet";
+import { collectionStorageKey } from "@/services/collection-storage";
+import { onShow } from "@dcloudio/uni-app";
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
 import { computed, ref } from "vue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
@@ -297,6 +300,46 @@ function playDefaultFav(): void {
 function isDefaultFav(pl: { id: string; platform: string }): boolean {
   return pl.platform === "local" && pl.id === defaultFavId.value;
 }
+const pinnedIds = ref<string[]>([]);
+function loadPins(): void {
+  try {
+    const raw = uni.getStorageSync(collectionStorageKey("qt-pinned-playlists"));
+    const saved = typeof raw == "string" && raw.length > 0 ? JSON.parse(raw) : [];
+    pinnedIds.value = Array.isArray(saved) ? saved.filter(id => typeof id == "string" && id.length > 0) : [];
+  } catch (_) {
+    pinnedIds.value = [];
+  }
+}
+loadPins();
+onShow(loadPins);
+function togglePin(id: string, key: string): void {
+  if (key != collectionStorageKey("qt-pinned-playlists")) return;
+  const pinned = pinnedIds.value.includes(id);
+  const next = pinnedIds.value.filter(value => value != id);
+  if (!pinned) next.unshift(id);
+  try {
+    uni.setStorageSync(key, JSON.stringify(next));
+    pinnedIds.value = next;
+    if (!pinned) backToTop();
+    qtShowToast({ title: pinned ? "已取消置顶" : "已置顶歌单", icon: "none" });
+  } catch (_) {
+    qtShowToast({ title: "置顶设置保存失败，请重试", icon: "none" });
+  }
+}
+const gridPlaylists = computed(() => {
+  const items = allPlaylists.value.filter(playlist => tv.enabled || !isDefaultFav(playlist));
+  if (pinnedIds.value.length == 0) return items;
+  const order = new Map<string, number>();
+  pinnedIds.value.forEach((id, index) => order.set(id, index));
+  function rank(platform: string, id: string): number {
+    return platform == "local" ? order.get(id) ?? order.size : order.size;
+  }
+  return items.sort((left, right) => rank(left.platform, left.id) - rank(right.platform, right.id));
+});
+function manageDefaultFav(): void {
+  const playlist = allPlaylists.value.find((item) => isDefaultFav(item));
+  if (playlist != null) onPlaylistLongPress(playlist);
+}
 
 function openPlaylist(pl: { id: string; platform: string }): void {
   uni.navigateTo({
@@ -318,7 +361,10 @@ function onPlaylistLongPress(pl: { id: string; name: string; platform: string })
   // 通知栏/车机的收藏 ♡ 收进默认歌单；未显式设置时默认取第一个自建歌单。
   const isExplicit = player.defaultFavPlaylistId.length > 0 && player.defaultFavPlaylistId === pl.id;
   const items: string[] = ["修改歌单信息", isExplicit ? "取消默认收藏歌单" : "设为默认收藏歌单"];
+  const pinKey = collectionStorageKey("qt-pinned-playlists");
+  if (!isDefaultFav(pl)) items.push(pinnedIds.value.includes(pl.id) ? "取消置顶" : "置顶歌单");
   qtShowActionSheet({ itemList: items }).then((idx: number) => {
+    if (idx == 2) { togglePin(pl.id, pinKey); return; }
     if (idx === 0) {
       openInfoMenu(pl);
       return;
@@ -538,10 +584,10 @@ function goImport(): void {
 .page {
   flex: 1;
   min-height: 0;
-  padding: 24rpx 24rpx 0;
+  padding: 8rpx 24rpx 0;
 }
 .page-wide {
-  padding: 20px 26px 0;
+  padding: 8px 26px 0;
 }
 
 /* ===== 滚动列表（flex + min-height 才能获得有界高度，否则整页不可滚） ===== */

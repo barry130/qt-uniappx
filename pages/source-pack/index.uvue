@@ -20,7 +20,15 @@
           </view>
         </view>
 
-        <qt-card class="pack-card" title="当前状态" description="数据包决定搜索/歌单/歌词的数据来源；播放包决定在线播放取链。" elevated>
+        <qt-card class="pack-card" title="安装音源包" :description="installStep" elevated>
+          <qt-button v-if="resumeTrack.length > 0" :label="'继续播放 · ' + resumeTrack" icon="play" size="sm" @click="player.retryAfterPackInstall(player.playbackRevision())" />
+          <view class="install-row">
+            <qt-button class="install-btn" label="从链接安装" variant="secondary" size="sm" :disabled="readingFile" :data-qt-tv-id="layout.isTv ? 'source-pack:install-url' : ''" @click="openUrlSheet" />
+            <qt-button class="install-btn" :label="readingFile ? '读取中…' : '从本地文件安装'" variant="outline" size="sm" :disabled="readingFile" :data-qt-tv-id="layout.isTv ? 'source-pack:install-file' : ''" @click="runSourceInstallFile" />
+          </view>
+          <text class="install-hint" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12) + qtTvSongLineStyle(12)">支持 HTTPS 直链或 .js 文件。只听本地音乐可跳过。</text>
+          <qt-button :label="showDetails ? '收起详情' : '查看版本与引擎状态'" variant="ghost" size="sm" @click="showDetails = !showDetails" />
+          <view v-if="showDetails || engineFailed()">
           <view class="status-row" :style="rowBorderStyle">
             <QtIcon class="status-icon" name="disc" :size="layout.isWide ? 20 : 32" />
             <view class="status-main">
@@ -42,12 +50,12 @@
               <text class="status-value" :style="('color:' + (engineFailed() ? theme.skin.danger : theme.skin.textMuted) + ';') + qtFontDual(24, 14) + qtTvSongLineStyle(14)">{{ engineStatusText() }}</text>
             </view>
           </view>
-          <!-- 音源账号入口已移到设置页 qt-settings-overview（2026-10-28 用户决定） -->
+          </view>
         </qt-card>
 
-        <qt-card class="pack-card" title="数据包" description="多包共存、各启用其一；卸载后在线搜索/歌单/歌词及在线播放不可用，本地音乐不受影响。">
+        <qt-card class="pack-card" title="数据包" description="用于搜索、歌单和歌词。可安装多个，选择一个启用。">
           <view v-if="metaRows.length == 0" class="pack-empty">
-            <text class="pack-empty-text" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14) + qtTvSongLineStyle(14)">未安装任何数据包，可从下方「安装音源包」入口安装；未装时仅本地音乐可用。</text>
+            <text class="pack-empty-text" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14) + qtTvSongLineStyle(14)">还没有安装数据包</text>
           </view>
           <view v-for="row in metaRows" :key="'m-' + row.id" class="pack-row">
             <QtOption class="pack-row-main" kind="row" :label="row.name" :description="row.sub" :selected="row.active" @select="!row.active && runSourceActivate(row.id)" />
@@ -55,9 +63,9 @@
           </view>
         </qt-card>
 
-        <qt-card class="pack-card" title="播放包" description="播放包不内置（版权原因）：未安装时在线播放不可用，本地音乐与数据功能互不影响。">
+        <qt-card class="pack-card" title="播放包" description="配合数据包播放在线歌曲。">
           <view v-if="playRows.length == 0" class="pack-empty">
-            <text class="pack-empty-text" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14) + qtTvSongLineStyle(14)">未安装任何播放包，可从下方「安装音源包」入口安装。</text>
+            <text class="pack-empty-text" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14) + qtTvSongLineStyle(14)">还没有安装播放包</text>
           </view>
           <view v-for="row in playRows" :key="'p-' + row.id" class="pack-row">
             <QtOption class="pack-row-main" kind="row" :label="row.name" :description="row.sub" :selected="row.active" @select="!row.active && runSourceActivate(row.id)" />
@@ -65,7 +73,7 @@
           </view>
         </qt-card>
 
-        <qt-card class="pack-card" title="可用更新" description="各包自述更新地址 + 官方清单双渠道发现；仅提示，确认后才更新。">
+        <qt-card class="pack-card pack-card-last" title="可用更新" description="确认后才会更新已安装的包。">
           <view class="check-row">
             <qt-button class="check-btn" label="检查更新" variant="outline" size="sm" :data-qt-tv-id="layout.isTv ? 'source-pack:check' : ''" @click="runSourceCheck" />
             <text class="check-hint" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12) + qtTvSongLineStyle(12)">更新前会做装载自检，失败自动回滚。</text>
@@ -81,13 +89,6 @@
           </view>
         </qt-card>
 
-        <qt-card class="pack-card pack-card-last" title="安装音源包" description="数据包 / 播放包机制一致：单文件 .js，首行自述身份（kind/id/版本），同 id 新版本原地替换。">
-          <view class="install-row">
-            <qt-button class="install-btn" label="从链接安装" variant="secondary" size="sm" :data-qt-tv-id="layout.isTv ? 'source-pack:install-url' : ''" @click="openUrlSheet" />
-            <qt-button class="install-btn" label="从本地文件安装" variant="outline" size="sm" :data-qt-tv-id="layout.isTv ? 'source-pack:install-file' : ''" @click="runSourceInstallFile" />
-          </view>
-          <text class="install-hint" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12) + qtTvSongLineStyle(12)">链接需为 https 直链；本地安装支持微信/QQ/网盘下载的 .js 文件。装完不抢已有生效位，首个包自动生效。</text>
-        </qt-card>
       </view>
     </scroll-view>
 
@@ -110,6 +111,7 @@
       </view>
       <template #footer>
         <view class="url-btn-row" :class="layout.isWide ? 'url-btn-row-wide' : ''">
+          <qt-button class="url-btn" :class="layout.isWide ? 'url-btn-wide' : ''" label="粘贴" variant="ghost" size="sm" :data-qt-tv-id="layout.isTv ? 'source-pack:paste' : ''" @click="pastePackLink" />
           <qt-button class="url-btn" :class="layout.isWide ? 'url-btn-wide' : ''" label="取消" variant="ghost" size="sm" @click="closeUrlSheet" />
           <qt-button class="url-btn" :class="layout.isWide ? 'url-btn-wide' : ''" label="下载并校验" variant="secondary" size="sm" @click="submitUrlSheet" />
         </view>
@@ -122,6 +124,7 @@ import { qtShowToast } from "@/services/toast";
 import { qtConfirm } from "@/services/confirm";
 import { computed, ref } from "vue";
 import { onShow, onUnload } from "@dcloudio/uni-app";
+import { usePlayerStore } from "@/stores/player";
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
 import QtCard from "@/uni_modules/qt-ui/components/qt-card/qt-card.uvue";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
@@ -132,7 +135,7 @@ import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { engineStatus, engineVersion, lastEngineError, loadedPlayPackId, playPackReady } from "@/services/source-engine";
 import { packsOfKind, activePack, activeMetaPack, packById, isOfficialPackId, PACK_KIND_META, PACK_KIND_PLAY } from "@/services/source-bundle-fs";
-import { verifyOfficialSignature } from "@/services/pack-signature";
+import { discardPackPreview, verifyPackPreview } from "@/services/pack-signature";
 import type { SourcePackMeta } from "@/services/source-bundle-fs";
 import { discoverUpdates, applyUpdate, installFromText, downloadPackText, uninstallPack, activatePack, pickSmokeSongs, pendingUpdates, syncSourceUpdateBadge, offerLabel } from "@/services/source-update";
 import type { PackUpdateOffer } from "@/services/source-update";
@@ -176,6 +179,13 @@ const guideBannerTag = computed((): string => {
 });
 
 /** 数据包行：已安装数据包（不设「停用」入口，不用就卸载）；last 行不带分隔线 */
+const readingFile = ref(false);
+const showDetails = ref(false);
+const installStep = computed((): string => {
+  const hasPlay = playRows.value.some((row) => row.active);
+  if (!metaRows.value.some((row) => row.active)) return hasPlay ? "启用数据包，即可搜索和播放。" : "第 1 步，先安装数据包，再安装播放包。";
+  return hasPlay ? "在线功能已就绪。安装新包后可在下方切换。" : "第 2 步，已可在线搜索，启用播放包就能听歌。";
+});
 const metaRows = computed((): PackRow[] => {
   const _tick = refreshTick.value;
   const meta = activeMetaPack();
@@ -277,6 +287,13 @@ function engineStatusText(): string {
   return base;
 }
 
+const player = usePlayerStore();
+const resumeTrack = computed((): string => {
+  refreshTick.value;
+  if (!player.waitingForPlayPack() || player.current == null || activePack() == null || activeMetaPack() == null) return "";
+  return player.current.name;
+});
+
 function refreshSourceUi(): void {
   refreshTick.value++;
   sourceUpdateStore.refresh();
@@ -291,7 +308,6 @@ function openSourceSetupGuide(): void {
 onShow(() => {
   sourceUpdateStore.refresh();
   refreshTick.value++;
-  checkClipboardPackLink();
 });
 
 /**
@@ -308,9 +324,6 @@ let pageAlive: boolean = true;
 onUnload(() => {
   pageAlive = false;
 });
-
-/** 剪贴板里已提示过的链接（同一链接一次会话只提示一次） */
-let lastPromptedClip = "";
 
 /** 端口号字符串 → 数值；非法（空/非数字/越界/0）返回 -1，逐字符累加避免 parseInt 的宽松解析 */
 function portValue(port: string): number {
@@ -400,33 +413,6 @@ function validatePackLink(raw: string): string {
   return "";
 }
 
-/** 粗判剪贴板内容是否是音源包直链：与输入弹层同一套严格规则 */
-function looksLikePackUrl(s: string): boolean {
-  return validatePackLink(s).length == 0;
-}
-
-/** 进页检测剪贴板：像音源包直链就提示一键安装（读取失败静默——部分系统限制后台读） */
-function checkClipboardPackLink(): void {
-  uni.getClipboardData({
-    success: (res) => {
-      const data = res.data != null ? res.data : "";
-      if (!looksLikePackUrl(data)) return;
-      const link = data.trim();
-      if (link == lastPromptedClip) return;
-      lastPromptedClip = link;
-            qtConfirm({
-        title: "检测到音源包链接",
-        content: "剪贴板里有一个音源包直链：\n" + truncateText(link, 60) + "\n\n是否下载并安装？",
-        confirmText: "安装",
-        cancelText: "忽略",
-      }).then((ok: boolean) => {
-          if (ok) installFromLink(link);
-      });
-    },
-    fail: (_e) => {},
-  });
-}
-
 /** 从 https 直链安装：严格校验 → 下载全文 → 安装预览确认 → 统一安装管线 */
 function installFromLink(url: string): void {
   const vErr = validatePackLink(url);
@@ -457,7 +443,20 @@ function installFromLink(url: string): void {
  * 不通过 → 直接拒绝（文件被篡改或冒充，服务层还会再拦一道）。
  * 第三方包不需要签名，走原预览。manifest 渠道更新不经过这里。
  */
+let installPending = false;
+
 async function confirmAndInstall(text: string, source: string, ref: string): Promise<void> {
+  if (!pageAlive || installPending) return;
+  installPending = true;
+  try {
+    await previewAndInstall(text, source, ref);
+  } finally {
+    discardPackPreview(text);
+    installPending = false;
+  }
+}
+
+async function previewAndInstall(text: string, source: string, ref: string): Promise<void> {
   const header = parsePackHeader(text);
   if (header == null) {
     // 带上收到内容的开头：链接装失败时用户能直接看出拉回来的是不是网页/空壳
@@ -473,13 +472,25 @@ async function confirmAndInstall(text: string, source: string, ref: string): Pro
   const kindLabel = header.kind == "meta" ? "数据包" : header.kind == "play" ? "播放包" : "未知类型（" + header.kind + "）";
   const refLine = ref.length > 0 ? "来源：" + truncateText(ref, 50) + "\n" : "";
   let content = "类型：" + kindLabel + "\n名称：" + (header.name.length > 0 ? header.name : header.id) + "\n版本：" + header.versionName + "（" + header.versionCode + "）\nid：" + header.id + "\n" + refLine;
-  let confirmText = "安装";
   if (isOfficialPackId(header.id)) {
-    const sigToken = beginLoading("校验签名");
-    const check = await verifyOfficialSignature(text);
-    finishLoading(sigToken);
-    if (!check.ok) {
-            qtConfirm({
+    while (pageAlive) {
+      const sigToken = beginLoading("校验签名");
+      const check = await verifyPackPreview(text);
+      finishLoading(sigToken);
+      if (!pageAlive) return;
+      if (check.ok) break;
+      if (check.retryable === true) {
+        const retry = await qtConfirm({
+          title: "签名校验超时",
+          content: "还未确认文件的官方签名，暂未安装。可以直接重新校验这份文件。",
+          confirmText: "重新校验",
+          cancelText: "取消",
+          showCancel: true,
+        });
+        if (!retry || !pageAlive) return;
+        continue;
+      }
+      qtConfirm({
         title: "官方包校验失败",
         content: "该文件自称官方" + (header.kind == "meta" ? "数据" : "播放") + "包，但签名校验未通过：" + check.message + "。可能不是官方原版或已被篡改，已拒绝安装。",
         showCancel: false,
@@ -488,40 +499,56 @@ async function confirmAndInstall(text: string, source: string, ref: string): Pro
     }
     content += "✓ 官方签名校验通过\n";
   }
-    qtConfirm({
+  const confirmed = await qtConfirm({
     title: "安装音源包",
     content: content,
-    confirmText: confirmText,
+    confirmText: "安装",
     cancelText: "取消",
     // R10-B：安装是重操作（写注册表+smoke 校验），必须给用户留取消入口；
     // 这里曾经 showCancel:false——cancelText 写了却不渲染，用户只能硬着头皮装
     showCancel: true,
-  }).then((ok: boolean) => {
-      if (!ok) return;
-      const installToken = beginLoading("安装中");
-      pickSmokeSongs().then((songs) => {
-        return installFromText(text, songs, source, ref);
-      }).then((r) => {
-        finishLoading(installToken);
-        if (!pageAlive) return;
-        refreshSourceUi();
-                qtConfirm({
-          title: r.ok ? "安装完成" : "安装失败",
-          content: r.message,
-          showCancel: false,
-        });
-      }).catch(() => {
-        finishLoading(installToken);
-        if (!pageAlive) return;
-        qtShowToast({ title: "安装失败，请重试", icon: "none" });
-      });
   });
+  if (!confirmed || !pageAlive) return;
+  const installToken = beginLoading("安装中");
+  try {
+    const songs = await pickSmokeSongs();
+    if (!pageAlive) return;
+    const result = await installFromText(text, songs, source, ref);
+    if (!pageAlive) return;
+    refreshSourceUi();
+    qtConfirm({ title: result.ok ? "安装完成" : "安装失败", content: result.message, showCancel: false });
+  } catch (_) {
+    if (pageAlive) qtShowToast({ title: "安装失败，请重试", icon: "none" });
+  } finally {
+    finishLoading(installToken);
+  }
 }
 
 /** URL 输入弹层状态（uni.showModal 的 editable 在 App 端不出输入框，改页内弹层） */
 const urlSheetVisible = ref(false);
 const urlSheetValue = ref("");
 const urlSheetError = ref("");
+let pasteRequest = 0;
+
+function pastePackLink(): void {
+  const request = ++pasteRequest;
+  const canPaste = (): boolean => pageAlive && urlSheetVisible.value && request == pasteRequest;
+  uni.getClipboardData({
+    success: (result) => {
+      if (!canPaste()) return;
+      const link = (result.data ?? "").trim();
+      if (validatePackLink(link).length > 0) {
+        urlSheetError.value = "剪贴板中没有可用的 HTTPS 音源包直链";
+        return;
+      }
+      urlSheetValue.value = link;
+      urlSheetError.value = "";
+    },
+    fail: () => {
+      if (canPaste()) urlSheetError.value = "无法读取剪贴板，请在输入框中手动粘贴";
+    },
+  });
+}
 
 /** 弹层卡片底色与圆角（主题切换随 skin 重算；宽窄屏圆角基准不同） */
 const urlCardStyle = computed<string>(() => "background-color:" + theme.skin.surfaceStrong + ";border-radius:24rpx;");
@@ -532,6 +559,7 @@ const urlInputStyleWide = computed<string>(() => "background-color:" + theme.ski
 
 /** 「从链接安装」入口：打开页内输入弹层（点遮罩或「取消」关闭） */
 function openUrlSheet(): void {
+  pasteRequest++;
   urlSheetValue.value = "";
   urlSheetError.value = "";
   urlSheetVisible.value = true;
@@ -542,6 +570,7 @@ function closeUrlSheet(): void {
 }
 
 function onUrlSheetInput(e: InputEvent): void {
+  pasteRequest++;
   urlSheetValue.value = e.detail.value;
   if (urlSheetError.value.length > 0) urlSheetError.value = "";
 }
@@ -559,7 +588,13 @@ function submitUrlSheet(): void {
 
 /** 从本地 .js 文件安装（系统选择器；content URI 一次性读权限，原生侧读完带回全文） */
 function runSourceInstallFile(): void {
+  if (readingFile.value) return;
+  readingFile.value = true;
+  const readToken = beginLoading("读取音源包");
   pickJsFile().then((picked) => {
+    readingFile.value = false;
+    finishLoading(readToken);
+    if (!pageAlive) return;
     if (!picked.ok || picked.content.length == 0) {
       if (picked.message.length > 0) qtShowToast({ title: picked.message, icon: "none" });
       return;
@@ -569,6 +604,10 @@ function runSourceInstallFile(): void {
       return;
     }
     confirmAndInstall(picked.content, "file", picked.name);
+  }, () => {
+    readingFile.value = false;
+    finishLoading(readToken);
+    if (pageAlive) qtShowToast({ title: "读取失败，请重新选择文件", icon: "none" });
   });
 }
 
@@ -707,10 +746,10 @@ function runSourceUninstall(id: string): void {
   min-height: 0;
 }
 .pack-content {
-  padding: 28rpx 24rpx 120rpx;
+  padding: 10rpx 24rpx 120rpx;
 }
 .pack-content-wide {
-  padding: 18px 24px 72px;
+  padding: 8px 24px 72px;
 }
 /* qt-card 组件自身不带外边距（theme 页同款堆叠），这里给卡片间加间距 */
 .pack-card {

@@ -174,6 +174,7 @@ await check('模型、下载音质和清理结果进入对应页面，不执行�
     await fixture.mount();
     const writesBefore = fixture.storageWrites.length;
     for (const [query, label, url] of [
+      ['EQ', '均衡器', '/pages/equalizer/index'],
       ['实时字幕', '本地字幕模型', '/pages/ai-providers/index'],
       ['下载 音质', '下载音质', '/pages/source-auth/index'],
       ['下载路径', '保存位置', '/pages/download-settings/index'],
@@ -230,6 +231,10 @@ await check('宽屏设置子页中的搜索沿用替换导航', async () => {
     await fixture.dispatch(fixture.option('定时关闭'));
     assert.equal(fixture.routes.at(-1).action, 'redirect');
     assert.equal(fixture.routes.at(-1).url, '/pages/play-settings/index');
+    await enter(fixture, 'EQ');
+    await fixture.dispatch(fixture.option('均衡器'));
+    assert.equal(fixture.routes.at(-1).action, 'redirect');
+    assert.equal(fixture.routes.at(-1).url, '/pages/equalizer/index');
   } finally { await fixture.close(); }
 });
 

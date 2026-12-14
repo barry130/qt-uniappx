@@ -2,29 +2,31 @@
   <view
     class="row" :class="isWide ? 'row-wide' : ''"
     :data-qt-tv-id="rowTvId"
-    :style="qtLocalRowStyle() + (layout.isTv ? 'padding:0 28px;' : '')"
+    :style="qtLocalRowStyle() + 'background-color:' + (highlight ? skin.accentSoft : skin.surface) + ';'"
     :hover-class="isWide ? 'row-hover' : 'none'"
     @click="emit('tap')"
   >
-    <view v-if="selecting" class="checkbox" :class="isWide ? 'checkbox-wide' : ''" :style="layout.isTv ? 'width:56px;height:56px;' : ''">
-      <QtCheckbox :checked="selected" :size="isWide ? 'sm' : 'md'" @change="onCheckChange" />
+    <view v-if="highlight" class="row-ind" :class="isWide ? 'row-ind-wide' : ''" :style="'background-color:' + skin.accent + ';'" />
+    <view class="row-art" :class="isWide ? 'row-art-wide' : ''" :style="artStyle">
+      <QtCheckbox v-if="selecting" :checked="selected" :size="isWide ? 'sm' : 'md'" @change="onCheckChange" />
+      <image v-else-if="cover && cover != failedCover" :key="cover" class="row-image" :src="cover" mode="aspectFill" @error="onCoverError" />
+      <QtIcon v-else name="disc" :size="isWide ? 24 : 42" :color="highlight ? skin.accent : skin.iconMuted" />
     </view>
-    <view v-if="!selecting && current" class="row-ind" :class="isWide ? 'row-ind-wide' : ''" :style="'background-color:' + skin.accent + ';'" />
     <view class="info" :class="isWide ? 'info-wide' : ''">
       <text
-        class="name" :class="isWide ? 'name-wide' : ''"
-        :style="('color:' + (selecting ? skin.text : (current ? skin.accent : skin.text)) + ';') + qtFontDual(28, 16) + qtSongLineStyle(28, 16)"
+        class="name"
+        :style="(highlight ? 'color:' + skin.accent + ';font-weight:600;' : 'color:' + skin.text + ';') + qtFontDualPx(qtRpx(28), 16) + qtSongLineStyle(28, 16)"
         :max-lines="1"
       >{{ title }}</text>
       <text
         class="meta" :class="isWide ? 'meta-wide' : ''"
-        :style="('color:' + skin.textMuted + ';') + qtFontDual(23, 13) + qtSongLineStyle(23, 13)"
+        :style="('color:' + skin.textMuted + ';') + qtFontDualPx(qtRpx(23), 13) + qtSongLineStyle(23, 13)"
         :max-lines="1"
       >{{ meta }}</text>
     </view>
-    <text class="row-dur" :class="isWide ? 'row-dur-wide' : ''" :style="('color:' + skin.textMuted + ';') + qtFontDual(23, 13) + qtSongLineStyle(23, 13)">{{ durationText }}</text>
-    <view v-if="!selecting" class="row-more" :class="isWide ? 'row-more-wide' : ''" :data-qt-tv-id="rowTvId.length > 0 ? rowTvId + ':more' : ''" :style="layout.isTv ? 'width:56px;height:56px;padding:0;margin-left:8px;' : ''" @click.stop="emit('more')">
-      <QtIcon name="more" :size="isWide ? 14 : 26" :color="skin.textMuted" />
+    <text class="row-dur" :style="'color:' + skin.textMuted + ';' + qtFontDualPx(qtRpx(23), 13) + qtSongLineStyle(23, 13) + (selecting ? (isWide ? 'margin-right:12px;' : 'margin-right:20rpx;') : '')">{{ durationText }}</text>
+    <view v-if="!selecting" class="row-more" :class="isWide ? 'row-more-wide' : ''" :data-qt-tv-id="rowTvId.length > 0 ? rowTvId + ':more' : ''" :style="layout.isTv ? 'width:56px;height:56px;' : ''" @click.stop="emit('more')">
+      <QtIcon name="more" :size="isWide ? 20 : 36" :color="skin.iconMuted" />
     </view>
     <view class="row-divider" :class="isWide ? 'row-divider-wide' : ''" :style="'background-color:' + skin.divider + ';'" />
   </view>
@@ -37,21 +39,19 @@
  * 再用一次同一行结构。若不抽组件，同一段十几行标记要在模板里抄三遍，任何一处改动都
  * 会漏掉另外两处。行内数据全部走**扁平 props**（不接受 LocalAudioItem 类型）——
  * qt-ui 组件不依赖 qt-app-native 的类型，才能与其它列表页共用。
- *
- * 选中态 / 播放中态 / 勾选态都只由 props 决定，组件自身无状态，因此 list-item 复用时
- * 不会残留上一个条目的视觉。
  */
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtCheckbox from "@/uni_modules/qt-ui/components/qt-checkbox/qt-checkbox.uvue";
-import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
-import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
+import { qtFontDualPx } from "@/uni_modules/qt-ui/stores/font-scale";
 import { qtLocalRowStyle, qtSongLineStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-metrics";
 
 const props = defineProps<{
   title: string;
   meta: string;
+  cover?: string;
   durationText: string;
   /** Stable host occurrence identity for recycled list rows. */
   tvId?: string;
@@ -71,15 +71,24 @@ const theme = useThemeStore();
 const isWide = computed((): boolean => layout.isWide);
 const skin = computed(() => theme.skin);
 const rowTvId = computed((): string => props.tvId != null ? props.tvId : "");
+const highlight = computed((): boolean => props.current && !props.selecting);
+const failedCover = ref("");
+function onCoverError(): void { failedCover.value = props.cover ?? ""; }
+const artStyle = computed((): string => {
+  if (props.selecting) return layout.isTv ? "height:56px;" : "";
+  const soft = theme.coverRadius == "soft";
+  const radius = layout.isWide ? (soft ? "10px" : "6px") : (soft ? "18rpx" : "10rpx");
+  return "border-radius:" + radius + ";background-color:" + skin.value.coverPlaceholder + ";";
+});
 </script>
 <style>
 .row {
   flex-direction: row;
   align-items: center;
-  padding: 22rpx 20rpx;
+  padding-left: 18rpx;
 }
 .row-wide {
-  padding: 12px 14px;
+  padding-left: 12px;
 }
 /* 桌面指针反馈：只在宽屏启用（手机上 hover-class 会在点按瞬间闪一下，观感不对） */
 .row-hover {
@@ -103,69 +112,65 @@ const rowTvId = computed((): string => props.tvId != null ? props.tvId : "");
 /* 分隔线内嵌到文字起始处，比全宽分隔线更有层次 */
 .row-divider {
   position: absolute;
-  left: 40rpx;
+  left: 120rpx;
   right: 0;
   bottom: 0;
   height: 1px;
 }
 .row-divider-wide {
-  left: 34px;
+  left: 72px;
 }
 /* 时长右对齐：音乐列表通用范式，文件大小不再占用行空间 */
 .row-dur {
-  margin-left: 12rpx;
-  font-size: 23rpx;
-}
-.row-dur-wide {
-  margin-left: 8px;
-  font-size: 13px;
+  flex-shrink: 0;
 }
 /* 行尾三点：单曲菜单（播放/移除）；选择态隐藏只留勾选框 */
 .row-more {
   align-items: center;
   justify-content: center;
-  padding: 12rpx;
-  margin-left: 4rpx;
+  flex-shrink: 0;
+  width: 88rpx;
+  height: 88rpx;
 }
 .row-more-wide {
-  padding: 8px;
-  margin-left: 2px;
+  width: 44px;
+  height: 44px;
 }
 .info {
   flex: 1;
   min-width: 0;
-  margin-left: 20rpx;
+  margin-left: 18rpx;
   margin-right: 16rpx;
 }
 .info-wide {
-  margin-left: 14px;
+  margin-left: 12px;
   margin-right: 12px;
 }
 .name {
-  font-size: 28rpx;
+  text-overflow: ellipsis;
   font-weight: 500;
 }
-.name-wide {
-  font-size: 16px;
-}
 .meta {
+  text-overflow: ellipsis;
   margin-top: 6rpx;
-  font-size: 23rpx;
 }
 .meta-wide {
   margin-top: 4px;
-  font-size: 13px;
 }
-.checkbox {
-  width: 44rpx;
-  height: 44rpx;
+.row-art {
+  width: 84rpx;
+  height: 84rpx;
   flex-shrink: 0;
+  overflow: hidden;
   align-items: center;
   justify-content: center;
 }
-.checkbox-wide {
-  width: 24px;
-  height: 24px;
-  border-radius: 12px;
+.row-art-wide {
+  width: 48px;
+  height: 48px;
+}
+.row-image {
+  width: 100%;
+  height: 100%;
 }
 </style>

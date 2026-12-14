@@ -249,6 +249,8 @@ for (const kind of ['playlist', 'artist', 'album']) {
     ['runAllSections', 'switchType', 'loadMoreResults'], {
       ...collections, songs: ref([]), type: ref('all'), types: ref(['all', 'song', 'playlist', 'artist', 'album']),
       sourceStore: { current: 'wyy' }, keyword: ref('test'), searched: ref(true), searching: ref(false),
+      pageVisible: true, searchAlive: true, missingData: ref(false), failedPage: ref(''), submittedWord: ref('test'),
+      offline: ref(false), isNetworkOffline: () => false, resumeFailedSearch: () => {},
       searchFailed: ref(false), allReady: ref(false), aggregateMode: ref(false), resultsLoadingMore: ref(false),
       resultsPage: { song: 1, playlist: 1, artist: 1, album: 1 }, resultsHasMore: { song: true, playlist: true, artist: true, album: true },
       scrollTop: ref(0), showBackToTop: ref(false), songPageSize: () => 30, musicApi: api, setTimeout,
@@ -353,4 +355,12 @@ for (const sparse of ['empty', 'duplicate']) {
   pass('Artist package replacement invalidates the old job before response commit');
 }
 
+{
+  const chat = read('composables/use-ai-chat.ts');
+  const keywords = load(between(chat, 'const FILLER_WORDS', 'export function useAiChat') + between(chat, 'export function searchKeyword', 'const FOLLOW_UP_PHRASES'), ['searchKeyword']);
+  assert.equal(keywords.searchKeyword('随便来点适合晚上写代码的歌'), '夜晚 专注 LoFi');
+  assert.equal(keywords.searchKeyword('想听《晴天》'), '晴天');
+  assert.equal(keywords.searchKeyword('帮我播放周杰伦的歌'), '周杰伦');
+  pass('Assistant preserves named songs and artists, and understands night coding');
+}
 console.log(`AI/podcast/UI regressions: ${passed} passed`);

@@ -31,6 +31,7 @@ function setup() {
     playing: false, mode: 'single', quality: 'flac', defaultFavPlaylistId: 'favorite',
     likedSongs: ['like'], history: ['song'], savedPlaylists: ['saved'], localPlaylists: ['local'],
     stop() { this.current = null; this.queue = []; this.playing = false; },
+    resetLikeSync() { calls.push('likes:reset'); },
     persist() { calls.push('persist'); saved.set('player', JSON.stringify(this)); },
     syncRepeatMode() { calls.push('repeat'); },
     setQuality(q) { this.quality = q; this.persist(); },
@@ -44,12 +45,15 @@ function setup() {
     if (String(name).startsWith('get') || String(name).startsWith('is')) return 0;
   } });
   const audioPlayer = {
-    clearAudioCache: () => true, cacheSize: () => 0, setConcurrentMode() {}, setMuted() {}, setVolume() {}, changeRate() {},
+    clearAudioCache: () => true, cacheSize: () => 0, setConcurrentMode() {}, setMuted() {}, setVolume() {}, changeRate() {}, setCarLyricMode() {}, resetPitch() {},
     setEqualizerEnabled() {}, setEqualizerBands() {}, setCacheLimitMb() {}, getCacheLimitMb: () => 2048,
   };
   const context = vm.createContext({
     ref: value => ({ value }), computed: fn => ({ get value() { return fn(); } }),
-    onShow() {}, onUnmounted() {}, useQtLayout: () => ({ isWide: false }),
+    onShow() {}, onUnmounted() {}, onBeforeUnmount() {}, onUnload() {}, useQtLayout: () => ({ isWide: false }),
+    clearSongStyleCache() {}, collectionStorageKey: key => key,
+    AUTO_STYLE_EQ_KEY: 'qt-eq-auto-style', setAutoStyleEqEnabled() {}, isSongStyleOfflineSupported: () => false,
+    resetSourceQualities() {}, clearTokens() { saved.delete('qt-access-token'); saved.delete('qt-refresh-token'); },
     // 缓存页宽屏两列排版用的 composable，脚本执行路径与本用例无关，给个固定单列桩即可
     useQtTwoColumn: () => ({ layout: { isWide: false }, twoColumn: { value: false }, colStyle: { value: '' }, colsStyle: { value: '' } }),
     // 缓存页把监听统计计数的实时展示与「仅清统计」分支读自这个 store
@@ -59,7 +63,7 @@ function setup() {
     useDislikesStore: () => ({ reset: () => calls.push('dislikes') }),
     useLyricOffsetStore: () => ({ reset: () => calls.push('offsets') }),
     useSourceStore: () => ({ setSource: source => saved.set('qt-source', source) }),
-    useFontScaleStore: () => ({ setTier: tier => calls.push('font:' + tier) }),
+    useFontScaleStore: () => ({ resetAll: () => calls.push('font:reset') }),
     usePlayerBarStore: () => ({ reset: () => calls.push('bar') }),
     clearCachedMe: () => saved.delete('qt-user-me'), desktopLyric, audioPlayer,
     DOWNLOAD_CONCURRENCY_DEFAULT: 3, isHarmonyOs: () => false,
@@ -69,6 +73,7 @@ function setup() {
     clearTtlCache: () => calls.push('ttl:clear'), ttlEntryCount: () => 0,
     formatFileSize: String, setTimeout: () => 1, clearTimeout() {}, qtShowToast: o => calls.push('toast:' + String(o.title)),
     uni: {
+      setStorageSync: (key, value) => saved.set(key, value),
       removeStorageSync: key => saved.delete(key), getStorageInfoSync: () => ({ keys: [...saved.keys()] }),
       showToast() {}, reLaunch() {},
     },
@@ -110,6 +115,8 @@ assert.equal(local.saved.get('qt-download-dir'), '/custom/music');
 assert.equal(local.saved.get('qt-ui-theme-v2'), 'custom theme');
 assert.equal(local.saved.has('qt-search-history'), false);
 assert.equal(local.saved.has('qt-local-audio-v1'), false);
+assert.ok(local.saved.get('qt-local-audio-v1.revision') > 0);
+assert.ok(local.calls.includes('likes:reset'));
 assert.equal(local.player.history.length, 0);
 assert.equal(local.player.localPlaylists.length, 0);
 assert.equal(local.player.defaultFavPlaylistId, '');

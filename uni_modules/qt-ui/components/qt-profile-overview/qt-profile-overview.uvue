@@ -24,18 +24,18 @@
       </view>
       <view class="info" :class="[layout.isWide ? 'info-wide' : '', inPane ? 'info-pane' : '']">
         <text class="name" :class="[layout.isWide ? 'name-wide' : '']" :style="('color:' + themeStore.skin.text + ';') + profileFont(31, 22)">{{
-          loggedIn ? nickname : "登录后同步收藏与歌单"
+          loggedIn ? nickname : "登录轻听"
         }}</text>
         <text class="sub" :class="[layout.isWide ? 'sub-wide' : '']" :style="('color:' + themeStore.skin.textMuted + ';') + profileFont(23, 15)">{{
-          loggedIn ? "轻听音乐账户 · 个人主页" : "点击登录"
+          loggedIn ? "轻听音乐账户 · 个人主页" : "同步收藏与歌单"
         }}</text>
       </view>
       <QtIcon v-if="!inPane" name="chevron-right" :size="30" :color="themeStore.skin.iconMuted" />
     </view>
 
     <!-- 容器二：签到 / 收藏 / 本地 / 最近播放 / 下载 五宫格 -->
-    <view class="tiles" :class="[layout.isWide ? 'tiles-wide' : '', twoColumn ? 'card-col' : '', inPane ? 'tiles-pane' : '']" :style="cardStyle + (layout.isTv ? 'flex-wrap:wrap;justify-content:space-around;' : '')">
-      <view class="tile" :style="tvTileStyle" @click="doDaka" :hover-class="layout.isWide ? 'tile-hover' : 'none'">
+    <view class="tiles" :class="[layout.isWide ? 'tiles-wide' : '', twoColumn ? 'card-col' : '', inPane ? 'tiles-pane' : '']" :style="cardStyle + tileRowStyle">
+      <view class="tile" :style="tileStyle" @click="doDaka" :hover-class="layout.isWide ? 'tile-hover' : 'none'">
         <view class="tile-icon" :class="[layout.isWide ? 'tile-icon-wide' : '', inPane ? 'tile-icon-pane' : '']" :style="tileIconStyle">
           <QtIcon name="check" :size="inPane ? 18 : (layout.isWide ? 20 : 38)" :color="todayDakaDone ? themeStore.skin.accent : themeStore.skin.iconMuted" />
         </view>
@@ -128,7 +128,7 @@ import { ref, computed, watch, onMounted } from "vue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
-import { qtContentWidth, QT_GUTTER_PX } from "@/uni_modules/qt-ui/composables/use-qt-widths";
+import { qtContentWidth, QT_GUTTER_PX, QT_SPLIT_NAV_WIDTH } from "@/uni_modules/qt-ui/composables/use-qt-widths";
 import { qtFontDual, qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale";
 import { qtTopRoute, qtIsProfileRoute } from "@/uni_modules/qt-ui/composables/qt-page-chrome";
 import { qtShowToast } from "@/services/toast";
@@ -268,10 +268,9 @@ const cardStyle = computed<string>((): string => cardStyleFor(""));
 const tileIconStyle = computed<string>((): string => "background-color:" + themeStore.skin.surfaceMuted + ";" + (layout.isTv ? "width:56px;height:56px;" : ""));
 
 /** 当前项的宫格给一行淡淡的强调底色 —— 深色皮肤下只有文字变色不够醒目 */
-const tvTileStyle = computed((): string => layout.isTv ? "width:" + Math.ceil(qtFontValuePx(15) * 4 + 16) + "px;flex:0;flex-shrink:0;" : "");
 function tileStyleFor(page: string): string {
-  if (!routeActive(page)) return tvTileStyle.value;
-  return tvTileStyle.value + "background-color:" + themeStore.skin.surfaceMuted + ";border-radius:12px;";
+  if (!routeActive(page)) return tileStyle.value;
+  return tileStyle.value + "background-color:" + themeStore.skin.surfaceMuted + ";border-radius:12px;";
 }
 function tileLabelColor(page: string): string {
   return routeActive(page) ? themeStore.skin.accent : themeStore.skin.text;
@@ -310,6 +309,25 @@ const colWidthPx = computed((): number => {
 const colStyle = computed((): string => twoColumn.value ? "width:" + colWidthPx.value + "px;flex-shrink:0;" : "");
 const rightColStyle = computed((): string => twoColumn.value ? "width:" + colWidthPx.value + "px;flex-shrink:0;margin-left:16px;" : "");
 const colsStyle = computed((): string => twoColumn.value ? "padding-left:" + QT_GUTTER_PX + "px;padding-right:" + QT_GUTTER_PX + "px;" : "");
+
+const tileWidth = computed((): number => {
+  if (layout.isTv) return Math.ceil(qtFontValuePx(15) * 4 + 16);
+  const cardWidth = twoColumn.value ? colWidthPx.value : qtContentWidth("grid") - (layout.isWide ? 32 : qtRpx(48));
+  const available = props.inPane ? QT_SPLIT_NAV_WIDTH - 3 : cardWidth - (layout.isWide ? 20 : qtRpx(24)) - 4;
+  const font = layout.isWide ? qtFontValuePx(15) : qtRpx(qtFontValuePx(25));
+  const minimum = Math.ceil(font * 4) + 4;
+  if (available >= minimum * 5) return 0;
+  const columns = Math.max(1, Math.min(3, Math.floor(available / minimum)));
+  return Math.max(1, Math.floor(available / columns));
+});
+const tileStyle = computed((): string => {
+  if (tileWidth.value == 0) return "flex:1;";
+  return "width:" + tileWidth.value + "px;flex-shrink:0;" + (layout.isTv ? "" : "padding:8px 0;");
+});
+const tileRowStyle = computed((): string => {
+  if (layout.isTv) return "flex-wrap:wrap;justify-content:space-around;";
+  return tileWidth.value > 0 ? "flex-wrap:wrap;justify-content:center;" : "";
+});
 
 // ==================== 签到 ====================
 
@@ -501,7 +519,6 @@ watch([(): number => (props.refreshKey != null ? props.refreshKey! : 0)], (): vo
   background-color: rgba(128, 128, 128, 0.10);
 }
 .tile {
-  flex: 1;
   flex-direction: column;
   align-items: center;
   justify-content: center;

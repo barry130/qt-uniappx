@@ -113,6 +113,7 @@ import { isHarmonyOs } from "@/services/app-native";
 import { musicApi } from "@/services/music-api";
 import { resetSourceQualities } from "@/services/source-quality";
 import { clearSourceSwitchCache, sourceSwitchCacheStat } from "@/services/source-switch";
+import { AUTO_STYLE_EQ_KEY, clearSongStyleCache, isSongStyleOfflineSupported, setAutoStyleEqEnabled, toggleSongStyleEnabled } from "@/services/song-style";
 import { ttlClearAll as clearTtlCache, ttlCount as ttlEntryCount } from "@/services/ttl-store";
 import { formatFileSize } from "@/services/upgrade";
 import { usePlayerStore } from "@/stores/player";
@@ -318,11 +319,13 @@ async function clearItem(id: string): Promise<boolean> {
     dislikes.reset();
     lyricOffset.reset();
     musicApi.resetLyricPicks();
-    removeKeys([collectionStorageKey("qt-default-fav-playlist"), "qt-player-progress", "qt-search-history", "qt-local-audio-v1"]);
+    clearSongStyleCache();
+    removeKeys([collectionStorageKey("qt-default-fav-playlist"), collectionStorageKey("qt-pinned-playlists"), "qt-player-progress", "qt-search-history", "qt-local-audio-v1"]);
+    uni.setStorageSync("qt-local-audio-v1.revision", Date.now());
     return true;
   }
   if (id == "settings") {
-    resetSettings();
+    await resetSettings();
     return true;
   }
   if (id == "account") {
@@ -342,7 +345,8 @@ function submit(): void {
   for (let i = 0; i < items.length; i++) {
     if (ids.indexOf(items[i].id) >= 0) labels.push(items[i].label);
   }
-  const effects = ids.indexOf("account") >= 0 ? "清理后将退出登录。" : "";
+  let effects = ids.indexOf("account") >= 0 ? "清理后将退出登录。" : "";
+  if (ids.includes("settings") && isSongStyleOfflineSupported()) effects += "恢复设置会校验曲风模型，缺失时将下载约 18 MB。";
   qtConfirm({
     title: "清除所选内容",
     content: "将清除：" + labels.join("、") + "。" + effects + "已下载歌曲和下载记录保留，本地数据与设置清理后不可恢复，确定继续？",
@@ -353,8 +357,11 @@ function submit(): void {
   });
 }
 
+let styleResetFailed = false;
+
 async function clearSelected(ids: string[]): Promise<void> {
   busy.value = true;
+  styleResetFailed = false;
   let failed = 0;
   let signedOut = false;
   for (let i = 0; i < ids.length; i++) {
@@ -365,7 +372,8 @@ async function clearSelected(ids: string[]): Promise<void> {
   }
   if (!pageAlive) return;
   refreshSizes();
-  qtShowToast({ title: failed == 0 ? "已清除所选内容" : failed + " 项清除失败，请稍后重试", icon: "none" });
+  const successMessage = styleResetFailed ? "设置已恢复，模型未就绪，曲风识别保持关闭" : "已清除所选内容";
+  qtShowToast({ title: failed == 0 ? successMessage : failed + " 项清除失败，请稍后重试", icon: "none" });
   if (signedOut) {
     clearDataTimer = setTimeout(() => {
       clearDataTimer = null;
@@ -385,10 +393,10 @@ function removeKeys(keys: string[]): void {
   for (let i = 0; i < keys.length; i++) uni.removeStorageSync(keys[i]);
 }
 
-function resetSettings(): void {
+async function resetSettings(): Promise<void> {
   // 只移除设置键：下载记录、下载任务、账号和本地音乐数据各自保留。
   const keys = uni.getStorageInfoSync().keys;
-  const settingsKeys = ["qt-source", "qt-ui-theme-v2", "qt-theme-dark", "qt-ui-skin", "qt-ui-font-scale", "qt-ui-font-style", "qt-ui-font-custom-source", "qt-ui-font-custom-name", "qt-player-bar-visible", "qt-playback-rate", "qt-playback-pitch", "qt-playback-gapless", "qt-playback-auto-play-on-startup", "qt-car-lyric-mode", "qt-audio-cache-limit", "qt-concurrent-play-mode", "qt-eq-enabled", "qt-eq-bands", "qt-audio-float-output", "qt-audio-prefer-software-decoder", "qt-audio-enhance", "qt-audio-enhance-gain", "qt-audio-replay-gain", "qt-playback-volume", "qt-playback-muted", "qt-local-rule-min-seconds", "qt-local-rule-min-size-mb", "qt-local-include-system", "qt-local-delete-file-v1"];
+  const settingsKeys = ["qt-source", "qt-ui-theme-v2", "qt-theme-dark", "qt-ui-skin", "qt-ui-font-scale", "qt-ui-font-style", "qt-ui-font-custom-source", "qt-ui-font-custom-name", "qt-player-bar-visible", "qt-playback-rate", "qt-playback-pitch", "qt-playback-gapless", "qt-playback-auto-play-on-startup", "qt-car-lyric-mode", "qt-audio-cache-limit", "qt-concurrent-play-mode", "qt-eq-enabled", "qt-eq-bands", AUTO_STYLE_EQ_KEY, "qt-audio-float-output", "qt-audio-prefer-software-decoder", "qt-audio-enhance", "qt-audio-enhance-gain", "qt-audio-replay-gain", "qt-playback-volume", "qt-playback-muted", "qt-local-rule-min-seconds", "qt-local-rule-min-size-mb", "qt-local-include-system", "qt-local-delete-file-v1"];
   for (let i = 0; i < keys.length; i++) {
     if (settingsKeys.indexOf(keys[i]) >= 0 || keys[i].startsWith("qt-desktop-lyric-") || (keys[i].startsWith("qt-download-") && keys[i] != "qt-download-tasks")) uni.removeStorageSync(keys[i]);
   }
@@ -401,6 +409,7 @@ function resetSettings(): void {
   audioPlayer.resetPitch();
   audioPlayer.setEqualizerEnabled(false);
   audioPlayer.setEqualizerBands([0, 0, 0, 0, 0]);
+  setAutoStyleEqEnabled(false);
   if (typeof audioPlayer.setGapless == "function") audioPlayer.setGapless(true);
   if (typeof audioPlayer.setFloatOutput == "function") audioPlayer.setFloatOutput(false);
   if (typeof audioPlayer.setPreferSoftwareDecoder == "function") audioPlayer.setPreferSoftwareDecoder(false);
@@ -439,6 +448,10 @@ function resetSettings(): void {
   desktopLyric.setBackgroundMode(desktopLyric.getBackgroundMode());
   desktopLyric.setBackgroundColor(desktopLyric.getBackgroundColor());
   desktopLyric.setBackgroundOpacity(desktopLyric.getBackgroundOpacity());
+  if (isSongStyleOfflineSupported()) {
+    const result = await toggleSongStyleEnabled(true, { installIfMissing: true });
+    styleResetFailed = !result.ok && result.reason != "cancelled";
+  }
 }
 
 function disposeCachePage(): void {
@@ -458,10 +471,10 @@ onUnload(disposeCachePage);
 }
 .list {
   flex: 1;
-  padding: 16rpx 0 40rpx;
+  padding: 6rpx 0 40rpx;
 }
 .list-wide {
-  padding: 12px 0 24px;
+  padding: 6px 0 24px;
 }
 .group {
   margin-top: 20rpx;

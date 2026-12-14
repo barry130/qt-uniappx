@@ -29,9 +29,13 @@
         @confirm="doSearch"
       /><QtButton class="search-action" label="搜索" icon="search" variant="secondary" @click="doSearch" /></view
     >
-    <scroll-view v-if="!searched" class="hot-wrap" direction="vertical">
+    <scroll-view v-if="missingData" class="hot-wrap" direction="vertical">
+      <QtEmpty icon="search" title="先添加数据包" :description="searched ? '安装后将继续搜索「' + submittedWord + '」' : '在线搜索需要数据包，也可以直接听设备里的音乐。'" action-text="安装数据包" action-icon="disc" @action="openDataPacks" />
+      <QtButton label="浏览本地音乐" variant="ghost" @click="openLocalLibrary" />
+    </scroll-view>
+    <scroll-view v-else-if="!searched" class="hot-wrap" direction="vertical">
       <view class="section" :class="layout.isWide ? 'section-wide' : ''">
-        <text class="section-title" :class="[layout.isWide ? 'section-title-wide' : '']" :style="('color:' + theme.skin.text + ';') + qtFontDual(30, 15)">搜索历史</text>
+        <text v-if="history.length > 0" class="section-title" :class="[layout.isWide ? 'section-title-wide' : '']" :style="('color:' + theme.skin.text + ';') + qtFontDual(30, 15)">搜索历史</text>
         <view v-if="history.length > 0" class="history" :class="[layout.isWide ? 'history-wide' : '']">
           <view
             v-for="word in history"
@@ -65,6 +69,8 @@
       <view class="type-row" :class="layout.isWide ? 'type-row-wide' : ''" :style="'background-color:' + theme.skin.background + ';border-color:transparent;'">
         <qt-segmented :list="typeLabels" v-model="typeIndex" @change="switchType" />
       </view>
+      <QtEmpty v-if="type != 'all' && searchFailed && !searching && !resultsLoadingMore" icon="alert" :title="offline ? '网络未连接' : '搜索失败'" :description="failureHint" action-text="重新搜索" action-icon="refresh" :compact="true" @action="retrySearch" />
+      <QtButton v-if="failedPage == type && !resultsLoadingMore" :label="offline && keyword.trim() == submittedWord ? '网络未连接，联网后自动重试下一页' : '加载失败，重试下一页'" variant="ghost" size="sm" :wrap="true" @click="retryNextPage" />
       <!-- 播放全部悬浮条（窄屏歌曲 tab）：放在滚动容器之外，滚动时始终钉在
             类型条下方，不会随结果滚走。宽屏走框架药丸行（widePlayAllText），
             不渲染这一条。 -->
@@ -143,21 +149,21 @@
         </view>
         </view>
         </view>
-        <view v-if="searching && !allReady" class="all-sk">
+        <view v-if="(searching || resultsLoadingMore) && !allReady" class="all-sk">
           <QtSkeletonList kind="song" :rows="SKELETON_ROWS" />
         </view>
-        <view v-if="searchFailed && !searching" class="all-empty" :class="layout.isWide ? 'all-empty-wide' : ''">
+        <view v-if="searchFailed && !searching && !resultsLoadingMore" class="all-empty" :class="layout.isWide ? 'all-empty-wide' : ''">
           <QtEmpty
             icon="alert"
-            title="搜索没成功"
-            description="网络或音源包有问题时会这样，重试一次通常就好了"
+            :title="offline ? '网络未连接' : '搜索没成功'"
+            :description="failureHint"
             action-text="重试"
             action-icon="refresh"
             :compact="true"
             @action="retrySearch"
           />
         </view>
-        <view v-if="allReady && allEmpty && !searching" class="all-empty" :class="layout.isWide ? 'all-empty-wide' : ''">
+        <view v-if="allReady && allEmpty && showEmpty" class="all-empty" :class="layout.isWide ? 'all-empty-wide' : ''">
           <QtEmpty
             icon="search"
             title="没有找到相关结果"
@@ -209,7 +215,7 @@
             <text class="foot-text" :class="[layout.isWide ? 'foot-text-wide' : '']" :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(24, 12)">已加载全部</text>
           </view>
         </list-item>
-        <list-item v-if="emptyShowSong && !searching" class="empty-item" :class="[layout.isWide ? 'empty-item-wide' : '']">
+        <list-item v-if="emptyShowSong && showEmpty" class="empty-item" :class="[layout.isWide ? 'empty-item-wide' : '']">
           <view class="empty-inner" :class="[layout.isWide ? 'empty-inner-wide' : '']">
             <text class="empty-text" :class="[layout.isWide ? 'empty-text-wide' : '']" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(27, 14)">没有找到相关结果</text>
           </view>
@@ -257,7 +263,7 @@
             <text class="foot-text" :class="[layout.isWide ? 'foot-text-wide' : '']" :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(24, 12)">已加载全部</text>
           </view>
         </list-item>
-        <list-item v-if="emptyShowPlaylist && !searching" class="empty-item" :class="[layout.isWide ? 'empty-item-wide' : '']">
+        <list-item v-if="emptyShowPlaylist && showEmpty" class="empty-item" :class="[layout.isWide ? 'empty-item-wide' : '']">
           <view class="empty-inner" :class="[layout.isWide ? 'empty-inner-wide' : '']">
             <text class="empty-text" :class="[layout.isWide ? 'empty-text-wide' : '']" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(27, 14)">没有找到相关结果</text>
           </view>
@@ -303,7 +309,7 @@
             <text class="foot-text" :class="[layout.isWide ? 'foot-text-wide' : '']" :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(24, 12)">已加载全部</text>
           </view>
         </list-item>
-        <list-item v-if="emptyShowArtist && !searching" class="empty-item" :class="[layout.isWide ? 'empty-item-wide' : '']">
+        <list-item v-if="emptyShowArtist && showEmpty" class="empty-item" :class="[layout.isWide ? 'empty-item-wide' : '']">
           <view class="empty-inner" :class="[layout.isWide ? 'empty-inner-wide' : '']">
             <text class="empty-text" :class="[layout.isWide ? 'empty-text-wide' : '']" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(27, 14)">没有找到相关结果</text>
           </view>
@@ -351,7 +357,7 @@
             <text class="foot-text" :class="[layout.isWide ? 'foot-text-wide' : '']" :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(24, 12)">已加载全部</text>
           </view>
         </list-item>
-        <list-item v-if="emptyShowAlbum && !searching" class="empty-item" :class="[layout.isWide ? 'empty-item-wide' : '']">
+        <list-item v-if="emptyShowAlbum && showEmpty" class="empty-item" :class="[layout.isWide ? 'empty-item-wide' : '']">
           <view class="empty-inner" :class="[layout.isWide ? 'empty-inner-wide' : '']">
             <text class="empty-text" :class="[layout.isWide ? 'empty-text-wide' : '']" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(27, 14)">没有找到相关结果</text>
           </view>
@@ -377,8 +383,9 @@ import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { qtContentWidth, qtCanTwoColumn } from "@/uni_modules/qt-ui/composables/use-qt-widths";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from "vue";
-import { onShow, onUnload } from "@dcloudio/uni-app";
+import { onHide, onShow, onUnload } from "@dcloudio/uni-app";
 import { takeSongSearch } from "@/services/search-intent";
+import { isNetworkOffline, NETWORK_ONLINE_EVENT } from "@/services/network-kind";
 import QtSongRowLite from "@/uni_modules/qt-ui/components/qt-song-row-lite/qt-song-row-lite.uvue";
 import QtSkeletonList from "@/uni_modules/qt-ui/components/qt-skeleton-list/qt-skeleton-list.uvue";
 import QtLoading from "@/uni_modules/qt-ui/components/qt-loading/qt-loading.uvue";
@@ -391,6 +398,8 @@ import QtEmpty from "@/uni_modules/qt-ui/components/qt-empty/qt-empty.uvue";
 import { useSongSheet } from "@/composables/use-song-sheet";
 import { musicApi } from "@/services/music-api";
 import { aggregateSongKey } from "@/services/aggregate-merge";
+import { rankSearchSongs, searchEdition } from "@/services/aggregate-ranking";
+import { activeMetaPack, ensureLocalStateRestored } from "@/services/source-bundle-fs";
 import { readAggregateSources, AGGREGATE_SOURCES_CHANGED_EVENT } from "@/services/aggregate-sources";
 import { packsFingerprint, SOURCE_PACKS_CHANGED_EVENT } from "@/services/source-update";
 import { usePlayerStore } from "@/stores/player";
@@ -415,6 +424,17 @@ type ResultRow = {
 };
 
 const keyword = ref("");
+const missingData = ref(false);
+const failedPage = ref("");
+const offline = ref(isNetworkOffline());
+const submittedWord = ref("");
+const failureHint = computed(() => {
+  if (!offline.value) return "请检查网络，或切换音源后重试";
+  return keyword.value.trim() == submittedWord.value ? "留在此页，联网后自动重试" : "请在联网后提交新关键词";
+});
+let pageVisible = true;
+function openDataPacks(): void { uni.navigateTo({ url: "/pages/source-pack/index" }); }
+function openLocalLibrary(): void { uni.navigateTo({ url: "/pages/local/index" }); }
 const songs = ref<Song[]>([]);
 
 // —— 标题栏搜索态（窄屏）：输入/提交/清空 + 音源、聚合两个药丸 ——
@@ -424,6 +444,12 @@ function onHeaderInput(value: string): void {
 }
 function onHeaderClose(): void {
   keyword.value = "";
+  searchSeq++;
+  searched.value = false;
+  searching.value = false;
+  resultsLoadingMore.value = false;
+  submittedWord.value = "";
+  if (!missingData.value && words.value.length == 0) loadHot();
 }
 /**
  * 宽屏药丸行右侧「播放全部」按钮的文案：仅歌曲 tab 且有结果时非空（空 = 不渲染）。
@@ -433,9 +459,10 @@ const widePlayAllText = computed((): string => type.value == "song" && songs.val
 
 /** 标题栏药丸文案：[当前音源, 聚合搜索]（宽屏没有标题栏，用不到） */
 // 标题栏药丸宽度有限：音源用简写（网易/QQ/酷我…），全名放下会太挤
-const headerChips = computed((): string[] => [platformShort(sourceStore.current), "聚合搜索"]);
+const headerChips = computed((): string[] => missingData.value ? ["安装数据包"] : [platformShort(sourceStore.current), "聚合搜索"]);
 const headerChipActives = computed((): boolean[] => [false, aggregateMode.value]);
 function onHeaderChipTap(index: number): void {
+  if (missingData.value) return openDataPacks();
   if (index == 0) openSourceSheet();
   else toggleAggregateMode();
 }
@@ -474,6 +501,7 @@ const resultsHasMore = reactive<Record<string, boolean>>({
   album: true,
 });
 const resultsLoadingMore = ref(false);
+const showEmpty = computed(() => !searching.value && !resultsLoadingMore.value && !searchFailed.value);
 const type = ref<string>("all");
 const typeIndex = ref<number>(0);
 const words = ref<string[]>([]);
@@ -523,6 +551,7 @@ let loadedHotFp = "";
 // 搜索代号：每次新搜索/切音源 +1。切音源会连发多次搜索，慢返回的旧响应会覆盖新结果，
 // 表现为"切了音源页面却没反应"。所有异步写回前都校验代号是否仍是最新。
 let searchSeq = 0;
+let reconnectSeq = -1;
 let hotSeq = 0;
 let searchAlive = true;
 // 「全部」视图当前关键词+音源下是否已拉到四节首页（切回 tag 时免重复请求）
@@ -544,13 +573,18 @@ const types = computed<string[]>(() => {
 const typeLabels = computed<string[]>(() => types.value.map((value) => typeLabel(value)));
 // 当前类型被功能面挤掉（切音源/换包后）时回退到「全部」，并同步 segmented
 // 高亮下标——否则内容视图会停在一个已不存在的 tag 上
-watch(types, (next) => {
+function syncSearchType(next: string[]): void {
   if (next.indexOf(type.value) == -1) {
     type.value = "all";
     typeIndex.value = 0;
   } else {
     typeIndex.value = next.indexOf(type.value);
   }
+}
+watch(types, (next) => {
+  const previous = type.value;
+  syncSearchType(next);
+  if (previous != type.value && searched.value && submittedWord.value && !missingData.value) void searchSubmitted();
 });
 const HISTORY_KEY = "qt-search-history";
 
@@ -583,15 +617,7 @@ function toggleAggregateMode(): void {
     logWarn("Search", "聚合模式持久化失败（本次已生效，重启后回默认）");
   }
   // 每页条数与合并规则都变了，旧的歌曲结果不能再续用
-  aggSeenKeys.clear();
-  lastMergeFull = true;
-  if (searched.value && keyword.value.trim().length > 0) {
-    songs.value = [];
-    resultsPage.song = 1;
-    resultsHasMore.song = true;
-    resetListScroll(); // 列表整组换血，停在旧的深处位置会渲染出空白带
-    if (type.value == "song") searchCurrent("song");
-  }
+  refreshAggregateResults();
 }
 /** 聚合模式每页条数 = 各音源 searchPageMax 的最小值（对齐 qt-pc：按最慢的源对齐节奏） */
 function aggregatePageSize(): number {
@@ -683,13 +709,24 @@ async function loadHot(): Promise<void> {
 }
 
 function ensureSource(): void {
+  if (!searchAlive) return;
+  missingData.value = activeMetaPack() == null;
   const current = sourceStore.current;
   const fp = packsFingerprint() + sourcePolicyFingerprint();
   if (loadedSource == current && loadedPackFp == fp) return;
   loadedSource = current;
   loadedPackFp = fp;
-  if (searched.value && keyword.value.trim().length > 0) doSearch();
-  else if (loadedHotFp != fp) {
+  if (missingData.value) {
+    searchSeq++;
+    hotSeq++;
+    searching.value = false;
+    resultsLoadingMore.value = false;
+    return;
+  }
+  if (searched.value && submittedWord.value) {
+    syncSearchType(types.value);
+    void searchSubmitted();
+  } else if (loadedHotFp != fp) {
     // 聚合热词不随音源走：切音源只影响搜索结果，热词仅在包态变化
     // （安装/更新/卸载/启停）时重拉，避免每切一次源就白发一轮多源请求
     loadedHotFp = fp;
@@ -703,36 +740,72 @@ function onPacksChanged(): void {
 /** 聚合音源白名单变了（音源平台管理页改的）：清跨页去重并刷新进行中的聚合搜索；
  *  热词同样按白名单拉（用户没勾的源热词不要），落地区强制重拉 */
 function onAggSourcesChanged(): void {
-  aggSeenKeys.clear();
-  lastMergeFull = true;
   loadedHotFp = ""; // 热词白名单指纹变化，下次回到落地区时重拉
   if (!searched.value) loadHot();
-  if (aggregateMode.value && searched.value && keyword.value.trim().length > 0) {
-    songs.value = [];
-    resultsPage.song = 1;
-    resultsHasMore.song = true;
+  if (aggregateMode.value) refreshAggregateResults();
+}
+
+function refreshAggregateResults(): void {
+  if (!searched.value || !submittedWord.value) return;
+  allLoaded = false;
+  aggSeenKeys.clear();
+  lastMergeFull = true;
+  songs.value = [];
+  resultsPage.song = 1;
+  resultsHasMore.song = true;
+  if (type.value == "song" || type.value == "all") {
+    searchSeq++;
+    searching.value = false;
+    resultsLoadingMore.value = false;
+    failedPage.value = "";
     resetListScroll();
-    if (type.value == "song") searchCurrent("song");
-    else if (type.value == "all") doSearch();
+    retrySearch();
   }
 }
 
+function onSearchOnline(): void {
+  offline.value = false;
+  if (!pageVisible || !searchAlive || missingData.value || !searched.value || !submittedWord.value || keyword.value.trim() != submittedWord.value) return;
+  reconnectSeq = searchSeq;
+  resumeFailedSearch();
+}
+
+function resumeFailedSearch(): void {
+  offline.value = isNetworkOffline();
+  if (reconnectSeq != searchSeq || searching.value || resultsLoadingMore.value) return;
+  reconnectSeq = -1;
+  if (!pageVisible || !searchAlive || keyword.value.trim() != submittedWord.value || offline.value) return;
+  if (searchFailed.value) retrySearch();
+  else if (failedPage.value == type.value) retryNextPage();
+}
+
 onMounted(() => {
+  uni.$on(NETWORK_ONLINE_EVENT, onSearchOnline);
   sourceStore.restore();
   sourceRegistry.ensure();
   loadHistory();
-  ensureSource();
-  applySongSearchIntent();
+  restoreSearch();
   uni.$on(SOURCE_PACKS_CHANGED_EVENT, onPacksChanged);
   uni.$on(SOURCE_POLICY_CHANGED_EVENT, onPacksChanged);
   uni.$on(AGGREGATE_SOURCES_CHANGED_EVENT, onAggSourcesChanged);
 });
 onShow(() => {
+  pageVisible = true;
+  offline.value = isNetworkOffline();
   qtTrackPage("pages/search/index");
   sourceStore.restore();
-  ensureSource();
-  applySongSearchIntent();
+  restoreSearch();
 });
+onHide(() => { pageVisible = false; reconnectSeq = -1; });
+function restoreSearch(): void {
+  ensureLocalStateRestored().then(() => {
+    if (!searchAlive) return;
+    ensureSource();
+    applySongSearchIntent();
+  }).catch(() => {
+    if (searchAlive) ensureSource();
+  });
+}
 function applySongSearchIntent(): void {
   const requestedKeyword = takeSongSearch();
   if (requestedKeyword.length == 0) return;
@@ -745,6 +818,7 @@ function disposeSearch(): void {
   searchAlive = false;
   searchSeq++;
   hotSeq++;
+  uni.$off(NETWORK_ONLINE_EVENT, onSearchOnline);
   uni.$off(SOURCE_PACKS_CHANGED_EVENT, onPacksChanged);
   uni.$off(SOURCE_POLICY_CHANGED_EVENT, onPacksChanged);
   uni.$off(AGGREGATE_SOURCES_CHANGED_EVENT, onAggSourcesChanged);
@@ -902,6 +976,8 @@ function appendSongsInPlace(list: Song[]): void {
   }
 }
 async function runSearch(text: string, page: number, seq: number): Promise<void> {
+  offline.value = isNetworkOffline();
+  if (offline.value) throw new Error("网络未连接");
   // seq 是发起时记录的搜索代号。返回时若代号已变，说明用户又搜了一次或切了音源，
   // 本批结果必须丢弃——否则旧音源的响应晚到就会覆盖新音源的数据。
   const append = page > 1;
@@ -937,9 +1013,10 @@ async function runSearch(text: string, page: number, seq: number): Promise<void>
     lastMergeFull = merged.full;
     // 跨页按 aggregateSongKey 去重：同一首歌换页重复出现时只保留首次
     const fresh: Song[] = [];
-    for (let i = 0; i < merged.songs.length; i++) {
-      const it = merged.songs[i] as Song;
-      const k = aggregateSongKey(it);
+    const batch = append ? merged.songs : rankSearchSongs(text, merged.songs);
+    for (let i = 0; i < batch.length; i++) {
+      const it = batch[i] as Song;
+      const k = aggregateSongKey(it) + "|" + searchEdition(it.name);
       if (aggSeenKeys.has(k)) continue;
       aggSeenKeys.add(k);
       fresh.push(it);
@@ -968,13 +1045,25 @@ async function runSearch(text: string, page: number, seq: number): Promise<void>
   songsAggLoaded = false;
 }
 function retrySearch(): void {
-  doSearch();
+  if (!submittedWord.value || missingData.value || searching.value || resultsLoadingMore.value) return;
+  searchFailed.value = false;
+  searchCurrent(type.value);
+}
+function retryNextPage(): void {
+  failedPage.value = "";
+  loadMoreResults();
 }
 async function doSearch(): Promise<void> {
   const text = keyword.value.trim();
   if (!text) return;
-  const seq = ++searchSeq; // 作废所有在途的旧搜索
   pushHistory(text);
+  submittedWord.value = text;
+  await searchSubmitted();
+}
+async function searchSubmitted(): Promise<void> {
+  const text = submittedWord.value;
+  const seq = ++searchSeq;
+  failedPage.value = "";
   searched.value = true;
   searching.value = true;
   searchFailed.value = false;
@@ -997,22 +1086,31 @@ async function doSearch(): Promise<void> {
   aggSeenKeys.clear();
   lastMergeFull = true;
   resetListScroll(); // 新搜索内容整组换血，旧滚动位置会让 list-view 渲染出空白带
+  if (missingData.value) {
+    searching.value = false;
+    return;
+  }
   try {
     if (type.value == "all") {
       allLoaded = false;
       await runAllSections(text, seq);
-      if (seq == searchSeq) allLoaded = true;
+      if (seq == searchSeq) allLoaded = !searchFailed.value;
     } else {
       await runSearch(text, 1, seq);
     }
   } catch (_) {
     if (seq == searchSeq) searchFailed.value = true;
   } finally {
-    if (seq == searchSeq) searching.value = false;
+    if (seq == searchSeq) {
+      searching.value = false;
+      resumeFailedSearch();
+    }
   }
 }
 /** 「全部」视图：四类型并行拉首页（复用各类型数组与去重，单节失败不拖垮其他节） */
 async function runAllSections(text: string, seq: number): Promise<void> {
+  offline.value = isNetworkOffline();
+  if (offline.value) throw new Error("网络未连接");
   // 展示门重置：本次聚合结束（四节齐了）才放开，中途切换标签重进也不会半截展示
   allReady.value = false;
   const src = sourceStore.current as Source;
@@ -1027,7 +1125,7 @@ async function runAllSections(text: string, seq: number): Promise<void> {
     })
     .catch(() => { failed = true; });
   // 预览复用专用 tab 的数组与页码，因此请求粒度也必须一致。
-  const playlistTask = musicApi
+  const playlistTask = types.value.indexOf("playlist") < 0 ? Promise.resolve() : musicApi
     .searchPlaylists(text, src, 1, 30)
     .then((list) => {
       if (seq != searchSeq) return;
@@ -1036,7 +1134,7 @@ async function runAllSections(text: string, seq: number): Promise<void> {
       resultsHasMore.playlist = true;
     })
     .catch(() => { failed = true; });
-  const artistTask = musicApi
+  const artistTask = types.value.indexOf("artist") < 0 ? Promise.resolve() : musicApi
     .searchArtists(text, src, 1, 30)
     .then((list) => {
       if (seq != searchSeq) return;
@@ -1045,7 +1143,7 @@ async function runAllSections(text: string, seq: number): Promise<void> {
       resultsHasMore.artist = true;
     })
     .catch(() => { failed = true; });
-  const albumTask = musicApi
+  const albumTask = types.value.indexOf("album") < 0 ? Promise.resolve() : musicApi
     .searchAlbums(text, src, 1, 30)
     .then((list) => {
       if (seq != searchSeq) return;
@@ -1061,7 +1159,8 @@ async function runAllSections(text: string, seq: number): Promise<void> {
   if (seq == searchSeq) allReady.value = true;
 }
 async function loadMoreResults(): Promise<void> {
-  const text = keyword.value.trim();
+  if (!pageVisible || !searchAlive || missingData.value || searchFailed.value || failedPage.value == type.value) return;
+  const text = submittedWord.value;
   if (!text) return;
   const curType = type.value;
   const curPage = resultsPage[curType];
@@ -1096,9 +1195,12 @@ async function loadMoreResults(): Promise<void> {
       resultsHasMore[curType] = false;
     }
   } catch (_) {
-    if (seq == searchSeq) qtShowToast({ title: "加载失败", icon: "none" });
+    if (seq == searchSeq) failedPage.value = curType;
   } finally {
-    if (seq == searchSeq) resultsLoadingMore.value = false;
+    if (seq == searchSeq) {
+      resultsLoadingMore.value = false;
+      resumeFailedSearch();
+    }
   }
 }
 function useWord(word: string): void {
@@ -1109,10 +1211,15 @@ function switchType(index: number): void {
   const value = types.value[index];
   if (type.value == value) return;
   type.value = value;
+  searchFailed.value = false;
+  if (searching.value) {
+    void searchSubmitted();
+    return;
+  }
   // 切换结果标签时回到顶部，避免共享 scrollTop 造成位置跳变
   scrollTop.value = 0;
   showBackToTop.value = false;
-  if (!searched.value || keyword.value.trim().length == 0) return;
+  if (!searched.value || !submittedWord.value) return;
   if (value == "all") {
     if (allLoaded) return;
     searchCurrent("all");
@@ -1135,7 +1242,7 @@ function switchType(index: number): void {
 async function searchCurrent(curType: string): Promise<void> {
   if (!searchAlive) return;
   const seq = searchSeq;
-  const text = keyword.value.trim();
+  const text = submittedWord.value;
   // load-more 在途时不能直接丢弃本 tab 的首页加载：等它结束再补拉，
   // 否则新切到的 tab 永远不加载数据、还显示假「没有找到相关结果」空态。
   // （load-more 的写回按发起时的类型分支落盘，不会串类型，等待是安全的）
@@ -1150,14 +1257,17 @@ async function searchCurrent(curType: string): Promise<void> {
   try {
     if (curType == "all") {
       await runAllSections(text, seq);
-      if (seq == searchSeq) allLoaded = true;
+      if (seq == searchSeq) allLoaded = !searchFailed.value;
     } else {
       await runSearch(text, 1, seq);
     }
   } catch (_) {
-    if (seq == searchSeq) qtShowToast({ title: "搜索服务暂不可用", icon: "none" });
+    if (seq == searchSeq && curType == type.value) searchFailed.value = true;
   } finally {
-    if (seq == searchSeq) resultsLoadingMore.value = false;
+    if (seq == searchSeq) {
+      resultsLoadingMore.value = false;
+      resumeFailedSearch();
+    }
   }
 }
 async function play(song: Song): Promise<void> {
@@ -1246,7 +1356,7 @@ function openAlbum(al: Album): void {
 }
 .search-action { margin-left: 10px; flex-shrink: 0; }
 .type-row {
-  padding: 8rpx 28rpx 0;
+  padding: 0 28rpx 0;
   border-width: 0;
   border-radius: 0;
 }
@@ -1422,9 +1532,9 @@ function openAlbum(al: Album): void {
   align-items: center;
 }
 
-.bar-wide { padding: 12px 24px; }
+.bar-wide { padding: 6px 24px 8px; }
 .input-wide { height: 48px; padding-left: 20px; padding-right: 20px; border-radius: 24px; font-size: 16px; }
-.type-row-wide { padding: 6px 24px 0; border-radius: 0; }
+.type-row-wide { padding: 2px 24px 0; border-radius: 0; }
 .section-wide { padding: 22px 24px; }
 .history-item-wide { height: 38px; margin-right: 12px; margin-bottom: 12px; padding-left: 16px; padding-right: 12px; border-radius: 999px; }
 /* 桌面指针反馈 */

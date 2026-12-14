@@ -1,71 +1,64 @@
 <template>
-  <qt-page-frame width-kind="list">
+  <qt-page-frame
+    width-kind="list"
+    :header-title-visible="false"
+    :header-actions="headerActions"
+    :header-searching="!layout.isWide && viewMode == 'list' && !scanning && searchOpen"
+    :header-search-value="query"
+    :header-search-placeholder="searchPlaceholder"
+    @headerAction="onHeaderAction"
+    @headerSearchInput="onQueryInput"
+    @headerSearchClose="closeSearch"
+  >
     <view class="page" :class="layout.isWide ? 'page-wide' : ''">
       <!-- 扫描中：用歌曲行骨架占位，状态文案缩成一行顶部提示 -->
       <view v-if="scanning" class="scanning">
-        <text class="scanning-text" :class="layout.isWide ? 'scanning-text-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 13)">正在扫描手机里的歌曲…</text>
+        <text class="scanning-text" :class="layout.isWide ? 'scanning-text-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDualPx(qtRpx(24), 13)">正在扫描手机里的歌曲…</text>
         <QtSkeletonList kind="song" :rows="SKELETON_ROWS" />
       </view>
 
       <!-- 首次打开：扫描引导 -->
       <scroll-view v-else-if="viewMode == 'onboard'" class="onboard-scroll" direction="vertical" :show-scrollbar="false">
-        <view class="onboard" :class="layout.isWide ? 'onboard-wide' : ''">
-          <view class="onboard-inner" :class="layout.isWide ? 'onboard-inner-wide' : ''">
-            <view class="hero-ring" :class="layout.isWide ? 'hero-ring-wide' : ''" :style="'border-color:' + theme.skin.divider + ';background-color:transparent;'">
-              <view class="hero-chip" :class="layout.isWide ? 'hero-chip-wide' : ''" :style="'background-color:' + theme.skin.surfaceMuted + ';'">
-                <QtIcon name="music" :size="layout.isWide ? 34 : 72" :color="theme.skin.iconMuted" />
-              </view>
-            </view>
-            <text class="hero-title" :class="layout.isWide ? 'hero-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(38, 22)">{{ audioImportSupported ? "导入本地歌曲" : "一键扫描手机内歌曲文件" }}</text>
-            <text class="hero-sub" :class="layout.isWide ? 'hero-sub-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 13)">扫描结果会保存到本地，下次进入直接展示，随时可以重新扫描</text>
-
-            <QtButton v-if="audioImportSupported" label="从文件导入音频" icon="folder" size="lg" @click="importFiles" />
-            <view v-else class="scan-primary" :class="layout.isWide ? 'scan-primary-wide' : ''" :style="'background-color:' + theme.skin.accent + ';'" @click="startScan('all')">
-              <QtIcon name="search" :size="layout.isWide ? 16 : 30" :color="theme.skin.onAccent" />
-              <text class="scan-primary-text" :class="layout.isWide ? 'scan-primary-text-wide' : ''" :style="('color:' + theme.skin.onAccent + ';') + qtFontDual(30, 16)">全盘扫描</text>
-            </view>
-            <view class="scan-ghost" :class="layout.isWide ? 'scan-ghost-wide' : ''" :style="'border-color:' + theme.skin.border + ';background-color:' + theme.skin.surface + ';'">
-              <view class="scan-ghost-btn" @click="startScan('folder')">
-                <QtIcon name="folder" :size="layout.isWide ? 14 : 26" :color="theme.skin.text" />
-                <text class="scan-ghost-text" :class="layout.isWide ? 'scan-ghost-text-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(28, 15)">{{ audioImportSupported ? "扫描已导入与下载的歌曲" : "文件夹扫描" }}</text>
-              </view>
-            </view>
-            <text class="perm-hint" :class="layout.isWide ? 'perm-hint-wide' : ''" :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(22, 12)">{{ audioImportSupported ? "可从「文件」应用选择歌曲。应用只读取您导入、下载及授权目录里的音频。" : "扫描会申请“音乐和音频”文件访问权限，仅用于读取本地歌曲" }}</text>
-          </view>
-        </view>
+        <QtEmpty
+          icon="music"
+          :title="audioImportSupported ? '导入本地歌曲' : '扫描本地歌曲'"
+          :description="harmonyLibrary ? '所选音频会复制到轻听。扫描和删除仅针对应用内副本，原文件会保留。' : audioImportSupported ? '可从「文件」应用选择歌曲。轻听只读取已导入、下载及授权目录里的音频。' : '扫描需要「音乐和音频」权限，仅用于读取本地歌曲。扫描结果会保存在本机。'"
+          :ghost-text="harmonyLibrary ? '扫描已导入的歌曲' : audioImportSupported ? '扫描已导入与下载的歌曲' : '文件夹扫描'"
+          :ghost-icon="audioImportSupported ? 'refresh' : 'folder'"
+          :action-text="audioImportSupported ? '从文件导入音频' : '全盘扫描'"
+          :action-icon="audioImportSupported ? 'folder' : 'search'"
+          @ghost="startScan('folder')"
+          @action="audioImportSupported ? importFiles() : startScan('all')"
+        />
       </scroll-view>
 
       <!-- 导入配置：勾选要导入的目录 + 扫描规则 -->
       <template v-else-if="viewMode == 'folderPick'">
         <view class="head-card" :class="layout.isWide ? 'head-card-wide' : ''" :style="cardStyle">
           <view class="head-copy">
-            <text class="head-title" :class="layout.isWide ? 'head-title-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(32, 20)">导入配置</text>
-            <text class="head-sub" :class="layout.isWide ? 'head-sub-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(23, 13)">{{ pickSummary }}</text>
+            <text class="head-title" :style="('color:' + theme.skin.text + ';') + qtFontDualPx(qtRpx(32), 20)">导入配置</text>
+            <text class="head-sub" :class="layout.isWide ? 'head-sub-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDualPx(qtRpx(23), 13)">{{ pickSummary }}</text>
           </view>
-          <view class="head-btn" :class="layout.isWide ? 'head-btn-wide' : ''" :style="'border-color:' + theme.skin.border + ';'">
-            <text class="head-btn-text" :class="layout.isWide ? 'head-btn-text-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(24, 14)" @click="toggleAll">{{ allChecked ? "取消全选" : "全选" }}</text>
-          </view>
-          <view class="head-btn primary" :class="layout.isWide ? 'head-btn-wide' : ''" :style="'background-color:' + theme.skin.accent + ';border-color:' + theme.skin.accent + ';'">
-            <text class="head-btn-text" :class="layout.isWide ? 'head-btn-text-wide' : ''" :style="('color:' + theme.skin.onAccent + ';') + qtFontDual(24, 14)" @click="confirmImport">导入</text>
-          </view>
+          <QtButton :label="allChecked ? '取消全选' : '全选'" variant="ghost" size="sm" @click="toggleAll" />
+          <QtButton label="导入" size="sm" @click="confirmImport" />
         </view>
         <!-- 扫描规则：留空 = 不限制，改动即时反映到下方目录数量与导入结果 -->
         <view class="rule-card" :class="layout.isWide ? 'rule-card-wide' : ''" :style="cardStyle">
           <view class="rule-line" :class="layout.isWide ? 'rule-line-wide' : ''">
-            <text class="rule-label" :class="layout.isWide ? 'rule-label-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 13)">屏蔽少于</text>
+            <text class="rule-label" :style="('color:' + theme.skin.textMuted + ';') + qtFontDualPx(qtRpx(24), 13)">屏蔽少于</text>
             <view class="rule-field" :class="layout.isWide ? 'rule-field-wide' : ''" :style="'background-color:' + theme.skin.surfaceMuted + ';'">
-              <input class="rule-input" :class="layout.isWide ? 'rule-input-wide' : ''" type="number" :value="minSecondsText" @input="onMinSecondsInput" placeholder="不限" :placeholder-class="layout.isWide ? 'rule-ph-wide' : 'rule-ph'" />
-              <text class="rule-unit" :class="layout.isWide ? 'rule-unit-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12)">秒</text>
+              <input class="rule-input" :class="layout.isWide ? 'rule-input-wide' : ''" type="number" :value="minSecondsText" @input="onMinSecondsInput" placeholder="不限" :placeholder-style="'color:' + theme.skin.placeholder + ';'" :style="'color:' + theme.skin.text + ';' + qtFontDualPx(qtRpx(24), 13)" />
+              <text class="rule-unit" :class="layout.isWide ? 'rule-unit-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDualPx(qtRpx(22), 12)">秒</text>
             </view>
             <view class="rule-field" :class="layout.isWide ? 'rule-field-wide' : ''" :style="'background-color:' + theme.skin.surfaceMuted + ';'">
-              <input class="rule-input" :class="layout.isWide ? 'rule-input-wide' : ''" type="digit" :value="minSizeText" @input="onMinSizeInput" placeholder="不限" :placeholder-class="layout.isWide ? 'rule-ph-wide' : 'rule-ph'" />
-              <text class="rule-unit" :class="layout.isWide ? 'rule-unit-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12)">MB</text>
+              <input class="rule-input" :class="layout.isWide ? 'rule-input-wide' : ''" type="digit" :value="minSizeText" @input="onMinSizeInput" placeholder="不限" :placeholder-style="'color:' + theme.skin.placeholder + ';'" :style="'color:' + theme.skin.text + ';' + qtFontDualPx(qtRpx(24), 13)" />
+              <text class="rule-unit" :class="layout.isWide ? 'rule-unit-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDualPx(qtRpx(22), 12)">MB</text>
             </view>
           </view>
           <!-- 系统音开关：默认屏蔽铃声/通知/闹钟/录音/应用音效，勾上后它们也进列表 -->
           <view class="rule-flag" :class="layout.isWide ? 'rule-flag-wide' : ''" @click="toggleSystemSounds">
             <qt-checkbox :checked="includeSystemSounds" size="sm" @change="toggleSystemSounds" />
-            <text class="rule-flag-text" :class="layout.isWide ? 'rule-flag-text-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12)">包含系统音</text>
+            <text class="rule-flag-text" :class="layout.isWide ? 'rule-flag-text-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDualPx(qtRpx(22), 12)">包含系统音</text>
           </view>
         </view>
         <!-- 文件夹容器独立成弹性区域：配置卡片不压缩，列表占满剩余高度并自行滚动 -->
@@ -81,8 +74,8 @@
                 <QtIcon name="folder" :size="layout.isWide ? 16 : 30" :color="theme.skin.iconMuted" />
               </view>
               <view class="info" :class="layout.isWide ? 'info-wide' : ''">
-                <text class="name" :class="layout.isWide ? 'name-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(28, 16)" :max-lines="1">{{ folder.name }}</text>
-                <text class="meta" :class="layout.isWide ? 'meta-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(23, 13)" :max-lines="1">{{ folder.path }} · {{ folder.count }} 首</text>
+                <text class="name" :style="('color:' + theme.skin.text + ';') + qtFontDualPx(qtRpx(28), 16)" :max-lines="1">{{ folder.name }}</text>
+                <text class="meta" :class="layout.isWide ? 'meta-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDualPx(qtRpx(23), 13)" :max-lines="1">{{ folder.path }} · {{ folder.count }} 首</text>
               </view>
               <qt-checkbox :checked="isChecked(folder.path)" @change="toggleFolder(folder.path)" />
               <view class="row-divider" :class="layout.isWide ? 'row-divider-wide' : ''" :style="'background-color:' + theme.skin.divider + ';'" />
@@ -92,85 +85,65 @@
         </view>
       </template>
 
-      <!-- 已有扫描结果：本地音乐列表（布局参照系统播放器本地页：
-           页签行(分类+搜索+菜单)、播放全部行、歌曲列表） -->
       <template v-else>
-        <!-- 页签行：分类页签居左，搜索/三点按钮居右；选择态右侧等高换成「取消」。
-             页签常驻、行高固定，勾选歌曲时页面零位移 -->
         <view class="head-row" :class="layout.isWide ? 'head-row-wide' : ''">
-          <view class="seg-row">
-            <qt-segmented class="view-segments" :list="viewLabels" :model-value="viewSelectedIndex" :scrollable="true" @change="selectView" />
-          </view>
-          <view v-if="!selecting" class="head-acts">
-            <view class="head-act" :class="layout.isWide ? 'head-act-wide' : ''" @click="toggleSearch">
-              <QtIcon name="search" :size="layout.isWide ? 16 : 30" :color="theme.skin.text" />
+          <qt-segmented class="view-segments" :list="viewLabels" :model-value="viewSelectedIndex" :scrollable="layout.isWide" @change="selectView" />
+          <view v-if="layout.isWide && !selecting" class="head-acts">
+            <view v-if="!searchOpen" class="head-act" data-qt-tv-id="local:search" :style="layout.isTv ? 'width:56px;height:56px;' : ''" @click="onHeaderAction('search')">
+              <QtIcon name="search" :size="20" :color="theme.skin.icon" />
             </view>
-            <view class="head-act" :class="layout.isWide ? 'head-act-wide' : ''" @click="menuOpen = true">
-              <QtIcon name="more" :size="layout.isWide ? 16 : 30" :color="theme.skin.text" />
-            </view>
-          </view>
-          <view v-if="selecting" class="select-cancel" :class="layout.isWide ? 'select-cancel-wide' : ''" @click="toggleSelect">
-            <text class="select-cancel-text" :class="layout.isWide ? 'select-cancel-text-wide' : ''" :style="('color:' + theme.skin.accent + ';') + qtFontDual(24, 13)">取消</text>
-          </view>
-        </view>
-
-        <!-- 搜索行：点放大镜展开，收起时清空关键词恢复全量 -->
-        <view v-if="searchOpen" class="search-row" :class="layout.isWide ? 'search-row-wide' : ''">
-          <view class="search-field" :class="layout.isWide ? 'search-field-wide' : ''" :style="'background-color:' + theme.skin.surfaceMuted + ';'">
-            <QtIcon name="search" :size="layout.isWide ? 12 : 22" :color="theme.skin.textMuted" />
-            <input class="search-input" :class="layout.isWide ? 'search-input-wide' : ''" :value="query" @input="onQueryInput" placeholder="搜索标题 / 歌手 / 专辑" :placeholder-class="layout.isWide ? 'search-ph-wide' : 'search-ph'" :style="'color:' + theme.skin.text + ';'" />
-          </view>
-        </view>
-
-        <!-- 播放全部 / 选择态操作：固定行高等高替换，勾选歌曲不会顶动列表 -->
-        <view class="all-line" :class="layout.isWide ? 'all-line-wide' : ''">
-          <view v-if="!selecting" class="all-left" @click="playAll">
-            <view class="all-play-chip" :class="layout.isWide ? 'all-play-chip-wide' : ''" :style="'background-color:' + theme.skin.accent + ';'">
-              <QtIcon name="play" :size="layout.isWide ? 12 : 22" :color="theme.skin.onAccent" />
-            </view>
-            <text class="all-text" :class="layout.isWide ? 'all-text-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(28, 16)">播放全部</text>
-            <text class="all-count" :class="layout.isWide ? 'all-count-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 13)">({{ filteredItems.length }})</text>
-          </view>
-          <text v-else class="all-text" :class="layout.isWide ? 'all-text-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(28, 16)">已选 {{ selected.length }} 首</text>
-          <view class="line-right">
-            <view v-if="!selecting" class="sort-act" :class="layout.isWide ? 'sort-act-wide' : ''" @click="toggleSortDir">
-              <QtIcon :name="sortAsc ? 'arrow-up' : 'arrow-down'" :size="layout.isWide ? 14 : 26" :color="theme.skin.text" />
-            </view>
-            <view v-if="selecting" class="manage-btn" :class="layout.isWide ? 'manage-btn-wide' : ''" :style="'border-color:' + theme.skin.border + ';'" @click="toggleSelectAll">
-              <text class="manage-btn-text" :class="layout.isWide ? 'manage-btn-text-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 13)">{{ allSel ? "取消全选" : "全选" }}</text>
-            </view>
-            <view v-if="selecting && selected.length > 0" class="manage-btn danger" :class="layout.isWide ? 'manage-btn-wide' : ''" :style="'background-color:' + theme.skin.danger + ';border-color:' + theme.skin.danger + ';'" @click="confirmBatchDelete">
-              <text class="manage-btn-text" :class="layout.isWide ? 'manage-btn-text-wide' : ''" :style="('color:#ffffff;') + qtFontDual(24, 13)">删除（{{ selected.length }}）</text>
+            <view class="head-act" data-qt-tv-id="local:menu" :style="layout.isTv ? 'width:56px;height:56px;' : ''" @click="onHeaderAction('more-vert')">
+              <QtIcon name="more-vert" :size="20" :color="theme.skin.icon" />
             </view>
           </view>
         </view>
 
-        <scroll-view v-if="listView == 'songs'" class="list" direction="vertical" :show-scrollbar="false" :scroll-top="listScrollTop" :scroll-with-animation="false" @scroll="onSongListScroll" @touchstart="cancelListScroll">
-          <view v-if="filteredItems.length == 0" class="empty-item">
-            <view class="empty">
-              <text class="empty-text" :style="('color:' + theme.skin.text + ';') + qtFontDual(30, 16)">没有匹配的歌曲</text>
-              <text class="empty-sub" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14)">{{ searchOpen ? "换个关键词试试" : "可在右上菜单重新扫描或调整导入配置" }}</text>
-            </view>
-          </view>
+        <QtListFilter v-if="layout.isWide && searchOpen" :model-value="query" :placeholder="searchPlaceholder" :autofocus="true" :closable="true" @update:modelValue="onQueryInput" @close="closeSearch" />
+
+        <view v-if="selecting || filtering || filteredItems.length > 0" class="all-line" :class="layout.isWide ? 'all-line-wide' : ''">
+          <text v-if="selecting || filtering" class="selection-count" :style="'color:' + theme.skin.textMuted + ';' + qtFontDualPx(qtRpx(24), 14)">{{ filtering ? '正在筛选…' : '已选 ' + selected.length + ' 首' }}</text>
+          <template v-if="selecting">
+            <QtButton v-if="!filtering && filteredItems.length > 0" :style="selectionActionStyle" :label="allSel ? '取消全选' : '全选'" size="sm" variant="secondary" @click="toggleSelectAll" />
+            <QtButton v-if="!filtering" :style="selectionActionStyle" :label="layout.isWide ? '加入播放队列' : '加入队列'" data-qt-tv-id="local:batch-enqueue" size="sm" variant="secondary" :disabled="selected.length == 0" @click="enqueueSelected" />
+            <QtButton :style="selectionActionStyle" label="取消" size="sm" variant="ghost" @click="toggleSelect" />
+            <QtButton v-if="!filtering && selected.length > 0" :style="selectionActionStyle" label="删除" icon="trash" size="sm" variant="danger" @click="confirmBatchDelete" />
+          </template>
+          <QtSongListActions
+            v-else-if="!filtering"
+            :style="layout.isWide ? 'flex-direction:row;align-items:center;' : ''"
+            :count-text="query.trim().length > 0 ? '筛选结果' : '共 ' + filteredItems.length + ' 首'"
+            :play-label="query.trim().length > 0 ? '播放 ' + filteredItems.length + ' 首' : '播放全部'"
+            :secondary-label="sortLabel" :secondary-icon="sortAsc ? 'arrow-up' : 'arrow-down'"
+            @secondary="toggleSortDir" @play="playAll" @select="toggleSelect"
+          />
+        </view>
+
+        <scroll-view class="list" direction="vertical" :show-scrollbar="false" :scroll-top="listScrollTop" :scroll-with-animation="false" @scroll="onSongListScroll" @touchstart="cancelListScroll">
+          <QtSkeletonList v-if="filtering" kind="song" :rows="SKELETON_ROWS" />
+          <QtEmpty v-else-if="filteredItems.length == 0 && query.trim().length > 0" icon="search" title="没有匹配的歌曲" description="换个关键词，或清除筛选查看全部歌曲。" action-text="清除筛选" action-icon="refresh" @action="query = ''" />
+          <QtEmpty v-else-if="filteredItems.length == 0" icon="music" title="暂无本地歌曲" description="可在右上角菜单调整导入配置。" action-text="重新扫描" action-icon="refresh" @action="startScan('all')" />
           <view v-else class="virtual-list" :style="listContentStyle">
             <view
               v-for="(pair, offset) in visiblePairs"
               :key="pair.key"
               class="litem" :style="songRowStyle + rowPositionStyle(listWindow.first + offset)"
             >
-              <view class="pair" :class="twoColumn ? 'pair-wide' : ''" :style="songRowStyle">
-                <view class="cell" :style="cellStyle + songRowStyle">
+              <text v-if="pair.heading.length > 0" class="group-head" :class="layout.isWide ? 'group-head-wide' : ''" :max-lines="2" :style="'color:' + theme.skin.textMuted + ';' + qtFontDualPx(qtRpx(24), 13)">{{ pair.heading }}</text>
+              <view v-else class="pair" :class="paired ? 'pair-wide' : ''" :style="songRowStyle">
+                <view class="cell" :style="(paired ? cellStyle : '') + songRowStyle">
                   <LocalRow
                     :tv-id="'local:' + pair.left.id"
+                    :cover="localCovers.get(pair.left.id) ?? ''"
                     :title="pair.left.title" :meta="rowMeta(pair.left)" :durationText="formatDuration(pair.left.duration)"
                     :selecting="selecting" :selected="isSel(pair.left.id)" :current="currentId == pair.left.id"
                     @tap="onRowTap(pair.left)" @more="onRowMore(pair.left)"
                   />
                 </view>
-                <view v-if="twoColumn" class="cell-right" :style="rightCellStyle + songRowStyle">
+                <view v-if="paired" class="cell-right" :style="rightCellStyle + songRowStyle">
                   <LocalRow
                     v-if="pair.hasRight"
                     :tv-id="'local:' + pair.right.id"
+                    :cover="localCovers.get(pair.right.id) ?? ''"
                     :title="pair.right.title" :meta="rowMeta(pair.right)" :durationText="formatDuration(pair.right.duration)"
                     :selecting="selecting" :selected="isSel(pair.right.id)" :current="currentId == pair.right.id"
                     @tap="onRowTap(pair.right)" @more="onRowMore(pair.right)"
@@ -182,63 +155,7 @@
           <view class="foot-space" :class="layout.isWide ? 'foot-space-wide' : ''" />
         </scroll-view>
 
-        <!-- 分组视图（歌手/专辑/文件夹）：组头是变高的分隔行，虚拟滚动的等高行无法承载，
-             仍用 scroll-view。分组视图不做两列切分——组一旦被列切断就失去阅读意义。 -->
-        <scroll-view v-else class="list" direction="vertical" :show-scrollbar="false">
-          <view v-if="filteredItems.length == 0" class="empty">
-            <text class="empty-text" :style="('color:' + theme.skin.text + ';') + qtFontDual(30, 16)">没有匹配的歌曲</text>
-            <text class="empty-sub" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14)">{{ searchOpen ? "换个关键词试试" : "可在右上菜单重新扫描或调整导入配置" }}</text>
-          </view>
-          <view v-for="group in groups" :key="group.name">
-            <view class="group-head" :class="layout.isWide ? 'group-head-wide' : ''" :style="'color:' + theme.skin.textMuted + ';'">{{ group.name }} · {{ group.list.length }} 首</view>
-            <view v-for="item in group.list" :key="item.id" :style="songRowStyle">
-              <LocalRow
-                :tv-id="'local:' + item.id"
-                :title="item.title" :meta="rowMeta(item)" :durationText="formatDuration(item.duration)"
-                :selecting="selecting" :selected="isSel(item.id)" :current="currentId == item.id"
-                @tap="onRowTap(item)" @more="onRowMore(item)"
-              />
-            </view>
-          </view>
-          <view class="foot-space" :class="layout.isWide ? 'foot-space-wide' : ''"></view>
-        </scroll-view>
-
-        <!-- 三点下拉菜单：浮层盖住整页点空白处收起，面板锚在标题行下方右侧 -->
-        <view v-if="menuOpen" class="menu-mask" @click="menuOpen = false" />
-        <view v-if="menuOpen" class="menu-panel" :class="layout.isWide ? 'menu-panel-wide' : ''" :style="cardStyle + 'max-height:' + menuHeight + 'px;'">
-          <QtPopupScroll :max-height="menuHeight">
-          <view class="menu-content" :class="layout.isWide ? 'menu-content-wide' : ''">
-          <view v-if="audioImportSupported" class="menu-item" :class="layout.isWide ? 'menu-item-wide' : ''">
-            <QtButton label="从文件导入音频" icon="folder" variant="ghost" size="sm" @click="importFiles" />
-          </view>
-          <view class="menu-item" :class="layout.isWide ? 'menu-item-wide' : ''" @click="onMenuItem('rescan')">
-            <QtIcon name="refresh" :size="layout.isWide ? 14 : 26" :color="theme.skin.text" />
-            <text class="menu-item-text" :class="layout.isWide ? 'menu-item-text-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)">重新扫描</text>
-          </view>
-          <view class="menu-item" :class="layout.isWide ? 'menu-item-wide' : ''" @click="onMenuItem('folder')">
-            <QtIcon name="folder" :size="layout.isWide ? 14 : 26" :color="theme.skin.text" />
-            <text class="menu-item-text" :class="layout.isWide ? 'menu-item-text-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)">导入配置</text>
-          </view>
-          <view class="menu-item" :class="layout.isWide ? 'menu-item-wide' : ''" @click="onMenuItem('sort')">
-            <QtIcon name="list" :size="layout.isWide ? 14 : 26" :color="theme.skin.text" />
-            <text class="menu-item-text" :class="layout.isWide ? 'menu-item-text-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)">选择排序方式</text>
-          </view>
-          <view class="menu-item" :class="layout.isWide ? 'menu-item-wide' : ''" @click="onMenuItem('syssound')">
-            <QtIcon name="sliders" :size="layout.isWide ? 14 : 26" :color="theme.skin.text" />
-            <text class="menu-item-text" :class="layout.isWide ? 'menu-item-text-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)">包含系统音</text>
-            <qt-checkbox :checked="includeSystemSounds" size="sm" @change="onMenuItem('syssound')" />
-          </view>
-          <view class="menu-item" :class="layout.isWide ? 'menu-item-wide' : ''" @click="onMenuItem('delmode')">
-            <QtIcon name="settings" :size="layout.isWide ? 14 : 26" :color="theme.skin.text" />
-            <text class="menu-item-text" :class="layout.isWide ? 'menu-item-text-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)">删除设置</text>
-          </view>
-          <view class="menu-item" :class="layout.isWide ? 'menu-item-wide' : ''" @click="onMenuItem('select')">
-            <QtIcon name="trash" :size="layout.isWide ? 14 : 26" :color="theme.skin.text" />
-            <text class="menu-item-text" :class="layout.isWide ? 'menu-item-text-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)">批量删除</text>
-          </view>
-          </view>
-          </QtPopupScroll>
-        </view>
+        <QtHeaderMenu v-model:visible="menuOpen" :actions="menuActions" @select="onMenuItem" />
       </template>
     </view>
   </qt-page-frame>
@@ -250,8 +167,11 @@ import { qtShowActionSheet } from "@/services/action-sheet";
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
-import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
-import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
+import QtEmpty from "@/uni_modules/qt-ui/components/qt-empty/qt-empty.uvue";
+import QtListFilter from "@/uni_modules/qt-ui/components/qt-list-filter/qt-list-filter.uvue";
+import QtSongListActions from "@/uni_modules/qt-ui/components/qt-song-list-actions/qt-song-list-actions.uvue";
+import QtHeaderMenu from "@/uni_modules/qt-ui/components/qt-header-menu/qt-header-menu.uvue";
+import type { HeaderMenuAction } from "@/uni_modules/qt-ui/components/qt-header-menu/qt-header-menu.uvue";
 import QtSkeletonList from "@/uni_modules/qt-ui/components/qt-skeleton-list/qt-skeleton-list.uvue";
 import QtCheckbox from "@/uni_modules/qt-ui/components/qt-checkbox/qt-checkbox.uvue";
 import QtSegmented from "@/uni_modules/qt-ui/components/qt-segmented/qt-segmented.uvue";
@@ -259,22 +179,24 @@ import LocalRow from "@/uni_modules/qt-ui/components/qt-local-row/qt-local-row.u
 import { qtLocalRowHeightPx, qtLocalRowStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-metrics";
 import { useQtFixedList } from "@/uni_modules/qt-ui/composables/use-qt-fixed-list";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
-import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
-import { ref, computed, watch, onUnmounted } from "vue";
+import { useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { ref, shallowRef, computed, watch, onUnmounted } from "vue";
 import { scanLocalAudio, deleteLocalMedia } from "@/uni_modules/qt-app-native";
-import { supportsLocalAudioImport, importLocalAudio } from "@/services/app-native";
+import { supportsLocalAudioImport, importLocalAudio, openAppDetailsSettings, isHarmonyOs } from "@/services/app-native";
 import type { LocalAudioItem } from "@/uni_modules/qt-app-native";
+import { createLocalTrackSearch } from "@/services/local-track-search";
 import { usePlayerStore } from "@/stores/player";
 import type { Song } from "@/types/music";
 import { qtTrackPage } from "@/uni_modules/qt-stat";
 import { onShow, onUnload } from "@dcloudio/uni-app";
-import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
+import { qtFontDualPx } from "@/uni_modules/qt-ui/stores/font-scale";
 import { useQtSongColumns } from "@/uni_modules/qt-ui/composables/use-qt-song-columns";
 
 const theme = useThemeStore();
 const layout = useQtLayout();
 const player = usePlayerStore();
 const audioImportSupported = supportsLocalAudioImport();
+const harmonyLibrary = isHarmonyOs();
 let pageDeparted = false;
 let scanGeneration = 0;
 
@@ -317,7 +239,7 @@ const deleteFileWithSong = ref(false);
 /** 删除设置：二选一，选择态由共享 action sheet 渲染。 */
 function showDeleteModeSheet(): void {
   const onlyRemove = "删除时仅从列表移除，保留文件";
-  const alsoDelete = "删除时同时删除本地文件";
+  const alsoDelete = harmonyLibrary ? "同时删除轻听内的副本，保留原文件" : "删除时同时删除本地文件";
   const items = [onlyRemove, alsoDelete];
   qtShowActionSheet({ title: "删除设置", itemList: items, selectedIndex: deleteFileWithSong.value ? 1 : 0 }).then((idx: number) => {
     if (idx != 0 && idx != 1) return;
@@ -415,16 +337,32 @@ function toggleSystemSounds(): void {
 const cardStyle = computed<string>(() =>
   "background-color:" + theme.skin.surface +
   ";border-color:" + theme.skin.border + ";");
-const menuHeight = computed((): number => Math.max(0, Math.min(qtPopupHeightPx(), layout.paneHeight - (layout.isWide ? 64 : layout.windowWidth * 100 / 750) - layout.safeBottomPx - 16)));
 
 // onboard = 首次引导；folderPick = 文件夹扫描时勾选目录；list = 展示已收录歌曲
 const viewMode = ref<string>("onboard");
 const scanning = ref(false);
 /** 骨架行数：扫描中占一屏歌曲行，只做占位 */
 const SKELETON_ROWS = 6;
-const allItems = ref<LocalAudioItem[]>([]);
-const pickItems = ref<LocalAudioItem[]>([]);
+const allItems = shallowRef<LocalAudioItem[]>([]);
+const pickItems = shallowRef<LocalAudioItem[]>([]);
 const checked = ref<string[]>([]);
+const libraryRevisionKey = STORE_KEY + ".revision";
+let savedRevision = -1;
+function loadSaved(): void {
+  const revision = Number(uni.getStorageSync(libraryRevisionKey)) || 0;
+  if (savedRevision == revision) return;
+  const raw = uni.getStorageSync(STORE_KEY);
+  allItems.value = Array.isArray(raw) ? raw as LocalAudioItem[] : [];
+  savedRevision = revision;
+}
+function syncLocalState(): void {
+  deleteFileWithSong.value = uni.getStorageSync(DELETE_FILE_KEY) === true;
+  includeSystemSounds.value = uni.getStorageSync(INCLUDE_SYSTEM_KEY) === true;
+  loadRule();
+  loadSaved();
+  viewMode.value = allItems.value.length > 0 ? "list" : "onboard";
+}
+syncLocalState();
 
 type FolderEntry = { path: string; name: string; count: number };
 
@@ -472,7 +410,21 @@ const allChecked = computed<boolean>(() => pickFolders.value.length > 0 && check
 
 const currentId = computed<string>(() => {
   const cur = player.current;
-  return cur != null ? cur.id : "";
+  return cur != null && cur.platform == "local" ? cur.id : "";
+});
+const localCovers = computed((): Map<string, string> => {
+  const covers = new Map<string, string>();
+  for (const song of player.history) {
+    if (song.platform != "local" || !song.picUrl) continue;
+    const cover = player.coverOf(song);
+    if (cover.length > 0) covers.set(song.id, cover);
+  }
+  const current = player.current;
+  if (current != null && current.platform == "local") {
+    const cover = player.coverOf(current);
+    if (cover.length > 0) covers.set(current.id, cover);
+  }
+  return covers;
 });
 
 function isChecked(path: string): boolean {
@@ -485,11 +437,22 @@ const ruleItems = computed<LocalAudioItem[]>(() => applyRule(allItems.value));
 // ---- 搜索 / 排序 / 分类视图 ----
 const query = ref<string>("");
 const searchOpen = ref<boolean>(false);
+const searchPlaceholder = "歌名、歌手、专辑、文件名或拼音";
 const listView = ref<string>("songs");
 const sortKey = ref<string>("title");
 const sortAsc = ref<boolean>(true);
-// 三点下拉菜单开关（自定义浮层，见模板 menu-mask / menu-panel）
 const menuOpen = ref<boolean>(false);
+const menuActions = computed((): HeaderMenuAction[] => {
+  const actions: HeaderMenuAction[] = [];
+  if (audioImportSupported) actions.push({ key: "import", name: "从文件导入音频", icon: "folder" });
+  actions.push({ key: "rescan", name: "重新扫描", icon: "refresh" });
+  actions.push({ key: "folder", name: "导入配置", icon: "folder" });
+  actions.push({ key: "sort", name: "选择排序方式", icon: "list" });
+  if (!audioImportSupported) actions.push({ key: "syssound", name: "包含系统音", icon: "sliders", checked: includeSystemSounds.value });
+  actions.push({ key: "delmode", name: "删除设置", icon: "settings" });
+  actions.push({ key: "select", name: "批量管理", icon: "check" });
+  return actions;
+});
 
 const viewOptions: { value: string; label: string }[] = [
   { value: "songs", label: "歌曲" },
@@ -513,8 +476,10 @@ const sortOptions: { value: string; name: string }[] = [
   { value: "mtime", name: "修改时间" },
 ];
 
-function onQueryInput(e: InputEvent): void {
-  query.value = String((e.detail as any).value ?? "");
+const sortLabel = computed((): string => sortOptions.find((option) => option.value == sortKey.value)?.name ?? "标题");
+
+function onQueryInput(value: string): void {
+  query.value = value;
 }
 
 function showSortSheet(): void {
@@ -530,16 +495,22 @@ function showSortSheet(): void {
   });
 }
 
-/** 标题行放大镜：展开/收起搜索行；收起时清空关键词，列表恢复全量 */
-function toggleSearch(): void {
-  searchOpen.value = !searchOpen.value;
-  if (!searchOpen.value) query.value = "";
+function onHeaderAction(action: string): void {
+  if (action == "more-vert") menuOpen.value = !menuOpen.value;
+  if (action == "search") {
+    menuOpen.value = false;
+    searchOpen.value = true;
+  }
 }
 
-/** 右上角三点下拉菜单：重新扫描 / 导入配置 / 选择排序方式 / 包含系统音 / 删除设置 / 批量删除 */
+function closeSearch(): void {
+  searchOpen.value = false;
+  query.value = "";
+}
+
 function onMenuItem(kind: string): void {
-  menuOpen.value = false;
-  if (kind == "rescan") startScan("all");
+  if (kind == "import") importFiles();
+  else if (kind == "rescan") startScan("all");
   else if (kind == "folder") startScan("folder");
   else if (kind == "sort") showSortSheet();
   else if (kind == "syssound") toggleSystemSounds();
@@ -577,28 +548,53 @@ function sortCompare(a: LocalAudioItem, b: LocalAudioItem): number {
   return sortAsc.value ? r : -r;
 }
 
-/** 规则过滤 -> 搜索 -> 排序 后的展示列表（全部播放也用这份） */
-const filteredItems = computed<LocalAudioItem[]>(() => {
-  const q = query.value.trim().toLowerCase();
-  let list = ruleItems.value;
-  if (q.length > 0) {
-    const out: LocalAudioItem[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const it = list[i];
-      if (
-        it.title.toLowerCase().indexOf(q) >= 0 ||
-        (it.singer.length > 0 && it.singer.toLowerCase().indexOf(q) >= 0) ||
-        (it.album.length > 0 && it.album.toLowerCase().indexOf(q) >= 0)
-      ) {
-        out.push(it);
-      }
-    }
-    list = out;
-  }
-  const sorted = [...list];
+const sortedItems = computed<LocalAudioItem[]>(() => {
+  const sorted = [...ruleItems.value];
   sorted.sort(sortCompare);
   return sorted;
 });
+
+const searchTracks = createLocalTrackSearch();
+const filteredItems = shallowRef<LocalAudioItem[]>([]);
+const filtering = ref(false);
+let filterTimer: number | null = null;
+function cancelFilter(): void {
+  if (filterTimer != null) clearTimeout(filterTimer);
+  filterTimer = null;
+}
+watch([sortedItems, query, searchOpen], () => {
+  cancelFilter();
+  const items = sortedItems.value;
+  const text = query.value.trim();
+  const preparing = text.length == 0;
+  if (preparing || items.length < 1000) {
+    filtering.value = false;
+    filteredItems.value = searchTracks(items, text);
+    if (!searchOpen.value || items.length < 1000) return;
+  } else {
+    filtering.value = true;
+    filteredItems.value = [];
+  }
+  const matches: LocalAudioItem[] = [];
+  let offset = 0;
+  const step = (): void => {
+    filterTimer = null;
+    if (pageDeparted || items !== sortedItems.value || text != query.value.trim()) return;
+    const started = Date.now();
+    do {
+      const next = Math.min(items.length, offset + 96);
+      if (preparing) searchTracks.prepare(items, offset, next);
+      else for (const item of searchTracks(items, text, offset, next)) matches.push(item);
+      offset = next;
+    } while (offset < items.length && Date.now() - started < 8);
+    if (offset < items.length) filterTimer = setTimeout(step, 0);
+    else if (!preparing) {
+      filteredItems.value = matches;
+      filtering.value = false;
+    }
+  };
+  filterTimer = setTimeout(step, preparing ? 16 : 80);
+}, { immediate: true });
 
 /**
  * 宽屏「一行两首」的列切分。pagePadPx 传 26，必须与 .page-wide 的左右 padding 一致，
@@ -610,37 +606,11 @@ const filteredItems = computed<LocalAudioItem[]>(() => {
 const { twoColumn, cellStyle, rightCellStyle } = useQtSongColumns(26, "list");
 const songRowStyle = computed((): string => qtLocalRowStyle());
 
-type LocalPair = { key: string; left: LocalAudioItem; right: LocalAudioItem; hasRight: boolean };
-
-const pairs = computed<LocalPair[]>(() => {
-  const src = filteredItems.value;
-  const out: LocalPair[] = [];
-  if (!twoColumn.value) {
-    // 单列：一条一行，right 用 left 兜底（模板里对可空值做判断在 UTS 模板层不稳）
-    for (let i = 0; i < src.length; i++) {
-      out.push({ key: src[i].id, left: src[i], right: src[i], hasRight: false });
-    }
-    return out;
-  }
-  let i = 0;
-  while (i < src.length) {
-    const has = i + 1 < src.length;
-    out.push({ key: src[i].id, left: src[i], right: has ? src[i + 1] : src[i], hasRight: has });
-    i += 2;
-  }
-  return out;
-});
-const {
-  windowRange: listWindow, contentStyle: listContentStyle, rowPositionStyle,
-  scrollTop: listScrollTop, onScroll: onSongListScroll, resetScroll: resetListScroll, cancelScroll: cancelListScroll,
-} = useQtFixedList((): number => filteredItems.value.length, qtLocalRowHeightPx, (): number => twoColumn.value ? 2 : 1);
-const visiblePairs = computed((): LocalPair[] => pairs.value.slice(listWindow.value.first, listWindow.value.last + 1));
-watch([query, sortKey, sortAsc, listView, scanning, viewMode], (): void => { resetListScroll(); });
-
-type LocalGroup = { name: string; list: LocalAudioItem[] };
+type LocalPair = { key: string; heading: string; left: LocalAudioItem; right: LocalAudioItem; hasRight: boolean };
+const paired = computed(() => listView.value == "songs" && twoColumn.value);
 
 /** 分类视图（歌手 / 专辑 / 文件夹）分组 */
-const groups = computed<LocalGroup[]>(() => {
+const groupedRows = computed<LocalPair[]>(() => {
   if (listView.value == "songs") return [];
   const keyOf = (t: LocalAudioItem): string => {
     if (listView.value == "artists") return t.singer.length > 0 ? t.singer : "未知歌手";
@@ -660,14 +630,49 @@ const groups = computed<LocalGroup[]>(() => {
     names.push(k);
   });
   names.sort((x: string, y: string): number => x.localeCompare(y, "zh-Hans-CN"));
-  const out: LocalGroup[] = [];
-  for (let i = 0; i < names.length; i++) out.push({ name: names[i], list: map.get(names[i])! });
+  const out: LocalPair[] = [];
+  for (const name of names) {
+    const members = map.get(name)!;
+    const heading = name + " · " + members.length + " 首";
+    out.push({ key: "group:" + name, heading, left: members[0], right: members[0], hasRight: false });
+    for (const item of members) out.push({ key: item.id, heading: "", left: item, right: item, hasRight: false });
+  }
   return out;
 });
+const {
+  windowRange: listWindow, contentStyle: listContentStyle, rowPositionStyle,
+  scrollTop: listScrollTop, onScroll: onSongListScroll, resetScroll: resetListScroll, cancelScroll: cancelListScroll,
+} = useQtFixedList(() => listView.value == "songs" ? filteredItems.value.length : groupedRows.value.length,
+  qtLocalRowHeightPx, () => paired.value ? 2 : 1);
+const visiblePairs = computed<LocalPair[]>(() => {
+  const range = listWindow.value;
+  if (listView.value != "songs") return groupedRows.value.slice(range.first, range.last + 1);
+  const items = filteredItems.value;
+  const columns = paired.value ? 2 : 1;
+  const result: LocalPair[] = [];
+  for (let row = range.first; row <= range.last && row * columns < items.length; row++) {
+    const index = row * columns;
+    const left = items[index];
+    const hasRight = columns == 2 && index + 1 < items.length;
+    result.push({ key: left.id, heading: "", left, right: hasRight ? items[index + 1] : left, hasRight });
+  }
+  return result;
+});
+watch([query, sortKey, sortAsc, listView, scanning, viewMode], (): void => { resetListScroll(); });
 
 // ---- 批量删除（从本地音乐移除记录，不删除手机里的源文件） ----
 const selecting = ref<boolean>(false);
+const selectionActionStyle = computed((): string => layout.isWide ? "margin-left:8px;" : "margin-left:8rpx;padding:0 10rpx;");
+const headerActions = computed((): string[] => {
+  if (layout.isWide || viewMode.value != "list" || scanning.value || selecting.value) return [];
+  return ["search", "more-vert"];
+});
 const selected = ref<string[]>([]);
+watch(filteredItems, (items: LocalAudioItem[]): void => {
+  if (filtering.value || selected.value.length == 0) return;
+  const visible = new Set(items.map((item) => item.id));
+  selected.value = selected.value.filter((id) => visible.has(id));
+});
 
 function isSel(id: string): boolean {
   return selected.value.indexOf(id) >= 0;
@@ -705,14 +710,31 @@ function onRowTap(item: LocalAudioItem): void {
   play(item);
 }
 
+function enqueueSelected(): void {
+  if (filtering.value || selected.value.length == 0) return;
+  const ids = new Set(selected.value);
+  const songs: Song[] = [];
+  if (listView.value == "songs") {
+    for (const item of filteredItems.value) {
+      if (ids.has(item.id)) songs.push(toSong(item));
+    }
+  } else {
+    for (const row of groupedRows.value) {
+      if (row.heading.length == 0 && ids.has(row.left.id)) songs.push(toSong(row.left));
+    }
+  }
+  if (songs.length > 0) player.enqueueMany(songs);
+}
+
 function confirmBatchDelete(): void {
-  if (selected.value.length == 0) return;
+  if (filtering.value || selected.value.length == 0) return;
   const delFile = deleteFileWithSong.value;
+  const selectedIds = new Set(selected.value);
   const removed: LocalAudioItem[] = [];
   const keep: LocalAudioItem[] = [];
   for (let i = 0; i < allItems.value.length; i++) {
     const it = allItems.value[i];
-    if (selected.value.indexOf(it.id) < 0) keep.push(it);
+    if (!selectedIds.has(it.id)) keep.push(it);
     else removed.push(it);
   }
   // 只移除记录时保持原有“无确认直接删”的轻量交互；要删本地文件时先确认，避免误删
@@ -799,38 +821,51 @@ function rowMeta(item: LocalAudioItem): string {
 };
 
 function formatDuration(total: number): string {
-  const sec = total > 0 ? Math.floor(total) : 0;
+  if (!(total > 0)) return "--:--";
+  const sec = Math.floor(total);
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return m + ":" + (s < 10 ? "0" : "") + s;
 }
 
-function loadSaved(): void {
-  const raw = uni.getStorageSync(STORE_KEY);
-  if (raw == null || raw == "") return;
-  const arr = raw as LocalAudioItem[];
-  if (!Array.isArray(arr)) return;
-  allItems.value = arr;
-}
-
 function saveItems(items: LocalAudioItem[]): void {
   allItems.value = items;
   uni.setStorageSync(STORE_KEY, items);
+  savedRevision = Math.max(Date.now(), savedRevision + 1);
+  uni.setStorageSync(libraryRevisionKey, savedRevision);
 }
 
-/**
- * kind = "all" 全盘扫描直接收录；kind = "folder" 扫描后先勾选目录再导入。
- * 权限申请在 scanLocalAudio 内部处理（拒绝时回调空列表）。
- */
+let rescanAfterSettings = "";
+
 function startScan(kind: string): void {
   if (pageDeparted || scanning.value) return;
   const generation = ++scanGeneration;
   scanning.value = true;
-  scanLocalAudio((items: LocalAudioItem[]) => {
+  scanLocalAudio((items: LocalAudioItem[], status: string) => {
     if (pageDeparted || generation != scanGeneration) return;
     scanning.value = false;
+    if (status == "unsupported") {
+      qtShowToast({ title: "当前设备暂不支持扫描本地音乐", icon: "none" });
+      return;
+    }
+    if (status == "denied" || status == "failed") {
+      const denied = status == "denied";
+      qtConfirm({
+        title: denied ? "需要访问本地音乐" : "扫描未完成",
+        content: denied ? "请在系统设置中允许轻听访问音乐和音频或存储空间。返回后会重新扫描。" : "暂时无法读取系统媒体库，已导入的歌曲不会受影响。",
+        confirmText: denied ? "去设置" : "重新扫描",
+        cancelText: "取消",
+        showCancel: true,
+      }).then((confirmed: boolean) => {
+        if (!confirmed || pageDeparted || generation != scanGeneration) return;
+        if (!denied) startScan(kind);
+        else if (openAppDetailsSettings()) rescanAfterSettings = kind;
+        else qtShowToast({ title: "请在系统的应用设置中开启权限", icon: "none" });
+      });
+      return;
+    }
     if (items.length == 0) {
-      qtShowToast({ title: "未在手机上找到音频文件", icon: "none" });
+      qtShowToast({ title: harmonyLibrary ? "还没有已导入的音频，请先从文件导入" : "未在手机上找到音频文件", icon: "none" });
       return;
     }
     if (kind == "folder") {
@@ -925,14 +960,17 @@ onShow(() => {
   qtTrackPage("pages/local/index");
   // 扫描中 / 勾选目录时不要打断当前流程
   if (scanning.value || viewMode.value == "folderPick") return;
-  deleteFileWithSong.value = uni.getStorageSync(DELETE_FILE_KEY) === true;
-  includeSystemSounds.value = uni.getStorageSync(INCLUDE_SYSTEM_KEY) === true;
-  loadRule();
-  loadSaved();
-  viewMode.value = allItems.value.length > 0 ? "list" : "onboard";
+  if (rescanAfterSettings.length > 0) {
+    const kind = rescanAfterSettings;
+    rescanAfterSettings = "";
+    startScan(kind);
+    return;
+  }
+  syncLocalState();
 });
 function retirePage(): void {
   pageDeparted = true;
+  cancelFilter();
   scanGeneration++;
 }
 onUnload(retirePage);
@@ -942,140 +980,16 @@ onUnmounted(retirePage);
 .page {
   flex: 1;
   min-height: 0;
-  padding: 20rpx 24rpx 0;
+  padding: 4rpx 24rpx 0;
 }
 .page-wide {
-  padding: 20px 26px 0;
+  padding: 6px 26px 0;
 }
 
 /* ===== 首次扫描引导 ===== */
 .onboard-scroll {
   flex: 1;
   min-height: 0;
-}
-.onboard {
-  flex: 1;
-  align-items: center;
-  padding-top: 100rpx;
-}
-.onboard-wide {
-  padding-top: 60px;
-}
-.onboard-inner {
-  width: 600rpx;
-  align-items: center;
-}
-.onboard-inner-wide {
-  width: 400px;
-}
-.hero-ring {
-  width: 300rpx;
-  height: 300rpx;
-  border-radius: 150rpx;
-  border-width: 2px; border-style: solid;
-  align-items: center;
-  justify-content: center;
-}
-.hero-ring-wide {
-  width: 180px;
-  height: 180px;
-  border-radius: 90px;
-}
-.hero-chip {
-  width: 200rpx;
-  height: 200rpx;
-  border-radius: 100rpx;
-  align-items: center;
-  justify-content: center;
-}
-.hero-chip-wide {
-  width: 120px;
-  height: 120px;
-  border-radius: 60px;
-}
-.hero-title {
-  margin-top: 50rpx;
-  font-size: 38rpx;
-  font-weight: 700;
-  text-align: center;
-}
-.hero-title-wide {
-  margin-top: 28px;
-  font-size: 22px;
-}
-.hero-sub {
-  margin-top: 16rpx;
-  font-size: 24rpx;
-  text-align: center;
-}
-.hero-sub-wide {
-  margin-top: 10px;
-  font-size: 13px;
-}
-.scan-primary {
-  margin-top: 70rpx;
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-  width: 600rpx;
-  height: 92rpx;
-  border-radius: 46rpx;
-}
-.scan-primary-wide {
-  margin-top: 40px;
-  width: 400px;
-  height: 48px;
-  border-radius: 24px;
-}
-.scan-primary-text {
-  margin-left: 12rpx;
-  font-size: 30rpx;
-  font-weight: 600;
-}
-.scan-primary-text-wide {
-  margin-left: 8px;
-  font-size: 16px;
-}
-.scan-ghost {
-  margin-top: 26rpx;
-  width: 600rpx;
-  height: 88rpx;
-  border-radius: 44rpx;
-  border-width: 1px; border-style: solid;
-}
-.scan-ghost-wide {
-  margin-top: 14px;
-  width: 400px;
-  height: 44px;
-  border-radius: 22px;
-}
-.scan-ghost-btn {
-  flex: 1;
-  height: 88rpx;
-  border-radius: 44rpx;
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-}
-.scan-ghost-text {
-  margin-left: 10rpx;
-  font-size: 28rpx;
-  font-weight: 500;
-}
-.scan-ghost-text-wide {
-  margin-left: 6px;
-  height: 44px;
-  font-size: 15px;
-  line-height: 44px;
-}
-.perm-hint {
-  margin-top: 36rpx;
-  font-size: 22rpx;
-  text-align: center;
-}
-.perm-hint-wide {
-  margin-top: 20px;
-  font-size: 12px;
 }
 
 /* ===== 头部卡片（列表/勾选目录共用） ===== */
@@ -1096,68 +1010,35 @@ onUnmounted(retirePage);
   min-width: 0;
 }
 .head-title {
-  font-size: 32rpx;
   font-weight: 700;
 }
-.head-title-wide {
-  font-size: 20px;
-}
-/* 页签行：分类页签居左、搜索/三点按钮居右（space-between）；选择态右侧等高换成「取消」 */
 .head-row {
   flex-direction: row;
   align-items: center;
-  justify-content: space-between;
-  padding: 8rpx 12rpx 4rpx;
+  flex-shrink: 0;
+  padding: 12rpx 0 4rpx;
 }
 .head-row-wide {
-  padding: 6px 10px 2px;
+  min-height: 48px;
+  padding: 0;
 }
 .head-acts {
   flex-direction: row;
+  flex-shrink: 0;
   align-items: center;
+  margin-left: 12px;
 }
 .head-act {
   align-items: center;
   justify-content: center;
-  padding: 12rpx;
-  margin-left: 8rpx;
-}
-.head-act-wide {
-  padding: 8px;
-  margin-left: 6px;
+  width: 44px;
+  height: 44px;
 }
 .head-sub {
   margin-top: 8rpx;
-  font-size: 23rpx;
 }
 .head-sub-wide {
   margin-top: 6px;
-  font-size: 13px;
-}
-.head-btn {
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-  height: 64rpx;
-  padding: 0 22rpx;
-  border-radius: 32rpx;
-  border-width: 1px; border-style: solid;
-  margin-left: 16rpx;
-}
-.head-btn-wide {
-  height: 36px;
-  padding: 0 14px;
-  border-radius: 18px;
-  margin-left: 10px;
-}
-.head-btn-text {
-  margin-left: 6rpx;
-  font-size: 24rpx;
-  font-weight: 600;
-}
-.head-btn-text-wide {
-  margin-left: 4px;
-  font-size: 14px;
 }
 
 /* ===== 扫描规则（默认屏蔽系统音 + 少于 N 秒 / N MB 的条目不收录） ===== */
@@ -1176,16 +1057,15 @@ onUnmounted(retirePage);
 }
 .rule-line {
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
 }
 .rule-line-wide {
   align-items: center;
 }
 .rule-label {
-  font-size: 24rpx;
   flex-shrink: 0;
 }
-.rule-label-wide { font-size: 13px; }
 .rule-field {
   flex-direction: row;
   align-items: center;
@@ -1201,25 +1081,18 @@ onUnmounted(retirePage);
 .rule-input {
   width: 110rpx;
   height: 48rpx;
-  font-size: 24rpx;
   text-align: right;
-  color: #191d26;
 }
 .rule-input-wide {
   width: 62px;
   height: 26px;
-  font-size: 13px;
 }
 .rule-unit {
   margin-left: 8rpx;
-  font-size: 22rpx;
 }
 .rule-unit-wide {
   margin-left: 5px;
-  font-size: 12px;
 }
-.rule-ph { color: #969dad; font-size: 24rpx; text-align: right; }
-.rule-ph-wide { color: #969dad; font-size: 13px; text-align: right; }
 /* 系统音开关：方块勾选框 + 文字，独占一行（和上面的数值行区分开） */
 .rule-flag {
   flex-direction: row;
@@ -1231,11 +1104,9 @@ onUnmounted(retirePage);
 }
 .rule-flag-text {
   margin-left: 12rpx;
-  font-size: 22rpx;
 }
 .rule-flag-text-wide {
   margin-left: 8px;
-  font-size: 12px;
 }
 
 /* ===== 导入页：文件夹列表独占剩余高度，自行滚动 ===== */
@@ -1264,20 +1135,16 @@ onUnmounted(retirePage);
 .row-wide {
   padding: 12px 14px;
 }
-/* 播放中行的左侧 accent 竖条：绝对定位贴行左缘，出现/消失不引起布局位移 */
-/* 分隔线内嵌到文字起始处，比全宽分隔线更有层次 */
 .row-divider {
   position: absolute;
-  left: 40rpx;
+  left: 120rpx;
   right: 0;
   bottom: 0;
   height: 1px;
 }
 .row-divider-wide {
-  left: 34px;
+  left: 76px;
 }
-/* 时长右对齐：音乐列表通用范式，文件大小不再占用行空间 */
-/* 行尾三点：单曲菜单（播放/移除）；选择态隐藏只留勾选框 */
 .cover {
   width: 80rpx;
   height: 80rpx;
@@ -1301,19 +1168,13 @@ onUnmounted(retirePage);
   margin-right: 12px;
 }
 .name {
-  font-size: 28rpx;
   font-weight: 500;
-}
-.name-wide {
-  font-size: 16px;
 }
 .meta {
   margin-top: 6rpx;
-  font-size: 23rpx;
 }
 .meta-wide {
   margin-top: 4px;
-  font-size: 13px;
 }
 .foot-space {
   height: 210rpx;
@@ -1323,9 +1184,6 @@ onUnmounted(retirePage);
   height: 120px;
 }
 
-.empty-item {
-  height: auto;
-}
 /* 一行两个 cell：宽度全部由脚本算好内联下发（禁 max-width:100%） */
 .pair {
   flex-direction: column;
@@ -1341,214 +1199,36 @@ onUnmounted(retirePage);
   flex-direction: column;
 }
 
-/* ===== 分类页签 / 搜索行 / 统计行 / 播放全部行 ===== */
-/* 页签组：页签行左侧的分类胶囊组（无外框，参照系统播放器本地页） */
-.seg-row {
-  flex: 1;
-  min-width: 0;
-  flex-direction: row;
-  align-items: center;
-}
 .view-segments {
   flex: 1;
+  min-width: 0;
 }
-/* 搜索行：点标题行放大镜展开/收起 */
-.search-row {
-  flex-direction: row;
-  margin-top: 16rpx;
-}
-.search-row-wide {
-  margin-top: 10px;
-}
-/* 播放全部行：固定行高；选择态左侧「已选 N 首」、右侧「全选/删除」等高替换 */
 .all-line {
   flex-direction: row;
+  flex-wrap: wrap;
+  flex-shrink: 0;
   align-items: center;
-  justify-content: space-between;
-  height: 84rpx;
+  min-height: 96rpx;
+  padding-left: 8rpx;
 }
 .all-line-wide {
-  height: 50px;
+  min-height: 60px;
+  padding-left: 6px;
 }
-.all-left {
-  flex-direction: row;
-  align-items: center;
-}
-.all-play-chip {
-  width: 56rpx;
-  height: 56rpx;
-  border-radius: 28rpx;
-  margin-right: 14rpx;
-  align-items: center;
-  justify-content: center;
-}
-.all-play-chip-wide {
-  width: 36px;
-  height: 36px;
-  border-radius: 18px;
-  margin-right: 10px;
-}
-.all-text {
-  font-size: 28rpx;
-  font-weight: 600;
-}
-.all-text-wide {
-  font-size: 16px;
-}
-.all-count {
-  margin-left: 8rpx;
-  font-size: 24rpx;
-}
-.all-count-wide {
-  margin-left: 6px;
-  font-size: 13px;
-}
-/* 排序方向按钮：无边框图标钮，点击在升/降序间切换；选排序字段走三点菜单 */
-.sort-act {
-  align-items: center;
-  justify-content: center;
-  padding: 12rpx;
-}
-.sort-act-wide {
-  padding: 8px;
-}
-.line-right {
-  flex-direction: row;
-  align-items: center;
-}
-.select-cancel {
-  padding: 10rpx 18rpx;
-}
-.select-cancel-wide {
-  padding: 6px 12px;
-}
-.select-cancel-text {
-  font-size: 24rpx;
-  font-weight: 600;
-}
-.select-cancel-text-wide {
-  font-size: 13px;
-}
-.search-field {
-  flex-direction: row;
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-  margin-right: 14rpx;
-  padding: 10rpx 18rpx;
-  border-radius: 30rpx;
-}
-.search-field-wide {
-  margin-right: 10px;
-  padding: 6px 12px;
-  border-radius: 16px;
-}
-.search-input {
-  flex: 1;
-  min-width: 0;
-  margin-left: 12rpx;
-  font-size: 26rpx;
-  height: 40rpx;
-}
-.search-input-wide {
-  margin-left: 8px;
-  font-size: 14px;
-  height: 22px;
-}
-.search-ph { color: #969dad; font-size: 26rpx; }
-.search-ph-wide { color: #969dad; font-size: 14px; }
-.manage-btn {
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-  margin-left: 14rpx;
-  padding: 10rpx 18rpx;
-  border-radius: 30rpx;
-  border-width: 1px; border-style: solid;
-}
-.manage-btn-wide {
-  margin-left: 8px;
-  padding: 6px 12px;
-  border-radius: 16px;
-}
-.manage-btn-text {
-  margin-left: 6rpx;
-  font-size: 24rpx;
-  font-weight: 500;
-}
-.manage-btn-text-wide {
-  margin-left: 4px;
-  font-size: 13px;
+.selection-count {
+  flex-grow: 1;
+  margin-right: 8rpx;
 }
 .group-head {
   margin-top: 20rpx;
   padding: 6rpx 10rpx;
-  font-size: 24rpx;
   font-weight: 600;
 }
 .group-head-wide {
   margin-top: 12px;
   padding: 4px 8px;
-  font-size: 13px;
 }
 
-/* ===== 三点下拉菜单：透明遮罩收起点击，面板浮在标题行下方右侧 ===== */
-.menu-mask {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  bottom: 0;
-}
-.menu-panel {
-  position: absolute;
-  top: 100rpx;
-  right: 24rpx;
-  width: 340rpx;
-  border-radius: 20rpx;
-  overflow: hidden;
-}
-.menu-panel-wide {
-  top: 64px;
-  right: 20px;
-  width: 220px;
-  border-radius: 12px;
-}
-.menu-content { padding: 10rpx 0; }
-.menu-content-wide { padding: 6px 0; }
-.menu-item {
-  flex-direction: row;
-  align-items: center;
-  padding: 22rpx 26rpx;
-}
-.menu-item-wide {
-  padding: 12px 16px;
-}
-.menu-item-text {
-  margin-left: 16rpx;
-  font-size: 26rpx;
-}
-.menu-item-text-wide {
-  margin-left: 10px;
-  font-size: 14px;
-}
-
-/* ===== 空状态 / 扫描中 ===== */
-.empty {
-  flex: 1;
-  padding-top: 200rpx;
-  align-items: center;
-}
-.empty-text {
-  margin-top: 30rpx;
-  font-size: 30rpx;
-  font-weight: 700;
-}
-.empty-sub {
-  margin-top: 12rpx;
-  font-size: 24rpx;
-  text-align: center;
-}
 /* 扫描中：顶部一行状态 + 歌曲行骨架（骨架行自带 128rpx/82px 行高与内边距） */
 .scanning {
   flex: 1;
