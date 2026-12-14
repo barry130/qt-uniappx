@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import { read, load, host, deferred, drain, noop, UTSJSONObject } from "./check-source-auth-session.mjs";
 import { preprocessPlatform } from "./platform-preprocess.mjs";
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import { tvScriptFixture } from "./tv-script-fixture.mjs";
+import { createLocalTrackSearch } from "../services/local-track-search.ts";
 
 let passed = 0;
 async function check(name, test) { await test(); passed++; console.log("  ok " + name); }
@@ -175,7 +176,7 @@ await check("late iOS permission results cannot overwrite a newer refresh or rev
 function localPage() {
   const b = host(), imports = [], scans = [];
   const ui = tvScriptFixture({ ...b.vue, uni: b.uni });
-  const scope = { ...b.vue, ...ui, ref, computed, watch, nextTick, uni: b.uni };
+  const scope = { ...b.vue, ...ui, ref, shallowRef, computed, watch, nextTick, uni: b.uni };
   const metrics = load(read("uni_modules/qt-ui/composables/qt-song-row-metrics.ts"),
     ["qtLocalRowHeightPx", "qtLocalRowStyle"], {
       ...scope, ...load(read("uni_modules/qt-ui/composables/qt-tv-tokens.ts"), ["QT_TV_TOKENS"]),
@@ -185,8 +186,8 @@ function localPage() {
   });
   const api = load(read("pages/local/index.uvue"), ["importFiles", "startScan", "allItems", "scanning", "viewMode"],
     { ...scope, ...metrics, ...list, useThemeStore: () => ({ skin: {} }),
-      usePlayerStore: () => ({ current: null }), useQtSongColumns: () => ({ twoColumn: ref(false), cellStyle: "", rightCellStyle: "" }),
-      supportsLocalAudioImport: () => true, importLocalAudio: () => { const d = deferred(); imports.push(d); return d.promise; },
+      createLocalTrackSearch, usePlayerStore: () => ({ current: null }), useQtSongColumns: () => ({ twoColumn: ref(false), cellStyle: "", rightCellStyle: "" }),
+      supportsLocalAudioImport: () => true, isHarmonyOs: () => false, importLocalAudio: () => { const d = deferred(); imports.push(d); return d.promise; },
       scanLocalAudio: cb => scans.push(cb), qtTrackPage: noop,
     });
   return { ...b, api, imports, scans };

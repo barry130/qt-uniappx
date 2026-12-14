@@ -17,7 +17,7 @@ function preferences(initial = '') {
   return { ...boundary, api };
 }
 
-function musicRuntime({ legacy = false, installed = true, initial = '' } = {}) {
+function musicRuntime({ legacy = false, installed = true, initial = '', result = null } = {}) {
   const b = preferences(initial);
   const state = { calls: [], restoreCalls: 0, packageReads: 0, httpCalls: [] };
   const song = { id: 'owned-song', name: 'Owned song', singer: 'Fixture singer',
@@ -26,6 +26,7 @@ function musicRuntime({ legacy = false, installed = true, initial = '' } = {}) {
   const invokeSource = async (name, text) => {
     const args = JSON.parse(text)[0];
     state.calls.push({ name, args });
+    if (result != null) return JSON.stringify({ list: [result] });
     if (name === 'allHotWords') return JSON.stringify({ list: ['Owned hot word'] });
     if (name === 'searchAll') return JSON.stringify({ batches: [{ source: 'qq', list: [song] }] });
     if (name === 'searchMerged' && legacy) throw new Error('owned old bundle has no searchMerged entry');
@@ -177,6 +178,26 @@ export async function runAggregateChecks() {
     b.api.saveAggregateSources(['qq', 'orphan-pack']);
     assert.deepEqual(plain(await b.music.allSearchBatches('Owned song', 2, 1)), [{ source: 'qq', songs: [expectedSong] }]);
     assert.deepEqual(b.state.calls, [{ name: 'searchAll', args: { keyword: 'Owned song', page: 2, size: 1, sources: ['qq', 'orphan-pack'] } }]);
+  });
+
+  await check('AG-10 source names decode once without changing ids, links or search terms', async () => {
+    const result = { id: 'id&amp;1', platform: 'kw', name: 'Keyshia&nbsp;Cole', singer: 'R&#38;B',
+      album: 'Rock &amp; Roll &#x1F3B5;', artist: 'A&#160;B &amp;lt; &unknown;', picUrl: 'https://img.invalid/?x=1&amp;y=2' };
+    const { music, state } = musicRuntime({ result });
+    const keyword = 'Love &amp; More';
+    const [artist] = await music.searchArtists(keyword, 'kw');
+    const [track] = await music.search(keyword, 'kw');
+    const [album] = await music.searchAlbums(keyword, 'kw');
+    const [playlist] = await music.searchPlaylists(keyword, 'kw');
+    for (const entry of [artist, track, album, playlist]) {
+      assert.equal(entry.name, 'Keyshia Cole');
+      assert.equal(entry.id, result.id);
+      assert.equal(entry.picUrl, result.picUrl);
+    }
+    assert.equal(track.singer, 'R&B');
+    assert.equal(track.album, 'Rock & Roll 🎵');
+    assert.equal(album.artist, 'A B &lt; &unknown;');
+    assert.ok(state.calls.every(call => call.args.keyword === keyword));
   });
 
   console.log('aggregate-sources: ' + passed + ' passed; owned offline seams only');

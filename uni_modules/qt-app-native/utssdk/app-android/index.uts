@@ -43,8 +43,8 @@ import WindowInsetsCompat from "androidx.core.view.WindowInsetsCompat";
 import View from "android.view.View";
 import ViewGroup from "android.view.ViewGroup";
 import WindowInsets from "android.view.WindowInsets";
-import BufferedReader from "java.io.BufferedReader";
-import InputStreamReader from "java.io.InputStreamReader";
+import ByteArrayOutputStream from "java.io.ByteArrayOutputStream";
+import Thread from "java.lang.Thread";
 import OpenableColumns from "android.provider.OpenableColumns";
 import PackageManager from "android.content.pm.PackageManager";
 import DocumentsContract from "android.provider.DocumentsContract";
@@ -919,11 +919,12 @@ export const saveToPublicMedia: SaveToPublicMedia = function (
 };
 
 /** 真正执行 MediaStore 音频扫描（调用前需已具备读取权限） */
-function doScanAudio(): LocalAudioItem[] {
+function doScanAudio(): LocalAudioItem[] | null {
 	const items: LocalAudioItem[] = [];
+	let opened: Cursor | null = null;
 	try {
 		const context = UTSAndroid.getAppContext();
-		if (context == null) return items;
+		if (context == null) return null;
 		// projection 传 null 返回全部列，再用 getColumnIndex 定位（UTSArray 与 Kotlin Array<String> 类型不兼容，不能显式传列数组）
 		//
 		// 这里**故意不做 IS_MUSIC 过滤**：MediaStore 的 is_music 是「目录启发式」的产物，
@@ -940,7 +941,8 @@ function doScanAudio(): LocalAudioItem[] {
 			null,
 			sortOrder
 		);
-		if (cursor == null) return items;
+		if (cursor == null) return null;
+		opened = cursor;
 		const idxId = cursor.getColumnIndex(MediaStore.Audio.Media._ID);
 		const idxTitle = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
 		const idxArtist = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
@@ -995,44 +997,63 @@ function doScanAudio(): LocalAudioItem[] {
 			};
 			items.push(item);
 		}
-		cursor.close();
 	} catch (e) {
 		console.log("[LocalAudio] 扫描失败 " + (e != null ? e.toString() : "unknown"));
+		return null;
+	} finally {
+		opened?.close();
 	}
 	console.log("[LocalAudio] 扫描完成 " + items.length + " 首");
 	return items;
 }
 
-export const scanLocalAudio: ScanLocalAudio = function (onResult: (items: LocalAudioItem[]) => void): void {
+type ScanReply = (items: LocalAudioItem[], status: string) => void;
+const AUDIO_SCAN_REQUEST: Int = 40013;
+let scanReply: ScanReply | null = null;
+
+class ScanTask implements Runnable {
+	private reply: ScanReply;
+	constructor(reply: ScanReply) { this.reply = reply; }
+	override run(): void {
+		const items = doScanAudio();
+		new Handler(Looper.getMainLooper()).post(() => {
+			this.reply(items ?? [], items == null ? "failed" : "ok");
+		});
+	}
+}
+
+const onAudioPermission: (code: Int, permissions: string[], results: number[]) => void = (code: Int, permissions: string[], results: number[]): void => {
+	if (code != AUDIO_SCAN_REQUEST) return;
+	UTSAndroid.offAppActivityRequestPermissionsResult(onAudioPermission);
+	const reply = scanReply;
+	scanReply = null;
+	if (reply == null) return;
+	if (results.length == 0 || results[0] != PackageManager.PERMISSION_GRANTED) reply([], "denied");
+	else new Thread(new ScanTask(reply)).start();
+};
+
+export const scanLocalAudio: ScanLocalAudio = function (onResult: ScanReply): void {
 	const activity = UTSAndroid.getUniActivity();
-	if (activity == null) {
-		onResult([]);
+	if (activity == null || scanReply != null) {
+		onResult([], "failed");
 		return;
 	}
-	// targetSdkVersion >= 33 时权限库强制要求 READ_MEDIA_* 细分权限，
-	// 即使设备系统低于 Android 13 也不能传 READ_EXTERNAL_STORAGE（会抛 IllegalArgumentException）
-	// 但 Android 13 以下设备根本没有 READ_MEDIA_AUDIO 这条权限（系统直接拒，扫描永远空），
-	// 所以必须按系统版本分流：33+ 申请 READ_MEDIA_AUDIO，32- 申请 READ_EXTERNAL_STORAGE
-	// （manifest 已按 AOSP 建议声明 maxSdkVersion=32）
 	const perms = Build.VERSION.SDK_INT >= 33
 		? ["android.permission.READ_MEDIA_AUDIO"]
 		: ["android.permission.READ_EXTERNAL_STORAGE"];
-	if (UTSAndroid.checkSystemPermissionGranted(activity, perms)) {
-		onResult(doScanAudio());
-		return;
-	}
 	try {
-		UTSAndroid.requestSystemPermission(activity, perms, function (allRight: boolean, granted: string[]) {
-			console.log("[LocalAudio] 音频权限申请结果 " + allRight);
-			onResult(allRight ? doScanAudio() : []);
-		}, function (doNotAskAgain: boolean, granted: string[]) {
-			console.log("[LocalAudio] 音频权限被拒 doNotAskAgain=" + doNotAskAgain);
-			onResult([]);
-		});
+		if (ContextCompat.checkSelfPermission(activity, perms[0]) == PackageManager.PERMISSION_GRANTED) {
+			new Thread(new ScanTask(onResult)).start();
+			return;
+		}
+		scanReply = onResult;
+		UTSAndroid.onAppActivityRequestPermissionsResult(onAudioPermission);
+		activity.requestPermissions(perms.toKotlinList().toTypedArray(), AUDIO_SCAN_REQUEST);
 	} catch (e) {
-		// 权限框架异常时也必须回调，避免页面停留在“扫描中”
+		scanReply = null;
+		UTSAndroid.offAppActivityRequestPermissionsResult(onAudioPermission);
 		console.log("[LocalAudio] 音频权限申请异常 " + (e != null ? e.toString() : "unknown"));
-		onResult([]);
+		onResult([], "failed");
 	}
 };
 
@@ -1207,6 +1228,61 @@ let pickJsFileCallback: ((result: PickFileResult) => void) | null = null;
 /** onAppActivityResult 只注册一次 */
 let pickJsFileListenerReady = false;
 
+function readPackDocument(uri: Uri): PickFileResult {
+	let name = "";
+	try {
+		const context = UTSAndroid.getAppContext();
+		if (context == null) throw new Error("应用未就绪");
+		const resolver = context.getContentResolver();
+		const cursor = resolver.query(uri, null, null, null, null);
+		try {
+			if (cursor != null && cursor.moveToFirst()) {
+				const index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+				if (index >= 0) name = cursor.getString(index) ?? "";
+			}
+		} finally {
+			cursor?.close();
+		}
+		if (!name.toLowerCase().endsWith(".js") || name.length <= 3) {
+			return { ok: false, name: name, content: "", message: "请选择 .js 格式的音源文件" } as PickFileResult;
+		}
+		const input = resolver.openInputStream(uri);
+		if (input == null) throw new Error("无法打开文件");
+		try {
+			const bytes = new ByteArrayOutputStream();
+			const buffer = new ByteArray(8192);
+			let count = input.read(buffer);
+			while (count > 0) {
+				if (bytes.size() + count > 16777216) {
+					return { ok: false, name: name, content: "", message: "请选择不超过 16 MB 的音源文件" } as PickFileResult;
+				}
+				bytes.write(buffer, 0, count);
+				count = input.read(buffer);
+			}
+			if (bytes.size() == 0) return { ok: false, name: name, content: "", message: "文件内容为空" } as PickFileResult;
+			return { ok: true, name: name, content: bytes.toString("UTF-8"), message: "" } as PickFileResult;
+		} finally {
+			input.close();
+		}
+	} catch (e) {
+		console.log("[AppNative] 音源文件读取失败 " + e);
+		return { ok: false, name: name, content: "", message: "无法读取文件，请重新选择" } as PickFileResult;
+	}
+}
+
+class ReadPackTask implements Runnable {
+	private uri: Uri;
+	private reply: (result: PickFileResult) => void;
+	constructor(uri: Uri, reply: (result: PickFileResult) => void) {
+		this.uri = uri;
+		this.reply = reply;
+	}
+	override run(): void {
+		const result = readPackDocument(this.uri);
+		new Handler(Looper.getMainLooper()).post(() => { this.reply(result); });
+	}
+}
+
 /**
  * 打开系统文件选择器（ACTION_OPEN_DOCUMENT），选中后经 contentResolver 读回
  * UTF-8 全文。选择器只接受 JavaScript MIME，读取前还须校验显示名以 .js 结尾，
@@ -1237,52 +1313,7 @@ export const pickJsFile: PickJsFile = function (onResult: (result: PickFileResul
 				cb({ ok: false, name: "", content: "", message: "未选择文件" } as PickFileResult);
 				return;
 			}
-			try {
-				const resolver = activity.getContentResolver();
-				// 显示名用于后缀校验，无法确认类型时不读取。
-				let name = "";
-				try {
-					const cursor = resolver.query(uri, null, null, null, null);
-					if (cursor != null && cursor.moveToFirst()) {
-						const idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-						if (idx >= 0) name = cursor.getString(idx);
-					}
-					if (cursor != null) cursor.close();
-				} catch (e) {
-					// 静默：读显示名失败由下面后缀校验兜底拒绝
-				}
-				if (!name.toLowerCase().endsWith(".js") || name.length <= 3) {
-					cb({ ok: false, name: name, content: "", message: "请选择 .js 格式的音源文件" } as PickFileResult);
-					return;
-				}
-				const reader = new BufferedReader(new InputStreamReader(resolver.openInputStream(uri), "UTF-8"));
-				let text = "";
-				let overflow = false;
-				while (true) {
-					const line = reader.readLine();
-					if (line == null) break;
-					text += line;
-					text += "\n";
-					// 防御：音源包撑死几 MB，超 16MB 当作选错文件直接放弃
-					if (text.length > 16 * 1024 * 1024) {
-						overflow = true;
-						break;
-					}
-				}
-				reader.close();
-				if (overflow) {
-					cb({ ok: false, name: name, content: "", message: "文件过大（超过 16MB），不是音源包" } as PickFileResult);
-					return;
-				}
-				if (text.length == 0) {
-					cb({ ok: false, name: name, content: "", message: "文件内容为空" } as PickFileResult);
-					return;
-				}
-				cb({ ok: true, name: name, content: text, message: "" } as PickFileResult);
-			} catch (e) {
-				console.log("[AppNative] pickJsFile read error " + (e != null ? e.toString() : "unknown"));
-				cb({ ok: false, name: "", content: "", message: "读取文件失败" } as PickFileResult);
-			}
+			new Thread(new ReadPackTask(uri, cb)).start();
 		});
 	}
 	try {

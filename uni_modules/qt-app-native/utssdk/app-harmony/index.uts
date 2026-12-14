@@ -497,14 +497,113 @@ export function openAppDetailsSettings(): boolean {
 
 // ==================== 本地音频 ====================
 
-/** 扫描本地音频：鸿蒙第一轮不实现，回调空列表（调用方据此显示「无本地音乐」） */
-export function scanLocalAudio(onResult: (items: LocalAudioItem[]) => void): void {
-  onResult([] as LocalAudioItem[]);
+function importedAudioDir(): string {
+  const context = UTSHarmony.getUIAbilityContext() as common.UIAbilityContext;
+  if (context == null || context.filesDir.length == 0) throw new Error('无法读取应用目录');
+  return context.filesDir + '/QtImportedAudio';
 }
 
-/** 删除本地媒体：恒全部失败（无本地库可删） */
+function validAudioName(name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0 || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\u0000') >= 0) return false;
+  const extensions = ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus', 'amr', 'mp4'];
+  return extensions.indexOf(name.substring(dot + 1).toLowerCase()) >= 0;
+}
+
+async function copySelectedAudio(uris: string[]): Promise<number> {
+  const directory = importedAudioDir();
+  if (!fileIo.accessSync(directory)) fileIo.mkdirSync(directory, true);
+  let count = 0;
+  for (const uri of uris) {
+    try {
+      const name = decodeURIComponent(uri.substring(uri.lastIndexOf('/') + 1));
+      if (!validAudioName(name)) continue;
+      const destination = directory + '/' + name;
+      if (fileIo.accessSync(destination)) continue;
+      const temporary = destination + '.part';
+      try {
+        await fileIo.copyFile(uri, temporary);
+        const info = await fileIo.stat(temporary);
+        if (!info.isFile() || info.size <= 0) throw new Error('音频文件为空');
+        fileIo.renameSync(temporary, destination);
+        count++;
+      } finally {
+        if (fileIo.accessSync(temporary)) fileIo.unlinkSync(temporary);
+      }
+    } catch (error) {
+      console.log('[LocalAudio] 单个文件导入失败');
+    }
+  }
+  return count;
+}
+
+export function importLocalAudio(onResult: (count: number, message: string) => void): void {
+  try {
+    const context = UTSHarmony.getUIAbilityContext() as common.UIAbilityContext;
+    const options: picker.DocumentSelectOptions = { maxSelectNumber: 100, selectMode: picker.DocumentSelectMode.FILE };
+    const chooser = new picker.DocumentViewPicker(context);
+    chooser.select(options).then((uris: string[]) => {
+      if (uris.length == 0) {
+        onResult(0, '已取消选择');
+        return;
+      }
+      copySelectedAudio(uris).then((count: number) => {
+        const skipped = uris.length - count;
+        onResult(count, skipped > 0 ? '跳过 ' + skipped + ' 个同名、不支持或无法读取的文件' : '');
+      }).catch((error: BusinessError) => {
+        onResult(0, '导入失败，请检查存储空间');
+      });
+    }).catch((error: BusinessError) => {
+      onResult(0, error.code == 13900042 || error.code == 13900020 ? '已取消选择' : '无法选择音频文件');
+    });
+  } catch (error) {
+    onResult(0, '无法打开文件选择器');
+  }
+}
+
+async function readImportedAudio(): Promise<LocalAudioItem[]> {
+  const directory = importedAudioDir();
+  const items: LocalAudioItem[] = [];
+  if (!fileIo.accessSync(directory)) return items;
+  const names = await fileIo.listFile(directory);
+  for (const name of names) {
+    if (!validAudioName(name)) continue;
+    const path = directory + '/' + name;
+    const info = await fileIo.stat(path);
+    if (!info.isFile() || info.size <= 0) continue;
+    const stem = name.substring(0, name.lastIndexOf('.'));
+    const split = stem.indexOf(' - ');
+    items.push({
+      id: 'import:' + name, path: path, uri: 'file://' + path,
+      title: split > 0 ? stem.substring(split + 3) : stem,
+      singer: split > 0 ? stem.substring(0, split) : '', album: '',
+      duration: 0, size: info.size, mtime: info.mtime, isMusic: 1,
+    } as LocalAudioItem);
+  }
+  return items;
+}
+
+export function scanLocalAudio(onResult: (items: LocalAudioItem[], status: string) => void): void {
+  readImportedAudio().then((items: LocalAudioItem[]) => {
+    onResult(items, 'ok');
+  }).catch((error: BusinessError) => {
+    onResult([] as LocalAudioItem[], 'failed');
+  });
+}
+
 export function deleteLocalMedia(items: LocalAudioItem[]): DeleteLocalMediaResult {
-  return { deleted: 0, pending: 0, failed: items.length } as DeleteLocalMediaResult;
+  let deleted = 0;
+  for (const item of items) {
+    try {
+      const prefix = importedAudioDir() + '/';
+      if (!item.path.startsWith(prefix) || !validAudioName(item.path.substring(prefix.length))) continue;
+      fileIo.unlinkSync(item.path);
+      deleted++;
+    } catch (error) {
+      console.log('[LocalAudio] 删除导入副本失败');
+    }
+  }
+  return { deleted: deleted, pending: 0, failed: items.length - deleted } as DeleteLocalMediaResult;
 }
 
 /**

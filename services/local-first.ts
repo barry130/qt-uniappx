@@ -274,12 +274,6 @@ function localItemToSong(item: LocalAudioItem): Song {
  * 全本地查询（+下载成品一次异步 stat），无网络。
  */
 export async function localFileFor(song: Song, rejectedPath = ""): Promise<string | null> {
-  const explicit = song.url ?? "";
-  if (explicit != rejectedPath && isLocalAudioPath(explicit)) {
-    try { if (localAudioReadable(explicit)) return explicit; } catch (_) {
-      // 静默：失效路径继续查询下载记录与曲库。
-    }
-  }
   return new LocalAudioLookup().find(song, rejectedPath);
 }
 
@@ -306,7 +300,10 @@ export class LocalAudioLookup {
   private candidates = new Map<string, Song[]>();
   private available = new Map<string, boolean>();
 
-  constructor() {
+  private indexed = false;
+
+  private ensureIndex(): void {
+    if (this.indexed) return;
     const downloads = useDownloadsStore().items;
     for (let i = 0; i < downloads.length; i++) {
       const item = downloads[i];
@@ -319,6 +316,7 @@ export class LocalAudioLookup {
       if (item == null || !isLocalAudioPath(item.uri)) continue;
       this.add(localItemToSong(item), item.uri);
     }
+    this.indexed = true;
   }
 
   private add(song: Song, path: string): void {
@@ -357,6 +355,7 @@ export class LocalAudioLookup {
   find(song: Song, rejectedPath = ""): string | null {
     const explicit = song.url ?? "";
     if (this.usable(explicit, rejectedPath)) return explicit;
+    this.ensureIndex();
     const paths = this.exact.get(song.platform + ":" + song.id) ?? [];
     for (let i = 0; i < paths.length; i++) if (this.usable(paths[i], rejectedPath)) return paths[i];
     const title = normalizeForMatch(song.name);
