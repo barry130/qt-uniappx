@@ -62,7 +62,9 @@ async function formFixture({ width = 1280, height = 720, savedMode = 'tv', initi
         preprocessResampleMono16k:() => new Uint8Array(0),
         asrEngineSupported:() => false, asrStartStream:() => false, asrStartPlaybackStream:() => false,
         asrStopStream:() => false, asrStreamActive:() => false, asrModelFilesReady:() => false,
-        asrAcceptPcmFrame:() => false, ensureDir:() => false, renameFile:() => false, fileSha256B64:() => '' },
+        asrAcceptPcmFrame:() => false, ensureDir:() => false, renameFile:() => false, fileSha256B64:() => '',
+        styleAnalysisSupported:() => false, styleModelFilesReady:() => false, styleAnalysisActive:() => false,
+        startPlaybackStyleAnalysis:() => false, stopPlaybackStyleAnalysis:noop },
       'services/tv-platform':{ tvReadDevice:() => ({ television:false, nativeAvailable:false }), tvStartRemote:noop, tvSetRemoteState:noop, tvStopRemote:noop,
         tvCollect:collect, tvHighlight:(...args) => highlights.push(args), tvActivate:(id, action) => {
           activations.push([id, action]); const target = candidates.get(id);
@@ -97,7 +99,7 @@ async function formFixture({ width = 1280, height = 720, savedMode = 'tv', initi
   // fixture supplies only its native UniElement.animate return interface.
   const animations = [], Loading = b.load('uni_modules/qt-ui/components/qt-loading/qt-loading.uvue').default;
   function attachAnimate(root) {
-    for (const node of walk(root)) if (!node.animate) node.animate = (keyframes, options) => {
+    for (const node of walk(root)) if (classes(node).includes('qt-loading-img')) node.animate = (keyframes, options) => {
       const receipt = { node, keyframes, options, cancelled:0 }; animations.push(receipt);
       return { cancel:() => { receipt.cancelled++; } };
     };

@@ -65,6 +65,13 @@ function realPlayerModules(b) {
     'services/action-sheet': b.action, 'stores/downloads': { useDownloadsStore: () => ({ items: [], downloadQuality: '320', restore: noop }) },
     'uni_modules/qt-js-engine': native, 'uni_modules/qt-app-native': native,
     'uni_modules/qt-audio-player': new Proxy({}, { get: () => noop }),
+    'uni_modules/qt-audio-recognition': {
+      asrEngineSupported: () => false, asrModelFilesReady: () => false, asrStreamActive: () => false,
+      micCaptureSupported: () => false, micTapActive: () => false, asrStopStream: noop,
+      styleAnalysisSupported: () => false, styleModelFilesReady: () => false, styleAnalysisActive: () => false,
+      startPlaybackStyleAnalysis: () => false, stopPlaybackStyleAnalysis: noop,
+      ensureDir: () => false, renameFile: () => false, fileSha256B64: () => '',
+    },
   };
   function load(request, from = resolve(ROOT, 'fixture.ts')) {
     if (request === 'vue') return Vue;
@@ -433,10 +440,13 @@ async function queueRemovalCase() {
     player.queue = [song('clear')]; player.current = player.queue[0]; await b.flush();
     await b.dispatch(b.byClass('qpq-action').find(node => node.props.id === 'qpq-clear'));
     assert.equal(player.current.id, 'clear', 'opening management does not stop playback');
+    const overlays = b.load('uni_modules/qt-ui/stores/sheet-visibility.ts').qtSheetOverlayCount();
+    assert.equal(overlays.value, 2, 'anchored queue and its management sheet both cover floating controls');
     assert.equal(b.css(b.byClass('qpq-mask')[0])['z-index'], '998', 'queue yields the layer to the shared action sheet');
     b.tv.qtTvDispatchRemote({ key: 'back', action: 'down', repeat: 0 }); await b.flush();
     assert.equal(b.byClass('as-content').length, 0, 'remote Back dismisses the action sheet first');
     assert.equal(b.byClass('qpq-mask').length, 1, 'remote Back preserves the queue underneath');
+    assert.equal(overlays.value, 1, 'the return-to-top button stays hidden behind the queue');
     assert.equal(b.css(b.byClass('qpq-mask')[0])['z-index'], '1400', 'dismissal restores the queue layer');
     assert.equal(player.current.id, 'clear'); assert.equal(b.tv.qtTvHasModal(), true);
     await b.dispatch(b.byClass('qpq-action').find(node => node.props.id === 'qpq-clear'));

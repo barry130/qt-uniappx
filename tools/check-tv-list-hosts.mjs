@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import * as Vue from 'vue';
 import * as Pinia from 'pinia';
+import * as Pinyin from 'pinyin-pro';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve, relative } from 'node:path';
 import vm from 'node:vm';
@@ -46,7 +47,8 @@ function platformSource(text, platform) {
   assert.equal(stack.length, 0); return lines.join('\n');
 }
 function node(tag, text = '') {
-  return { tag, tagName:tag.toUpperCase(), text, props:{}, children:[], parent:null, listeners:{},
+  return { tag, tagName:tag.toUpperCase(), text, props:{}, style:{ display:'' }, children:[], parent:null, listeners:{},
+    animate() { return { cancel:noop }; },
     addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
     removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] ?? []).filter(item => item !== fn); },
     dispatchEvent(event) { (this.listeners[event.type] ?? []).forEach(fn => fn(event)); },
@@ -153,6 +155,8 @@ export async function tvListHostFixture({ width = 1280, height = 720, platform =
     'uni_modules/qt-audio-recognition': {
       asrEngineSupported: () => false, asrModelFilesReady: () => false, asrStreamActive: () => false,
       micCaptureSupported: () => false, micTapActive: () => false, asrStopStream: noop,
+      styleAnalysisSupported: () => false, styleModelFilesReady: () => false, styleAnalysisActive: () => false,
+      startPlaybackStyleAnalysis: () => false, stopPlaybackStyleAnalysis: noop,
     },
     ...boundaryOverrides,
   };
@@ -168,6 +172,7 @@ export async function tvListHostFixture({ width = 1280, height = 720, platform =
   function load(request, from = resolve(ROOT, 'fixture.ts')) {
     if (request === 'vue') return fixtureVue;
     if (request === 'pinia') return Pinia;
+    if (request === 'pinyin-pro') return Pinyin;
     if (request === '@dcloudio/uni-app') return Object.fromEntries(Object.entries(lifecycle).map(([key, callbacks]) => [
       'on' + key[0].toUpperCase() + key.slice(1), fn => { callbacks.push(fn); if (key === 'load') fn(routeOptions); } ]));
     if (request === '@/uni_modules/qt-audio-player') return nativeAudio ?? native;
@@ -338,9 +343,12 @@ async function publicSortFocusCase(page, sameReference = false) {
     assert.equal(b.player.playbackRevision() - before, 1, 'one native remote OK requests one real play');
   } finally { await b.close(); }
 }
-async function publicSelection(b) {
+async function enterBatch(b) {
   const enter = b.byClass('song-list-select')[0] ?? b.byClass('head-batch')[0] ?? b.byClass('whero-act').find(n => textOf(n) === '批量') ?? b.button('批量');
   await b.dispatch(enter); assert.equal(b.byClass('lite-actions').length, 0, 'batch state hides row actions');
+}
+async function publicSelection(b) {
+  await enterBatch(b);
   const before = b.player.playbackRevision(); await b.dispatch(b.byClass('lite-row').at(-1));
   assert.equal(b.player.playbackRevision(), before, 'batch selection remains separate from playback');
   assert.match(b.text(), /已选\s*1/, 'one bubbling click selects once');
@@ -355,15 +363,138 @@ async function publicFilterSort(b, { outerClass = 'song-item', count = 3, artist
   await b.dispatch(input, 'input', { value:'末项 验证歌手' });
   assert.equal(rows(b, outerClass).length, 1, 'real track search preserves multi-word AND');
   assert.ok(textOf(rows(b, outerClass)[0]).includes('末项'));
+  if (outerClass === 'rc-item') assert.ok(b.button('播放 1 首'));
   assert.notEqual(list.props['scroll-top'], before, 'filter change issues native scroll-top transition before replacing rows');
   await b.dispatch(b.byClass(artist ? 'search-clear' : 'track-search-clear')[0]);
   geometry(b, outerClass, 76, count); identities(b, outerClass);
-  if (artist) { await b.dispatch(b.byClass('whero-tool')[1]); await b.dispatch(b.option('更改歌曲排序方式')); }
-  else await b.dispatch(b.button('排序'));
+  if (artist) {
+    const trigger = b.byClass('whero-tool')[1];
+    b.byClass('page')[0].getBoundingClientRect = () => ({ left:208, top:40, right:1208, bottom:640, width:1000, height:600 });
+    trigger.getBoundingClientRect = () => ({ left:430, top:420, right:470, bottom:460, width:40, height:40 });
+    await b.dispatch(trigger);
+    const panel = () => b.css(b.byClass('menu-panel-wide')[0]);
+    assert.equal(panel().right, '738px');
+    assert.equal(panel().top, '426px');
+    assert.equal(b.css(b.byClass('qps-viewport')[0]).height, '68px');
+    await b.dispatch(b.byClass('menu-mask')[0]);
+    trigger.getBoundingClientRect = () => ({ left:430, top:580, right:470, bottom:620, width:40, height:40 });
+    await b.dispatch(trigger);
+    assert.equal(panel().bottom, '66px');
+    assert.equal(panel().top, undefined);
+    await b.dispatch(b.option('更改歌曲排序方式'));
+  } else await b.dispatch(b.button('排序'));
   await b.dispatch(b.option('按歌曲名')); await b.dispatch(b.option('倒序'));
   geometry(b, outerClass, 76, count); identities(b, outerClass);
-  await b.dispatch(b.option('按歌曲名')); await b.dispatch(b.byClass('qs-close').at(-1));
+  await b.dispatch(b.option('按歌曲名'));
+  assert.equal(b.option('倒序'), undefined, 'tapping the active field restores default order');
+  await b.dispatch(b.byClass('qs-close').at(-1));
   assert.ok(textOf(rows(b, outerClass)[0]).includes('第一出现项'), 'canceling sort restores service order');
+}
+
+async function batchQueueCase() {
+  const data = [track('third', 'C'), track('second', 'B'), track('first', 'A'), track('unselected', 'D')];
+  for (const screen of [{ width:375, height:812, savedMode:'touch' }, { width:1280, height:720, savedMode:'tv' }]) {
+    for (const page of ['daily', 'daily-recommend', 'playlist', 'artist']) {
+      const fixture = page === 'daily-recommend' ? await recommendFixture(data, screen)
+        : await listFixture({ ...screen, data, routeOptions:{ id:'test-list', name:'验证列表', platform:'wyy', type:'playlist' },
+          apiOverrides:{ ensureRegistry:async () => {}, clampSearchPageSize:(_source, size) => size,
+            artistSongs:async () => ({ songs:data, picUrl:'', hasMore:false }) } });
+      try {
+        await fixture.mount('pages/' + page + '/index.uvue');
+        fixture.audio.audioPlayer.setGapless(false);
+        await fixture.dispatch(fixture.byClass('lite-row')[1]);
+        const revision = fixture.player.playbackRevision();
+        if (screen.savedMode === 'tv') {
+          if (page === 'artist') {
+            await fixture.dispatch(fixture.byClass('whero-tool')[1]);
+            await fixture.dispatch(fixture.option('更改歌曲排序方式'));
+          } else await fixture.dispatch(fixture.button('排序'));
+          await fixture.dispatch(fixture.option('按歌曲名'));
+          await fixture.dispatch(fixture.byClass('qs-close').at(-1));
+        }
+        await enterBatch(fixture);
+        const enqueue = fixture.button('加入队列');
+        const queue = () => plain(fixture.player.queue.map(song => song.id));
+        await fixture.dispatch(enqueue);
+        assert.deepEqual(queue(), ['second'], page);
+        await fixture.dispatch(fixture.byClass('lite-row')[2]);
+        await fixture.dispatch(fixture.byClass('lite-row')[0]);
+        assert.deepEqual(queue(), ['second'], page + ' checking rows alone leaves the queue unchanged');
+        await fixture.dispatch(enqueue);
+        const expected = screen.savedMode === 'tv' ? ['second', 'first', 'third'] : ['second', 'third', 'first'];
+        assert.deepEqual(queue(), expected, page + ' appends in displayed order');
+        await fixture.dispatch(enqueue);
+        assert.deepEqual(queue(), expected, page + ' skips existing queue entries');
+        assert.equal(fixture.player.current.id, 'second');
+        assert.equal(fixture.player.playbackRevision(), revision);
+      } finally { await fixture.close(); }
+    }
+  }
+}
+
+async function headerMenuCase() {
+  const compact = { width:375, height:812, savedMode:'touch', realFrame:true };
+  const sort = '更改歌曲排序方式';
+  const follow = '跟随原歌单更新';
+  for (const page of ['daily', 'daily-recommend', 'artist', 'playlist', 'local-playlist']) {
+    const local = page === 'local-playlist';
+    const routeOptions = { id:'test-list', name:'验证列表', platform:local ? 'local' : 'wyy', type:'playlist' };
+    const fixture = page === 'daily-recommend' ? await recommendFixture(undefined, compact)
+      : await listFixture({ ...compact, routeOptions, apiOverrides:{ ensureRegistry:async () => {},
+        clampSearchPageSize:(_source, size) => size, artistSongs:async () => ({ songs:[first, last], picUrl:'', hasMore:false }) } });
+    try {
+      if (local) {
+        fixture.player.localPlaylists.push({ ...routeOptions, pid:routeOptions.id });
+        fixture.player.likedSongs.push({ ...first, pids:[routeOptions.id] });
+      }
+      await fixture.mount('pages/' + (local ? 'playlist' : page) + '/index.uvue');
+      const tapMore = () => fixture.dispatch(fixture.byClass('qt-page-frame-action')[1]);
+      await tapMore();
+      assert.deepEqual(fixture.byClass('menu-item').map(textOf), local ? [sort, follow] : [sort], page);
+      assert.equal(fixture.byClass('menu-icon').length, local ? 2 : 1);
+      assert.equal(fixture.byClass('qs-panel').length, 0);
+      assert.equal(fixture.css(fixture.byClass('menu-panel')[0]).top, '0px');
+      const viewport = fixture.byClass('qps-viewport')[0];
+      assert.equal(fixture.css(viewport).height, local ? '98px' : '54px');
+      assert.equal(viewport.props.direction, 'none');
+      await tapMore();
+      assert.equal(fixture.byClass('menu-panel').length, 0);
+      await tapMore();
+      await fixture.dispatch(fixture.byClass('menu-mask')[0]);
+      assert.equal(fixture.byClass('menu-panel').length, 0);
+      await tapMore();
+      await fixture.dispatch(fixture.option(local ? follow : sort));
+      assert.equal(fixture.byClass('menu-panel').length, 0);
+      if (local) assert.match(fixture.toastCalls.at(-1).title, /未关联来源/);
+      else {
+        const selected = () => fixture.byClass('qt-sort-choice').filter(choice =>
+          walk(choice).some(node => hasClass(node, 'qo-label') && fixture.css(node).color === '#d93c43')).map(textOf);
+        const viewportHeight = () => fixture.css(fixture.byClass('qps-viewport')[0]).height;
+        const before = fixture.player.playbackRevision();
+        assert.deepEqual(fixture.byClass('qt-sort-choice').map(textOf), ['默认顺序', '按歌曲名', '按专辑名', '按歌手名']);
+        assert.deepEqual(selected(), ['默认顺序']);
+        assert.equal(viewportHeight(), '120px');
+        await fixture.dispatch(fixture.option('按歌曲名'));
+        assert.deepEqual(selected(), ['按歌曲名', '正序']);
+        assert.equal(viewportHeight(), '181px');
+        await fixture.dispatch(fixture.option('倒序'));
+        await fixture.dispatch(fixture.option('按专辑名'));
+        assert.deepEqual(selected(), ['按专辑名', '倒序']);
+        await fixture.dispatch(fixture.option('默认顺序'));
+        assert.deepEqual(selected(), ['默认顺序']);
+        assert.equal(fixture.option('正序'), undefined);
+        assert.equal(viewportHeight(), '120px');
+        await fixture.dispatch(fixture.option('按歌手名'));
+        assert.deepEqual(selected(), ['按歌手名', '正序']);
+        assert.equal(fixture.player.playbackRevision(), before, 'sorting cannot play a song');
+        await fixture.dispatch(fixture.byClass('qs-close')[0]);
+      }
+      await tapMore();
+      await fixture.dispatch(fixture.byClass('qt-page-frame-action')[0]);
+      assert.equal(fixture.byClass('menu-panel').length, 0);
+      assert.equal(fixture.byClass('qt-page-frame-search-input').length, 1);
+    } finally { await fixture.close(); }
+  }
 }
 
 async function dailyCase() {
@@ -408,11 +539,33 @@ async function dailyCase() {
 }
 
 async function playlistCase() {
+  const replies = [new Error('unavailable'), [first, last], [first], new Error('retry failed'), [first, track('middle'), last]];
+  const partial = await listFixture({ width:360, height:640, savedMode:'touch',
+    routeOptions:{ id:'owned-playlist', platform:'wyy', type:'playlist', name:'验证歌单' },
+    apiOverrides:{ playlist:async () => {
+      const tracks = replies.shift();
+      if (tracks instanceof Error) throw tracks;
+      return { id:'owned-playlist', platform:'wyy', name:'验证歌单', tracks, complete:tracks.length === 3, picUrl:'', playCount:'0' };
+    } },
+  });
+  try {
+    await partial.mount('pages/playlist/index.uvue'); await partial.flush();
+    assert.ok(partial.text().includes('暂时没能加载歌单'));
+    for (const count of [2, 2, 2, 3]) {
+      await partial.dispatch(partial.button('重新加载')); await partial.flush();
+      assert.equal(partial.byClass('song-item').length, count);
+      assert.equal(partial.player.queue.length, 0, 'retry never touches playback');
+      if (count === 2) assert.ok(partial.text().includes('播放 2 首') && partial.text().includes('入队 2 首'));
+    }
+    assert.equal(partial.byClass('playlist-retry').length, 0);
+    assert.ok(partial.text().includes('播放全部'));
+  } finally { await partial.close(); }
   const b = await listFixture({ routeOptions:{ id:'owned-playlist', platform:'wyy', type:'playlist', name:'验证歌单' } });
   try {
     await b.mount('pages/playlist/index.uvue'); await b.flush();
     await b.flush();
     assert.equal(b.network[0].name, 'playlist', 'actual playlist mount loads public network tracks');
+    assert.equal(b.byClass('playlist-retry').length, 0, 'unknown completeness is not a failed response');
     geometry(b, 'song-item', 76);
     const visible = identities(b, 'song-item');
     const before = b.player.playbackRevision();
@@ -421,6 +574,16 @@ async function playlistCase() {
     assert.equal(b.player.current.id, 'last');
     assert.equal(b.player.playbackRevision() - before, 1, 'playlist single click reaches real play once');
     await publicMoreEnqueue(b, visible[0], 'duplicate'); await publicSelection(b); await publicFilterSort(b);
+    const queueBeforeFilter = plain(b.player.queue.map(song => song.id));
+    const revisionBeforeFilter = b.player.playbackRevision();
+    await b.dispatch(b.byClass('track-search-input')[0], 'input', { value:'没有对应的曲目' });
+    assert.equal(rows(b, 'song-item').length, 0);
+    assert.doesNotMatch(b.text(), /播放 0 首|入队 0 首/);
+    await b.dispatch(b.button('清除筛选'));
+    assert.equal(rows(b, 'song-item').length, 3);
+    assert.ok(b.text().includes('播放全部') && b.text().includes('加入队列'));
+    assert.deepEqual(plain(b.player.queue.map(song => song.id)), queueBeforeFilter);
+    assert.equal(b.player.playbackRevision(), revisionBeforeFilter);
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); geometry(b, 'song-item', 91);
     b.tv.qtSetTvMode('touch'); await b.flush();
     for (const host of rows(b, 'song-item')) assert.equal(b.css(host).height, undefined);
@@ -432,9 +595,13 @@ async function playlistCase() {
   finally { await sorted.close(); }
   await publicSortFocusCase('playlist'); await publicSortFocusCase('playlist', true);
 }
+const searchPackages = { 'services/source-bundle-fs':{
+  activeMetaPack:() => ({ id:'owned-meta', versionCode:1 }), activePack:() => null,
+  localState:() => ({ activeMetaId:'owned-meta', activeId:'', packs:[{}] }), ensureLocalStateRestored:async () => {},
+} };
 async function searchCase() {
   const calls = [];
-  const b = await listFixture({ apiOverrides:{
+  const b = await listFixture({ boundaryOverrides:searchPackages, apiOverrides:{
     allHotWords:async () => [], searchPageMaxOf:() => 30,
     search:async (...args) => { calls.push({ name:'search', args }); return [first, second, last]; },
     searchPlaylists:async () => [{ id:'pl', platform:'wyy', name:'结果歌单', picUrl:'', playCount:'0' }],
@@ -476,6 +643,128 @@ async function searchCase() {
     assert.equal(b.player.playbackRevision() - before, 1, 'touch click also plays once');
   } finally { await b.close(); }
 }
+async function searchReturnCase() {
+  const calls = [];
+  const fixture = await listFixture({ width:360, height:640, savedMode:'touch', realFrame:true,
+    boundaryOverrides:searchPackages,
+    apiOverrides:{
+    allHotWords:async () => [], searchPageMaxOf:() => 30,
+    search:async (text, source, kind, page, size) => {
+      calls.push({ text, source, kind, page, size });
+      return Array.from({ length:size }, (_, index) => track('result-' + ((page - 1) * size + index + 1)));
+    },
+    searchPlaylists:async () => [], searchArtists:async () => [], searchAlbums:async () => [],
+  } });
+  const resultList = () => fixture.byClass('results').find(node => node.tag === 'list-view');
+  try {
+    await fixture.mount('pages/search/index.uvue');
+    await fixture.dispatch(fixture.byClass('qt-page-frame-search-input')[0], 'input', { value:'长列表' });
+    await fixture.dispatch(fixture.byClass('qt-page-frame-search-input')[0], 'confirm'); await fixture.flush();
+    await fixture.dispatch(fixture.byClass('seg-item').find(node => textOf(node) === '歌曲'));
+    const list = resultList();
+    for (let page = 0; page < 4 && fixture.byClass('lite-row').length < 66; page++) {
+      await fixture.dispatch(list, 'scrolltolower'); await fixture.flush();
+    }
+    const count = calls.length;
+    fixture.audio.audioPlayer.setGapless(false);
+    await fixture.dispatch(fixture.byClass('lite-row')[0]);
+    await fixture.dispatch(list, 'scroll', { scrollTop:4012 });
+    const command = list.props['scroll-top'];
+    const target = fixture.byClass('lite-row')[65];
+    await fixture.dispatch(target);
+    assert.equal(fixture.player.current.id, 'result-66');
+    assert.deepEqual(plain(fixture.player.queue.map(song => song.id)), ['result-1', 'result-66']);
+    for (const hide of fixture.lifecycle.hide) await hide();
+    await fixture.dispatch(list, 'scrolltolower'); await fixture.flush();
+    assert.equal(calls.length, count);
+    for (const show of fixture.lifecycle.show) await show();
+    await fixture.flush();
+    assert.equal(calls.length, count);
+    assert.equal(fixture.byClass('qt-page-frame-search-input')[0].props.value, '长列表');
+    assert.equal(resultList(), list);
+    assert.equal(list.props['scroll-top'], command);
+    assert.equal(fixture.byClass('lite-row')[65], target);
+    await fixture.dispatch(target);
+    assert.equal(fixture.player.queue.length, 2);
+  } finally { await fixture.close(); }
+}
+async function searchNetworkCase() {
+  const calls = [], pending = [];
+  const albumCalls = [];
+  let networkChanged;
+  const fixture = await listFixture({ width:360, height:640, savedMode:'touch', realFrame:true,
+    boundaryOverrides:searchPackages,
+    sdkOverrides:{ onNetworkStatusChange:callback => { networkChanged = callback; } },
+    apiOverrides:{
+      allHotWords:async () => [], searchPageMaxOf:() => 30,
+      search:(text, source, kind, page) => new Promise((resolve, reject) => {
+        calls.push([text, source, page]); pending.push({ resolve, reject });
+      }),
+      searchPlaylists:async () => [], searchArtists:async () => [],
+      searchAlbums:async (_text, source) => { albumCalls.push(source); return []; },
+    },
+  });
+  const input = () => fixture.byClass('qt-page-frame-search-input')[0];
+  const connect = async networkType => { networkChanged({ networkType }); await fixture.flush(); };
+  const submit = async text => {
+    await fixture.dispatch(input(), 'input', { value:text });
+    await fixture.dispatch(input(), 'confirm');
+  };
+  const more = () => fixture.dispatch(fixture.byClass('results').find(node => node.tag === 'list-view'), 'scrolltolower');
+  try {
+    await fixture.mount('pages/search/index.uvue');
+    await connect('none'); await submit('弱网');
+    assert.equal(calls.length, 0);
+    assert.match(fixture.text(), /联网后自动重试/);
+    await connect('wifi'); await connect('wifi');
+    assert.equal(calls.length, 1);
+    pending.shift().resolve([track('first')]); await fixture.flush();
+    await fixture.dispatch(fixture.byClass('seg-item').find(node => textOf(node) === '歌曲'));
+    await more(); await connect('none'); await connect('4g');
+    pending.shift().reject(Error('late network error')); await fixture.flush();
+    assert.deepEqual(calls.map(call => call[2]), [1, 2, 2]);
+    assert.equal(fixture.byClass('lite-row').length, 1);
+    pending.shift().resolve([track('second')]); await fixture.flush();
+    assert.equal(fixture.byClass('lite-row').length, 2);
+    await connect('none'); await more(); await connect('wifi');
+    assert.equal(calls.at(-1)[2], 3);
+    const store = fixture.load('stores/source.ts').useSourceStore();
+    for (const source of ['qq', 'kg', 'kw']) {
+      store.setSource(source); fixture.uni.$emit('qt-source-packs-changed'); await fixture.flush();
+    }
+    assert.deepEqual(calls.slice(-3).map(call => call[1]), ['qq','kg','kw']);
+    pending.pop().resolve([track('latest')]); await fixture.flush();
+    for (const task of pending.splice(0)) task.resolve([track('obsolete')]);
+    await fixture.flush(); assert.match(fixture.text(), /latest/); assert.doesNotMatch(fixture.text(), /obsolete/);
+    await fixture.dispatch(input(), 'input', { value:'新草稿' });
+    store.setSource('qq'); fixture.uni.$emit('qt-source-packs-changed'); await fixture.flush();
+    assert.deepEqual(calls.at(-1), ['弱网', 'qq', 1]);
+    assert.equal(input().props.value, '新草稿');
+    await connect('none'); pending.shift().reject(Error('offline during request')); await fixture.flush();
+    assert.match(fixture.text(), /网络未连接/);
+    const draftCalls = calls.length;
+    await connect('wifi'); assert.equal(calls.length, draftCalls);
+    await fixture.dispatch(fixture.byClass('seg-item').find(node => textOf(node) === '专辑'));
+    assert.equal(albumCalls.at(-1), 'qq');
+    const registry = fixture.load('stores/source-registry.ts').useSourceRegistryStore();
+    registry.sources = [{ id:'kw', album:false }];
+    store.setSource('kw'); fixture.uni.$emit('qt-source-packs-changed'); await fixture.flush();
+    assert.equal(calls.length, draftCalls + 1);
+    assert.deepEqual(calls.at(-1), ['弱网', 'kw', 1]);
+    assert.equal(albumCalls.at(-1), 'qq');
+    pending.shift().resolve([track('fallback')]); await fixture.flush();
+    assert.match(fixture.text(), /fallback/);
+    const before = calls.length;
+    await connect('none'); await submit('未完成');
+    await fixture.dispatch(input(), 'input', { value:'新草稿' }); await connect('wifi');
+    assert.equal(calls.length, before);
+    await connect('none'); await submit('已离开');
+    for (const hide of fixture.lifecycle.hide) await hide();
+    await connect('wifi'); assert.equal(calls.length, before);
+    for (const unload of fixture.lifecycle.unload) await unload();
+    await connect('none'); await connect('wifi'); assert.equal(calls.length, before);
+  } finally { await fixture.close(); }
+}
 async function artistCase() {
   const calls = [];
   const b = await listFixture({ routeOptions:{ name:'验证歌手', id:'artist-fixture', platform:'wyy' }, apiOverrides:{
@@ -504,11 +793,77 @@ async function localSortFocusCase() {
     await b.mount('pages/local/index.uvue'); b.audio.audioPlayer.setGapless(false); assert.equal(localRows().length, 4);
     const focused = localRows().find(n => textOf(n).includes('B本地')), originalId = focused.props['data-qt-tv-id'];
     assert.equal(b.tv.qtTvFocus(originalId), true);
-    await b.dispatch(b.byClass('sort-act')[0]); assert.match(textOf(localRows()[0]), /D本地/); b.tv.qtTvRefreshFocus();
+    await b.dispatch(b.byClass('song-list-target')[0]); assert.match(textOf(localRows()[0]), /D本地/); b.tv.qtTvRefreshFocus();
     assert.equal(b.tv.qtTvFocusedId(), originalId, 'pair column/position changes keep the original local song focused');
     assert.match(textOf(walk(b.root).find(n => n.props['data-qt-tv-id'] === originalId)), /B本地/);
     const before = b.player.playbackRevision(); await bridge.ok(); assert.equal(b.player.current.name, 'B本地'); assert.equal(b.player.playbackRevision() - before, 1);
   } finally { await b.close(); }
+}
+async function localScanRecoveryCase(localData) {
+  const scans = [];
+  let settingsVisits = 0;
+  const fixture = await listFixture({ width:360, height:640, savedMode:'touch', realFrame:true, boundaryOverrides:{
+    'uni_modules/qt-app-native':{
+      scanLocalAudio:reply => scans.push(reply),
+      openAppDetailsSettings:() => { settingsVisits++; return true; },
+    },
+  } });
+  const showPage = async () => {
+    for (const show of fixture.lifecycle.show) await show();
+    await fixture.flush();
+  };
+  try {
+    await fixture.mount('pages/local/index.uvue');
+    assert.equal(fixture.byClass('qt-page-frame-action').length, 0);
+    await fixture.dispatch(fixture.button('全盘扫描'));
+    scans.shift()(localData, 'ok'); await fixture.flush();
+    assert.equal(fixture.byClass('litem').length, 3);
+    const bar = walk(fixture.byClass('qt-page-frame-bar')[0]);
+    assert.equal(bar.filter(node => hasClass(node, 'qt-page-frame-back')).length, 1);
+    assert.equal(bar.some(node => hasClass(node, 'qt-page-frame-title')), false);
+    const actions = bar.filter(node => hasClass(node, 'qt-page-frame-action'));
+    assert.equal(actions.length, 2, 'compact search and menu share the back bar');
+    assert.equal(fixture.byClass('head-act').length, 0);
+    assert.deepEqual(fixture.byClass('seg-item').map(textOf), ['歌曲', '歌手', '专辑', '文件夹']);
+    await fixture.dispatch(actions[1]);
+    const menu = fixture.byClass('menu-panel')[0];
+    assert.ok(menu);
+    assert.equal(fixture.byClass('menu-panel-wide').length, 0);
+    assert.ok(Number.parseFloat(fixture.css(fixture.byClass('qps-viewport')[0]).height) < 400, 'compact menu starts at its content height, not near full-screen height');
+    await fixture.dispatch(fixture.byClass('qt-checkbox')[0]);
+    assert.equal(fixture.byClass('menu-panel').length, 0);
+    await fixture.dispatch(actions[1]);
+    assert.equal(fixture.byClass('qt-checkbox-check').length, 1);
+    await fixture.dispatch(fixture.option('包含系统音'));
+    await fixture.dispatch(actions[1]);
+    assert.equal(fixture.byClass('qt-checkbox-check').length, 0);
+    await fixture.dispatch(fixture.byClass('menu-item').find(item => textOf(item) === '重新扫描'));
+    scans.shift()([], 'denied'); await fixture.flush();
+    await fixture.dispatch(fixture.button('去设置'));
+    assert.equal(settingsVisits, 1);
+    assert.equal(scans.length, 0);
+    assert.equal(fixture.byClass('litem').length, 3);
+    await showPage(); await showPage();
+    assert.equal(scans.length, 1, 'returning from settings retries exactly once');
+    scans.shift()([], 'failed'); await fixture.flush();
+    assert.ok(fixture.button('重新扫描'));
+    assert.equal(settingsVisits, 1);
+    assert.equal(fixture.byClass('litem').length, 3);
+    await fixture.dispatch(fixture.button('重新扫描'));
+    assert.equal(scans.length, 1);
+    scans.shift()(localData.slice(0, 2), 'ok'); await fixture.flush();
+    await showPage();
+    assert.equal(scans.length, 0);
+    assert.equal(fixture.byClass('litem').length, 2, 'only a successful scan updates the saved library');
+    const original = fixture.uni.getStorageSync;
+    let reads = 0;
+    fixture.uni.getStorageSync = key => { if (key === 'qt-local-audio-v1') reads++; return original(key); };
+    await showPage(); assert.equal(reads, 0);
+    fixture.storage.delete('qt-local-audio-v1');
+    fixture.storage.set('qt-local-audio-v1.revision', 2000000);
+    await showPage(); assert.equal(reads, 1);
+    assert.equal(fixture.byClass('qt-button').filter(node => textOf(node) === '全盘扫描').length, 1);
+  } finally { await fixture.close(); }
 }
 async function localCase() {
   const localData = [
@@ -531,6 +886,10 @@ async function localCase() {
   };
   try {
     await b.mount('pages/local/index.uvue'); localGeometry(76, 2); localIdentity();
+    await b.dispatch(b.byClass('head-act')[1]);
+    assert.equal(b.byClass('menu-item-tv').length, 6, 'TV menu keeps each native action row');
+    assert.ok(Number.parseFloat(b.css(b.byClass('qps-viewport')[0]).height) <= 360, 'TV menu starts at its compact content height');
+    await b.dispatch(b.byClass('menu-mask')[0]);
     b.audio.audioPlayer.setGapless(false); let before = b.player.playbackRevision();
     await b.dispatch(localRows()[1]); assert.equal(b.player.current.id, 'local-b');
     assert.equal(b.player.playbackRevision() - before, 1, 'local row maps to real Song once');
@@ -538,7 +897,7 @@ async function localCase() {
     assert.equal(b.player.playbackRevision(), before, 'local More stops native bubbling');
     await b.dispatch(b.option('播放')); assert.equal(b.player.current.id, 'local-a');
     assert.equal(b.player.playbackRevision() - before, 1, 'local More action reaches real play once');
-    await b.dispatch(b.byClass('sort-act')[0]); assert.match(textOf(localRows()[0]), /C本地/, 'public sort reverses existing list'); localIdentity();
+    await b.dispatch(b.byClass('song-list-target')[0]); assert.match(textOf(localRows()[0]), /C本地/, 'public sort reverses existing list'); localIdentity();
     await b.dispatch(b.byClass('seg-item').find(n => textOf(n) === '歌手')); assert.equal(localRows().length, 3); localIdentity();
     await b.dispatch(b.byClass('seg-item').find(n => textOf(n) === '歌曲'));
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); localGeometry(91, 2);
@@ -550,13 +909,14 @@ async function localCase() {
     assert.equal(b.byClass('litem').length, 3, 'same mounted touch native snapshot responds through real layout watcher');
   } finally { await b.close(); }
   await localSortFocusCase();
+  await localScanRecoveryCase(localData);
 }
 async function localTouchGeometryCase() {
   const localData = ['A', 'B', 'C'].map(title => ({
     id:'local-' + title, title:title + '本地', singer:'本地歌手', album:'本地专辑',
     duration:180, uri:'file:///owned/' + title + '.mp3', path:'/owned/' + title + '.mp3',
   }));
-  const fixture = await listFixture({ width:375, height:812, savedMode:'touch', initialStorage:{ 'qt-local-audio-v1':localData } });
+  const fixture = await listFixture({ width:375, height:812, savedMode:'touch', realFrame:true, initialStorage:{ 'qt-local-audio-v1':localData } });
   const expectGeometry = (height, count) => {
     const hosts = fixture.byClass('litem');
     assert.equal(hosts.length, count);
@@ -581,20 +941,53 @@ async function localTouchGeometryCase() {
     fixture.fonts.useFontScaleStore().setTier('huge'); await fixture.flush();
     expectGeometry(76, 3);
     fixture.setWindow({ windowWidth:1280, windowHeight:800 }); await fixture.clock.runTimers(1000);
+    expectGeometry(86, 3);
+    fixture.setWindow({ windowWidth:1680, windowHeight:900 }); await fixture.clock.runTimers(1000);
     expectGeometry(86, 2);
     assert.equal(fixture.byClass('cell-right').length, 2, 'odd local tail preserves the paired row layout');
+    assert.equal(fixture.byClass('qt-page-frame-action').length, 0);
+    assert.equal(fixture.byClass('head-act').length, 2);
     await fixture.dispatch(fixture.byClass('head-act')[0]);
-    await fixture.dispatch(fixture.byClass('search-input')[0], 'input', { value:'B本地' });
+    await fixture.dispatch(fixture.byClass('lf-input')[0], 'input', { value:'B本地' });
     expectGeometry(86, 1);
-    await fixture.dispatch(fixture.byClass('search-input')[0], 'input', { value:'不存在的歌曲' });
+    await fixture.dispatch(fixture.byClass('lf-input')[0], 'input', { value:'不存在的歌曲' });
     expectGeometry(86, 0);
-    await fixture.dispatch(fixture.byClass('head-act')[0]);
+    await fixture.dispatch(fixture.byClass('lf-close')[0]);
     expectGeometry(86, 2);
     fixture.fonts.useFontScaleStore().setTier('normal'); await fixture.flush();
     expectGeometry(73, 2);
     fixture.setWindow({ windowWidth:375, windowHeight:812 }); await fixture.clock.runTimers(1000);
     expectGeometry(64, 3);
     assert.equal(fixture.byClass('list')[0], list, 'search and layout changes do not recreate the local scrolling viewport');
+    await fixture.dispatch(fixture.byClass('qt-page-frame-action')[1]);
+    await fixture.dispatch(fixture.byClass('menu-item').find(node => textOf(node).includes('批量管理')));
+    const button = fixture.button;
+    await fixture.dispatch(button('取消'));
+    await fixture.dispatch(fixture.byClass('qt-page-frame-action')[0]);
+    const bar = walk(fixture.byClass('qt-page-frame-bar')[0]);
+    assert.ok(bar.some(node => hasClass(node, 'qt-page-frame-back')));
+    const input = bar.find(node => hasClass(node, 'qt-page-frame-search-input'));
+    assert.ok(input, 'compact search opens in place beside back');
+    assert.equal(fixture.byClass('lf-input').length, 0);
+    assert.equal(fixture.byClass('seg-item').length, 4);
+    await fixture.dispatch(fixture.byClass('song-list-select')[0]);
+    await fixture.dispatch(button('全选'));
+    assert.ok(fixture.text().includes('已选 3 首'));
+    assert.ok(button('删除'));
+    await fixture.dispatch(input, 'input', { value:'B本地' });
+    assert.ok(fixture.text().includes('已选 1 首'));
+    const revision = fixture.player.playbackRevision();
+    await fixture.dispatch(button('加入队列'));
+    assert.deepEqual(plain(fixture.player.queue.map(song => song.id)), ['local-B']);
+    assert.equal(fixture.player.queue[0].url, localData[1].uri);
+    assert.equal(fixture.player.playbackRevision(), revision);
+    await fixture.dispatch(input, 'input', { value:'C本地' });
+    assert.ok(fixture.text().includes('已选 0 首'));
+    assert.equal(button('删除'), undefined);
+    await fixture.dispatch(button('取消'));
+    fixture.audio.audioPlayer.setGapless(false);
+    await fixture.dispatch(fixture.byClass('song-list-target').find(node => textOf(node).includes('播放 1 首')));
+    assert.deepEqual(plain(fixture.player.queue.map(song => song.id)), ['local-C']);
   } finally { await fixture.close(); }
 }
 async function localWindowCase() {
@@ -605,7 +998,7 @@ async function localWindowCase() {
       uri:'file:///owned/' + id + '.mp3', path:'/owned/' + id + '.mp3',
     };
   });
-  const fixture = await listFixture({ width:375, height:812, savedMode:'touch', initialStorage:{ 'qt-local-audio-v1':localData } });
+  const fixture = await listFixture({ width:375, height:812, savedMode:'touch', realFrame:true, initialStorage:{ 'qt-local-audio-v1':localData } });
   const visibleRow = index => fixture.byClass('litem').find(host =>
     walk(host).some(node => hasClass(node, 'name') && textOf(node) === '本地 ' + String(index).padStart(5, '0')));
   try {
@@ -613,6 +1006,8 @@ async function localWindowCase() {
     const list = fixture.byClass('list')[0];
     assert.equal(fixture.css(fixture.byClass('virtual-list')[0]).height, '320000px');
     assert.ok(fixture.byClass('litem').length < 32, 'five thousand local tracks do not create five thousand native row trees');
+    assert.equal(fixture.byClass('row-art').length, fixture.byClass('row-dur').length);
+    assert.ok(fixture.byClass('row-art').length < 32);
     assert.equal(fixture.css(visibleRow(0)).top, '0px');
     assert.equal(fixture.css(visibleRow(1)).top, '64px');
     await fixture.dispatch(list, 'scroll', { scrollTop:64000 });
@@ -622,7 +1017,7 @@ async function localWindowCase() {
     fixture.fonts.useFontScaleStore().setTier('huge'); await fixture.flush();
     assert.equal(list.props['scroll-top'], 76000);
     assert.equal(fixture.css(visibleRow(1000)).top, '76000px');
-    fixture.setWindow({ windowWidth:1280, windowHeight:800 }); await fixture.clock.runTimers(1000);
+    fixture.setWindow({ windowWidth:1680, windowHeight:900 }); await fixture.clock.runTimers(1000);
     assert.equal(list.props['scroll-top'], 43000, 'column and row-height changes preserve the same logical track');
     assert.equal(fixture.css(visibleRow(1000)).top, '43000px');
     await fixture.dispatch(list, 'scroll', { scrollTop:214500 });
@@ -636,29 +1031,77 @@ async function localWindowCase() {
     assert.equal(fixture.player.playbackRevision(), revision + 1);
     assert.equal(list.props['scroll-top'], command, 'playing a row does not relocate the browsing window');
     await fixture.dispatch(fixture.byClass('head-act')[0]);
-    await fixture.dispatch(fixture.byClass('search-input')[0], 'input', { value:'本地 04999' });
+    const input = fixture.byClass('lf-input')[0];
+    await fixture.dispatch(input, 'input', { value:'bendi' });
+    assert.equal(fixture.byClass('song-list-actions').length, 0, 'incomplete search never exposes batch playback');
+    await fixture.clock.runTimers(20);
+    for (const value of ['BD 04999', 'bendi 04999', '本地 04999', 'gs 本地 zhuanji 04999']) {
+      await fixture.dispatch(input, 'input', { value });
+      await fixture.clock.runTimers(2000);
+      assert.equal(fixture.byClass('litem').length, 1, value);
+      assert.ok(visibleRow(4999), value);
+    }
     assert.equal(fixture.byClass('litem').length, 1);
     assert.equal(fixture.css(visibleRow(4999)).top, '0px');
     assert.equal(list.props['scroll-top'], 0, 'filtering from the bottom resets the real scrolling viewport');
-    await fixture.dispatch(fixture.byClass('search-input')[0], 'input', { value:'没有这首歌' });
+    await fixture.dispatch(input, 'input', { value:'没有这首歌' });
+    await fixture.clock.runTimers(2000);
     assert.equal(fixture.byClass('virtual-list').length, 0);
-    await fixture.dispatch(fixture.byClass('head-act')[0]);
+    assert.equal(fixture.byClass('song-list-actions').length, 0);
+    await fixture.dispatch(fixture.byClass('qt-button').find(node => textOf(node).includes('清除筛选')));
     assert.equal(fixture.css(visibleRow(0)).top, '0px');
     assert.ok(fixture.byClass('litem').length < 32);
     assert.equal(fixture.byClass('list')[0], list);
+    for (const label of ['歌手', '专辑', '文件夹']) {
+      await fixture.dispatch(fixture.byClass('seg-item').find(node => textOf(node) === label));
+      assert.equal(fixture.byClass('group-head').length, 1);
+      assert.ok(fixture.byClass('row-dur').length < 32);
+      await fixture.dispatch(fixture.byClass('list')[0], 'scroll', { scrollTop:429500 });
+      assert.match(fixture.text(), /本地 04999/);
+      assert.ok(fixture.byClass('row-dur').length < 32);
+    }
+    await fixture.dispatch(input, 'input', { value:'bendi' });
+    fixture.setWindow({ windowWidth:375, windowHeight:812 }); await fixture.clock.runTimers(1000);
+    assert.equal(fixture.byClass('qt-page-frame-search-input')[0].props.value, 'bendi');
+    assert.equal(fixture.byClass('lf-input').length, 0);
+    await fixture.dispatch(fixture.byClass('qt-page-frame-search-clear')[0]);
+    assert.equal(fixture.byClass('qt-page-frame-action').length, 2);
+    await fixture.clock.runTimers(2000);
+    assert.match(fixture.text(), /播放全部/);
+    assert.equal(fixture.byClass('group-head').length, 1);
   } finally { await fixture.close(); }
 }
 async function recommendFixture(data = [first, second, last], options = {}) {
   const date = new Date(); const day = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
   const cached = { date:day, mode:'rule', requested:'rule', taste:'heart', generatedAt:1000000,
-    title:'缓存推荐', summary:'真实缓存读取', items:data.map(song => ({ song, reason:'已有缓存条目' })),
+    title:'缓存推荐', summary:'真实缓存读取', items:data.map((song, index) => ({ song, reason:index === 2 ? '' : '已有缓存条目' + index })),
     notice:null, profileText:null, model:null, styleLanes:[], coldStart:false, styleOptions:[], styleSeeds:[] };
   return listFixture({ ...options, initialStorage:{ ...options.initialStorage, 'dailyRecommend.cache':JSON.stringify({ v:10, days:[], today:cached }) }, boundaryOverrides:{ 'services/music-api':undefined, ...options.boundaryOverrides } });
 }
 async function recommendCase() {
+  const checkTasteBar = fixture => {
+    const tasteBars = fixture.byClass('taste-sticky');
+    assert.equal(tasteBars.length, 1);
+    assert.equal(tasteBars[0].parent.tag, 'sticky-header');
+    assert.equal(fixture.byClass('taste-option').length, 3);
+    assert.equal(fixture.byClass('whero-tastes').length, 0);
+  };
+  const phone = await recommendFixture(undefined, { width:375, height:812, savedMode:'touch' });
+  try {
+    await phone.mount('pages/daily-recommend/index.uvue'); await phone.flush();
+    checkTasteBar(phone);
+    for (const index of [1, 0, 2]) {
+      const row = phone.byClass('lite-row')[index];
+      await phone.dispatch(walk(row).filter(node => hasClass(node, 'lite-hit')).at(-1));
+      if (index < 2) assert.ok(phone.text().includes('推荐理由 · 已有缓存条目' + index));
+      else assert.doesNotMatch(phone.text(), /推荐理由/);
+      await phone.dispatch(phone.byClass('as-cancel')[0]);
+    }
+  } finally { await phone.close(); }
   const b = await recommendFixture();
   try {
     await b.mount('pages/daily-recommend/index.uvue'); await b.flush();
+    checkTasteBar(b);
     assert.ok(b.text().includes('缓存推荐'), 'real loadTodayResult accepts persisted current-day rule cache');
     geometry(b, 'rc-item', 76); const visible = identities(b, 'rc-item');
     b.audio.audioPlayer.setGapless(false); const before = b.player.playbackRevision();
@@ -719,7 +1162,7 @@ async function aiCase() {
     const touchBefore = b.player.playbackRevision(); await b.dispatch(b.byClass('lite-row')[0]); assert.equal(b.player.playbackRevision() - touchBefore, 1);
   } finally { await b.close(); }
 }
-const cases = { daily:dailyCase, playlist:playlistCase, search:searchCase, artist:artistCase, local:localCase, 'local-touch-geometry':localTouchGeometryCase, 'local-window':localWindowCase, recommend:recommendCase, radio:radioCase, ai:aiCase };
+const cases = { 'batch-queue':batchQueueCase, 'header-menu':headerMenuCase, daily:dailyCase, playlist:playlistCase, search:searchCase, 'search-return':searchReturnCase, 'search-network':searchNetworkCase, artist:artistCase, local:localCase, 'local-touch-geometry':localTouchGeometryCase, 'local-window':localWindowCase, recommend:recommendCase, radio:radioCase, ai:aiCase };
 export async function runTvListHostsChecks(selected = 'all') {
   const names = selected === 'all' ? Object.keys(cases) : [selected];
   for (const name of names) { assert.ok(cases[name], 'known host case'); await cases[name](); console.log('PASS tv-list-hosts ' + name); }

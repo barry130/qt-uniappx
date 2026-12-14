@@ -118,14 +118,23 @@ async function fixture({ mode = 'tv', width = 1280, height = 720, boundaries = {
 cases['recommendation-source-overlay'] = async () => {
   for (const [mode, width, height] of [['touch', 390, 844], ['touch', 1100, 720], ['tv', 1280, 720]]) {
     const registry = { generation: 1, ensure: async () => {}, sourceIds: () => [], supportsAccountRecommendation: () => false };
+    const choice = Vue.ref({ origin: 'app', sourceId: '' });
+    const allowServer = Vue.ref(false);
     const boundary = await fixture({ mode, width, height, boundaries: {
       'stores/source-registry': { useSourceRegistryStore: () => registry },
       'stores/recommendation-source': {
-        readRecommendationChoice: () => ({ origin: 'app', sourceId: '' }),
+        readRecommendationChoice: () => choice.value,
+        resolveRecommendationOrigin: (origin, allowServer) => origin === 'server' ? (allowServer ? 'server' : 'app') : origin,
         recommendationChoiceRevision: () => 0, recommendationChoiceCurrent: () => true,
-        writeRecommendationChoice: () => { throw new Error('choosing the current source must not write'); },
+        writeRecommendationChoice: (kind, next) => {
+          assert.equal(kind, 'daily');
+          assert.notEqual(next.origin, choice.value.origin, 'choosing the current source must not write');
+          choice.value = next;
+        },
         RECOMMENDATION_SOURCE_CHANGED_EVENT: 'qt-check-choice-change',
       },
+      'services/server-recommend': { canShowServerRecommend: () => allowServer.value, canUseServerRecommend: () => allowServer.value },
+      'services/song-style': { SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed' },
       'services/source-auth': { readSourceAuthEntries: () => [], readSourceAuthTogglesFor: () => ({ useMeta: true }), SOURCE_AUTH_CHANGED_EVENT: 'qt-check-auth-change' },
       'services/source-update': { SOURCE_PACKS_CHANGED_EVENT: 'qt-check-packs-change' },
       'services/source-policy': { SOURCE_POLICY_CHANGED_EVENT: 'qt-check-policy-change' },
@@ -134,6 +143,7 @@ cases['recommendation-source-overlay'] = async () => {
     try {
       await boundary.mount(UI + 'qt-recommendation-source-control/qt-recommendation-source-control.uvue', { kind: 'daily' }, true);
       const trigger = () => first(boundary, 'qo-field');
+      const sourceTexts = () => walk(trigger()).filter(node => node.tag === 'text').map(text);
       const management = () => boundary.button('管理');
       const row = first(boundary, 'recommendation-source-row');
       assert.ok(row, 'recommendation source row renders inline trigger and management action');
@@ -159,6 +169,20 @@ cases['recommendation-source-overlay'] = async () => {
       await boundary.dispatch(boundary.option('应用算法'));
       assert.equal(sheetCount.value, 0);
       assert.equal(boundary.byClass('qash-overlay').length, 0);
+      allowServer.value = true;
+      await boundary.dispatch(trigger());
+      assert.deepEqual(Array.from(boundary.action.qtActionSheetState().items.value), ['应用算法', '轻听服务端 Beta']);
+      await boundary.dispatch(boundary.option('轻听服务端 Beta'));
+      assert.deepEqual(sourceTexts(), ['轻听服务端', 'Beta']);
+      allowServer.value = false;
+      await boundary.flush();
+      assert.deepEqual(sourceTexts(), ['应用算法']);
+      allowServer.value = true;
+      await boundary.flush();
+      assert.deepEqual(sourceTexts(), ['轻听服务端', 'Beta']);
+      await boundary.dispatch(trigger());
+      await boundary.dispatch(boundary.option('应用算法'));
+      assert.deepEqual(sourceTexts(), ['应用算法']);
       await boundary.dispatch(trigger());
       await boundary.dispatch(first(boundary, 'as-cancel'));
       assert.equal(sheetCount.value, 0);

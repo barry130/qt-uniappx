@@ -424,10 +424,15 @@ cases['guide-tv-touch-lifecycle'] = async () => {
       assert.equal(b.tv.qtTvHasModal(), false); assert.equal(b.byClass('mg-tv-content').length, 0);
       assert.equal(b.css(b.byClass('mg-card')[0]).width, '384px', 'same-mounted touch recovers original 600rpx preferred width');
       assert.equal(b.css(b.byClass('mg-card')[0]).padding, undefined); assert.equal(b.css(b.byClass('mg-title')[0])['line-height'], undefined);
-      assert.equal(b.byClass('mg-actions').length, 1);
-      assert.ok(px(b, b.button('暂不'), 'min-height') >= 48); assert.equal(b.css(b.button('暂不')).height, 'auto', 'touch actions use shared minimum targets and allow text growth');
-      await b.dispatch(b.button('去安装')); assert.equal(go, 1); assert.equal(dismiss, 0); assert.equal(b.byClass('mg-card').length, 1, 'original go remains emit-only and does not secretly dismiss');
+      assert.equal(b.byClass('mg-actions').length, 0);
+      assert.equal(b.byClass('mg-choice').length, 1);
+      for (const label of ['听本地音乐', '设置在线音乐', '稍后再说']) {
+        assert.ok(px(b, b.button(label), 'height') >= 48, label + ' keeps a touch-sized target');
+      }
+      await b.dispatch(b.button('设置在线音乐')); assert.equal(go, 1); assert.equal(dismiss, 0); assert.equal(b.byClass('mg-card').length, 1, 'original go remains emit-only and does not secretly dismiss');
       b.tv.qtSetTvMode('tv'); await b.flush(); b.tv.qtTvRefreshFocus();
+      assert.equal(b.byClass('mg-actions').length, 1);
+      assert.equal(b.byClass('mg-choice').length, 0);
       for (const hide of b.lifecycle.hide) await hide(); await b.flush(); assert.equal(await remote(b, 'back'), false, 'hidden host cannot consume Back');
       for (const show of b.lifecycle.show) await show(); b.tv.qtSetTvMode('tv'); await b.flush(); b.tv.qtTvRefreshFocus();
       assert.equal(b.tv.qtTvHasModal(), true); assert.equal(b.tv.qtTvFocus('native:custom:meta-guide-dismiss'), true);

@@ -49,7 +49,7 @@ function platformSource(text, platform) {
   return lines.join('\n');
 }
 function nativeNode(tag, text = '') {
-  return { tag, tagName: tag.toUpperCase(), text, props: {}, children: [], parent: null, listeners: {},
+  return { tag, tagName: tag.toUpperCase(), text, props: {}, style: { display: '' }, children: [], parent: null, listeners: {},
     addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
     removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] ?? []).filter(item => item !== fn); },
     dispatchEvent(event) { for (const fn of this.listeners[event.type] ?? []) fn(event); },
@@ -173,7 +173,7 @@ export async function tvSettingsFixture({ width = 375, height = 800, television 
       tvStartRemote: noop, tvSetRemoteState: noop, tvStopRemote: noop, tvCollect: () => [], tvHighlight: noop,
       tvActivate: unexpected('native activation'), tvScroll: () => false, tvPresent: noop, tvBack: noop },
     'services/app-native': { supportsHomeBackMode: () => true, isHarmonyOs: () => platform === 'APP-HARMONY' },
-    'services/logger': { logWarn: noop, logWarnV: noop, logErrV: noop, logInfo: noop, logMsgErr: noop,
+    'services/logger': { logWarn: noop, logWarnV: noop, logErrV: noop, logInfo: noop, logMsg: noop, logMsgErr: noop,
       logSupported: () => false, logBytes: async () => 0 },
     'services/diag': { qtDiag: noop },
     'services/toast': { qtShowToast: value => toastCalls.push(value) },
@@ -195,9 +195,13 @@ export async function tvSettingsFixture({ width = 375, height = 800, television 
     'stores/player-bar': { PLAYER_BAR_MAX_VISIBLE: 4, playerBarCounted: () => true,
       usePlayerBarStore: () => ({ countVisible: () => 0, restore: noop }) },
     'uni_modules/qt-stat': { qtTrackPage: noop },
+    'uni_modules/qt-app-native': { statLocalFile: () => -1 },
     'uni_modules/qt-audio-recognition': {
       asrEngineSupported: () => false, asrModelFilesReady: () => false, asrStreamActive: () => false,
       micCaptureSupported: () => false, micTapActive: () => false, asrStopStream: noop,
+      styleAnalysisSupported: () => false, styleModelFilesReady: () => false, styleAnalysisActive: () => false,
+      startPlaybackStyleAnalysis: () => false, stopPlaybackStyleAnalysis: noop,
+      analyzeAudioFileStyle: () => false, cancelAudioFileStyleAnalysis: noop, ensureDir: () => false,
     },
   };
   Object.assign(overrides, boundaryOverrides);
@@ -288,8 +292,12 @@ async function settingsModeCase() {
     const title = '电视/遥控器展示设置';
     const row = b.cell(title);
     assert.ok(row, 'settings overview exposes television/remote display settings');
+    assert.equal(css(byClass(row, 'qo-field')[0])['min-height'], '56rpx', 'compact overview dropdowns use a sleek 56rpx pill');
+    assert.equal(css(row)['min-height'], css(b.cell('外观与皮肤'))['min-height'], 'two-line TV mode row matches the standard two-line row height');
+    const stack = byClass(row, 'cell-stack')[0];
+    assert.ok(stack && byClass(stack, 'cell-title').length === 1 && byClass(stack, 'cell-summary').length === 1, 'title and summary stack together beside the centered dropdown');
     assert.ok(textOf(row).includes('自动（识别为触控）'), 'automatic summary distinguishes phone detection');
-    assert.ok(textOf(row).includes('原生遥控') && textOf(row).includes('展示'), 'presentation and native remote support are explained separately');
+    assert.ok(!textOf(row).includes('原生遥控'), 'overview summary stays focused on the selected display mode');
     await b.dispatch(row);
     assert.deepEqual(plain(b.action.qtActionSheetState().items.value), ['自动', '电视', '触控']);
     assert.equal(b.action.qtActionSheetState().selectedIndex.value, 0, 'shared sheet selects automatic mode');
@@ -311,7 +319,7 @@ async function settingsModeCase() {
     b.tv.qtSetTvForeground(true); await b.flush();
     assert.equal(b.tv.useQtTv().enabled, true, 'automatic presentation follows real device boundary');
     assert.ok(textOf(b.cell(title)).includes('自动（识别为电视）'));
-    assert.ok(textOf(b.cell(title)).includes('已就绪'), 'native support text follows the actual public availability flag');
+    assert.ok(!textOf(b.cell(title)).includes('已就绪'), 'overview omits native availability copy in automatic TV mode');
     await b.dispatch(b.cell(title));
     await b.dispatch(b.byClass('as-cancel')[0]);
     assert.equal(b.tv.useQtTv().mode, 'auto', 'cancel preserves mode');
@@ -328,6 +336,8 @@ async function equalizerControlsCase() {
   const b = await tvSettingsFixture({ width: 1920, height: 1080, television: true });
   try {
     await b.mount('pages/equalizer/index.uvue');
+    assert.ok(textOf(b.root).includes('当前平台暂不支持本地曲风识别'));
+    assert.ok(!b.byClass('head-title').some(node => textOf(node) === '按曲风自动匹配预设'));
     assert.ok(button(band(b, frequencies[0]), '减少'), 'TV equalizer exposes an explicit decrease action instead of native slider focus');
     assert.equal(descendants(b.root).filter(node => node.tag === 'slider').length, 0, 'TV has no native slider pretending to be generic remote focus');
     assert.equal(b.byClass('band-row').length, 5, 'all five frequencies stay in the vertical scroll container');
@@ -380,6 +390,7 @@ async function equalizerControlsCase() {
   const phone = await tvSettingsFixture();
   try {
     await phone.mount('pages/equalizer/index.uvue');
+    assert.ok(textOf(phone.root).includes('当前平台暂不支持本地曲风识别'));
     const sliders = descendants(phone.root).filter(node => node.tag === 'slider');
     assert.equal(sliders.length, 5, 'automatic phone mode retains all five native sliders');
     assert.equal(phone.button('增加'), undefined, 'phone does not receive duplicate TV numeric controls');
@@ -636,6 +647,9 @@ async function playbackControlsCase() {
   const b = await playbackFixture({ width: 1920, height: 1080, television: true });
   try {
     const preferences = b.load('services/playback-preferences.ts');
+    const styleCell = b.cell('曲风识别');
+    assert.ok(textOf(styleCell).includes('当前平台暂不支持本地曲风识别'));
+    assert.equal(byClass(styleCell, 'qsw').length, 0);
     assert.equal(preferences.startupAutoplayEnabled(), false);
     const startupNativeCalls = b.nativeCalls.length;
     await b.dispatch(b.cell('启动时自动播放音乐'));
@@ -761,10 +775,15 @@ async function overviewDensityCase() {
       assert.ok(parseFloat(css(field ? byClass(field, 'qo-label')[0] : summary)['font-size']) >= 20);
       if (field) assert.equal(css(field)['min-height'], '56px', 'TV setting choices use the public field touch target');
     }
-    assert.ok(textOf(b.cell(title)).includes('自动（识别为电视）'));
-    assert.ok(textOf(b.cell(title)).includes('原生遥控未接入，仅调整展示'));
+    const modeRow = b.cell(title);
+    const modeHeading = byClass(modeRow, 'cell-heading')[0];
+    const modeStack = byClass(modeHeading, 'cell-stack')[0];
+    assert.ok(classes(modeHeading).includes('cell-heading-stack'), 'TV mode title stack and selector align side-by-side');
+    assert.match(raw(OVERVIEW), /\.cell-heading-stack\s*\{\s*flex-wrap:\s*nowrap;\s*\}/, 'two-line field heading does not wrap');
+    assert.equal(byClass(modeStack, 'cell-title-stack')[0].props['max-lines'], 1, 'long titles truncate instead of pushing the selector to another line');
+    assert.ok(textOf(modeRow).includes('自动（识别为电视）'));
     b.device.nativeAvailable = true; b.tv.qtSetTvForeground(true); await b.flush();
-    assert.ok(textOf(b.cell(title)).includes('原生遥控已就绪，随电视展示启用'), 'availability summary reflects the actual public bridge flag');
+    assert.ok(!textOf(b.cell(title)).includes('原生遥控已就绪'), 'overview omits native readiness copy when the bridge is available');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
     assert.equal(css(b.cell(title)).height, 'auto', 'saved large fonts do not restore a fixed row height');
     const widths = b.load(UI + 'composables/use-qt-widths.ts'), cap = widths.qtPushContentWidthCap(700);

@@ -109,12 +109,17 @@ cases['local-row'] = async () => {
   const b = await tvSettingsFixture({ savedMode: 'tv', width: 1280, height: 720 });
   try {
     await b.mount(UI + 'qt-local-row/qt-local-row.uvue', {
-      title: '本地歌曲', meta: '独立歌手', durationText: '3:42', selecting: false, selected: false, current: true,
+      title: '本地歌曲', meta: '独立歌手', cover: 'file:///owned/album.jpg', durationText: '3:42', selecting: false, selected: false, current: true,
       tvId: 'local-file:occurrence-3', onTap: () => events.push('tap'), onMore: () => events.push('more'),
     }, false);
     const row = first(b, 'row'), more = first(b, 'row-more');
     assert.equal(px(b, row, 'height'), 76, 'local row and its virtual host share TV geometry');
     assert.equal(row.props['data-qt-tv-id'], 'local-file:occurrence-3');
+    const image = first(b, 'row-image');
+    assert.equal(image.props.src, 'file:///owned/album.jpg');
+    await b.dispatch(image, 'error');
+    assert.equal(b.byClass('row-image').length, 0);
+    assert.equal(b.byClass('row-art').length, 1, 'a broken cover keeps the artwork column');
     assert.equal(px(b, more, 'width'), 56, 'local more has a full remote target');
     assert.equal(more.props['data-qt-tv-id'], 'local-file:occurrence-3:more');
     assert.ok(px(b, first(b, 'meta'), 'line-height') >= 26);
@@ -124,7 +129,8 @@ cases['local-row'] = async () => {
     assert.equal(px(b, row, 'height'), 91, 'large TV fonts expand the shared virtual-row budget');
     b.tv.qtSetTvMode('touch'); await b.flush();
     assert.equal(px(b, row, 'height'), 86, 'touch local rows retain explicit space for the huge title and subtitle');
-    assert.equal(px(b, more, 'width'), 0);
+    assert.equal(px(b, more, 'width'), 0, 'touch restores the stylesheet target instead of the TV override');
+    assert.equal(first(b, 'row-more-wide'), more);
   } finally { await b.close(); }
 };
 

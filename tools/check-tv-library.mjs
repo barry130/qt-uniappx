@@ -230,6 +230,9 @@ async function historyActionsCase() {
     await b.dispatch(check);
     assert.equal(b.player.playbackRevision(), before, 'one actual checkbox change selects rather than playing');
     assert.match(b.text(), /已选 1 首/);
+    await b.dispatch(b.button('加入播放队列'));
+    assert.deepEqual(plain(b.player.queue.map(item => item.id)), ['two']);
+    assert.equal(b.player.playbackRevision(), before);
     const remove = b.byClass('danger-btn')[0];
     assert.equal(b.css(remove).height, '56px', 'TV selected-history removal retains the same target size');
     await b.dispatch(remove);
@@ -341,6 +344,9 @@ async function downloadSelectionCase() {
     await b.dispatch(b.byClass('qt-checkbox')[1]);
     assert.match(b.text(), /已选 1 首/);
     assert.equal(b.player.playbackRevision(), before, 'QtCheckbox stop propagation selects once without playing');
+    await b.dispatch(b.button('加入播放队列'));
+    assert.deepEqual(plain(b.player.queue.map(item => [item.id, item.url])), [['second', '/fixture/second.mp3']]);
+    assert.equal(b.player.playbackRevision(), before);
     await b.dispatch(b.byClass('main')[1], 'longpress');
     assert.equal(b.option('播放'), undefined, 'management guard prevents remote Menu from opening item actions');
     await b.dispatch(b.byClass('manage-btn')[0]);
@@ -462,6 +468,12 @@ async function historyRemoteRestoreCase() {
     const more = walk(row).find(node => String(node.props['data-qt-tv-id'] ?? '').endsWith(':more'));
     await b.dispatch(more); await b.dispatch(b.option('从最近播放移除'));
     assert.deepEqual(plain(b.player.history.map(item => item.id)), ['two', 'three'], 'visible More invokes unchanged real history service');
+    await b.dispatch(b.button('撤销'));
+    assert.deepEqual(plain(b.player.history.map(item => item.id)), ['one', 'two', 'three'], 'undo restores the original history order');
+    await b.dispatch(walk(visible()[0]).find(node => String(node.props['data-qt-tv-id'] ?? '').endsWith(':more')));
+    await b.dispatch(b.option('从最近播放移除'));
+    await b.clock.runTimers(6100);
+    assert.equal(b.button('撤销'), undefined);
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
     for (const host of b.byClass('row-item')) assert.equal(b.css(host).height, '91px');
     for (const songRow of visible()) assert.equal(b.css(songRow).height, '91px');
@@ -478,6 +490,11 @@ async function historyRemoteRestoreCase() {
     assert.equal(b.player.history.length, 2);
     await b.dispatch(clear()); await b.dispatch(b.byClass('qc-btn').find(node => text(node) === '清空'));
     assert.equal(b.player.history.length, 0); assert.ok(b.text().includes('还没有播放过歌曲'));
+    await b.dispatch(b.button('撤销'));
+    assert.deepEqual(plain(b.player.history.map(item => item.id)), ['two', 'three']);
+    await b.dispatch(clear()); await b.dispatch(b.byClass('qc-btn').find(node => text(node) === '清空'));
+    b.player.history = [song('other', '新的播放')]; await b.flush();
+    assert.equal(b.button('撤销'), undefined, 'later history activity invalidates a stale restore');
     assert.equal(b.ownedNativeCalls.filter(call => call.name === 'deleteMediaByPath').length, 0);
   } finally { await b.close(); }
 }

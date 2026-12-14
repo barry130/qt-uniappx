@@ -192,6 +192,10 @@ async function playerBarCase() {
 async function sourcePackCase() {
   const b = await secondaryFixture({ width:1280, height:720 });
   try {
+    const reads = [];
+    const loading = [];
+    b.setSdk({ getClipboardData: request => reads.push(request),
+      showLoading: options => loading.push(options.title), hideLoading: () => loading.push('closed') });
     await b.mount('pages/source-pack/index.uvue');
     assert.ok(b.byClass('pack-scroll').some(node => hasClass(node, 'qt-tv-scroll')), 'source management exposes its original readonly scrolling surface to the remote');
     assert.equal(b.byClass('guide-banner')[0].props['data-qt-tv-id'], 'source-pack:guide'); assert.equal(b.css(b.byClass('guide-banner')[0])['min-height'], '76px');
@@ -204,7 +208,14 @@ async function sourcePackCase() {
     assert.equal(input.props.focus, false, 'TV opening a URL sheet does not automatically summon the system IME');
     assert.equal(input.props['data-qt-tv-id'], 'source-pack:url', 'source URL retains an explicit semantic native focus identity');
     assert.equal(b.css(input).height, '56px', 'TV URL input has the original capability in a 56px target');
+    assert.equal(reads.length, 0, 'opening the page or URL editor does not read clipboard contents');
+    await b.dispatch(b.button('粘贴'));
+    assert.equal(reads.length, 1);
+    reads[0].success({ data:' https://fixture.example/pack.js ' }); await b.flush();
+    assert.equal(b.byClass('url-input')[0].props.value, 'https://fixture.example/pack.js');
+    await b.dispatch(b.button('粘贴'));
     await b.dispatch(input, 'input', { value:'http://fixture.example/pack.js' });
+    reads[1].success({ data:'https://fixture.example/old.js' }); await b.flush();
     await b.dispatch(b.button('下载并校验'));
     assert.ok(b.text().includes('只支持 https://'), 'public input and submit retain the real original HTTPS validation');
     assert.equal(b.css(b.byClass('url-error')[0])['line-height'],'26px');
@@ -214,9 +225,14 @@ async function sourcePackCase() {
     await b.dispatch(b.button('取消')); assert.equal(b.byClass('url-input').length, 0, 'original cancel dismisses the sheet without an installation');
     await b.dispatch(b.button('从本地文件安装'));
     assert.equal(b.ownedNativeCalls.filter(call => call.name === 'pickJsFile').length, 1, 'file entry still invokes the real native picker adapter once');
+    assert.deepEqual(loading, ['读取音源包', 'closed']);
     b.tv.qtSetTvMode('touch'); b.setWindow({ windowWidth:375, windowHeight:812 }); await b.flush();
     await b.dispatch(b.button('从链接安装'));
     assert.equal(b.byClass('url-input')[0].props.focus, true, 'touch preserves original automatic input focus');
+    await b.dispatch(b.button('粘贴'));
+    reads[2].success({ data:'unrelated text' }); await b.flush();
+    assert.equal(b.byClass('url-input')[0].props.value, '');
+    assert.ok(b.text().includes('剪贴板中没有可用的'));
     assert.notEqual(b.css(b.byClass('url-input')[0]).height, '56px', 'touch input returns to its original native CSS geometry');
     assert.equal(b.css(b.byClass('guide-banner')[0])['min-height'],undefined);
     for (const cls of ['guide-banner-title','guide-banner-tag','guide-banner-sub','guide-banner-cta-text','status-key','status-value','pack-empty-text','check-hint','install-hint']) for (const node of b.byClass(cls)) assert.equal(b.css(node)['line-height'],undefined,'same-mounted touch source ' + cls + ' remains original');
@@ -568,7 +584,8 @@ async function aboutCase() {
       },
     } });
   try {
-    await b.mount('pages/about/index.uvue'); assert.ok(b.text().includes('版本 4.2.0 (420)')); assert.ok(b.text().includes('构建 2026-11-04 10:35'));
+    await b.mount('pages/about/index.uvue');
+    assert.deepEqual(b.byClass('version').map(text), ['版本 4.2.0 (420)']);
     assert.deepEqual(b.byClass('cell-title').map(text), ['检查更新','用户协议','隐私政策','使用前请先阅读','项目介绍与开源地址','意见反馈'], 'original six about actions retain current business copy and order');
     const update = b.cell('检查更新');
     assert.equal(b.css(update)['min-height'], '76px', 'about actions reserve growing TV-readable rows');

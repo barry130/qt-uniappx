@@ -18,11 +18,16 @@ cases['batch-targets'] = async () => {
   const props = Vue.reactive({ count:0, total:3, layout:'column' });
   const events = [];
   Object.assign(props, { onToggle:() => events.push('toggle'), onDownload:() => events.push('download'),
-    onCollect:() => events.push('collect'), onCancel:() => events.push('cancel') });
+    onCollect:() => events.push('collect'), onEnqueue:() => events.push('enqueue'), onCancel:() => events.push('cancel') });
   try {
     await b.mount(UI + 'qt-batch-bar/qt-batch-bar.uvue', props);
     assert.equal(px(b, first(b, 'qt-batch-bar-col-head'), 'height'), 56, 'TV batch column header fits its actual 56px checkbox');
     const buttons = b.byClass('qt-batch-bar-col-btn');
+    const enqueue = b.button('加入队列');
+    assert.equal(enqueue.props['data-qt-tv-id'], 'batch-enqueue');
+    assert.equal(px(b, enqueue, 'height'), 56);
+    assert.ok(String(enqueue.props.class).includes('qt-tv-skip'));
+    await b.dispatch(enqueue);
     assert.equal(buttons.length, 3);
     for (const node of buttons) assert.equal(px(b, node, 'height'), 56, 'TV batch actions have full remote targets');
     assert.equal(buttons[0].props['data-qt-tv-id'], 'batch-download');
@@ -36,8 +41,8 @@ cases['batch-targets'] = async () => {
     assert.equal(b.byClass('qt-checkbox-dot').length, 0);
     props.count = 2; await b.flush();
     assert.ok(!String(buttons[0].props.class).includes('qt-tv-skip'));
-    await b.dispatch(buttons[0]); await b.dispatch(buttons[1]); await b.dispatch(buttons[2]);
-    assert.deepEqual(events.slice(2), ['download', 'collect', 'cancel']);
+    await b.dispatch(buttons[0]); await b.dispatch(buttons[1]); await b.dispatch(enqueue); await b.dispatch(buttons[2]);
+    assert.deepEqual(events.slice(2), ['download', 'collect', 'enqueue', 'cancel']);
     assert.ok(px(b, first(b, 'qt-button-label'), 'line-height') >= 27, 'TV batch text uses its actual readable line box');
     b.tv.qtSetTvMode('touch'); await b.flush();
     assert.equal(b.css(buttons[0]).height, '44px', 'same mounted touch column uses the shared button target');
@@ -50,17 +55,18 @@ cases['batch-bar-targets'] = async () => {
   try {
     await b.mount(UI + 'qt-batch-bar/qt-batch-bar.uvue', { count:2, total:3, size:'md',
       onToggle:() => events.push('toggle'), onDownload:() => events.push('download'),
-      onCollect:() => events.push('collect'), onCancel:() => events.push('cancel') });
+      onCollect:() => events.push('collect'), onEnqueue:() => events.push('enqueue'), onCancel:() => events.push('cancel') });
     const bar = first(b, 'qt-batch-bar');
     assert.equal(px(b, bar, 'height'), 76, 'TV horizontal batch bar fits the original native header owner');
     const buttons = b.byClass('qt-batch-bar-btn');
     for (const target of buttons) assert.equal(px(b, target, 'height'), 56, 'TV horizontal batch actions retain full targets');
     assert.equal(buttons[0].props['data-qt-tv-id'], 'batch-download');
     assert.equal(buttons[1].props['data-qt-tv-id'], 'batch-collect');
-    assert.equal(buttons[2].props['data-qt-tv-id'], 'batch-cancel');
+    assert.equal(buttons[2].props['data-qt-tv-id'], 'batch-enqueue');
+    assert.equal(buttons[3].props['data-qt-tv-id'], 'batch-cancel');
     await b.dispatch(first(b, 'qt-checkbox')); assert.deepEqual(events, ['toggle']);
     for (const target of buttons) await b.dispatch(target);
-    assert.deepEqual(events, ['toggle', 'download', 'collect', 'cancel']);
+    assert.deepEqual(events, ['toggle', 'download', 'collect', 'enqueue', 'cancel']);
     assert.ok(px(b, first(b, 'qt-batch-bar-count'), 'line-height') >= 28);
     b.tv.qtSetTvMode('touch'); await b.flush();
     assert.equal(b.css(bar).height, undefined, 'touch uses its unchanged 60px md CSS host contract');
@@ -324,7 +330,10 @@ cases['profile-tile-capacity'] = async () => {
     for (const tile of tiles) assert.ok(px(b, tile, 'width') >= 124);
     assert.ok(!String(first(b, 'cols').props.class).includes('cols-2'), 'narrow TV uses one original group column');
     b.tv.qtSetTvMode('touch'); await b.flush();
-    for (const tile of tiles) assert.equal(b.css(tile).width, undefined, 'touch retains original equal fifths without TV width override');
+    for (const tile of tiles) assert.ok(px(b, tile, 'width') >= 96, 'huge touch tiles fit four characters at 480px');
+    assert.equal(b.css(first(b, 'tiles'))['flex-wrap'], 'wrap');
+    b.fonts.useFontScaleStore().setTier('normal'); await b.flush();
+    for (const tile of tiles) assert.equal(b.css(tile).width, undefined, 'normal touch tiles use equal fifths');
     assert.equal(b.css(first(b, 'tiles'))['flex-wrap'], undefined);
     assert.equal(b.css(icon).width, undefined, 'touch keeps the original icon CSS');
   } finally { await b.close(); }

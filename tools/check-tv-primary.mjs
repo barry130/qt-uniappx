@@ -374,8 +374,20 @@ async function profileCase() {
     assert.equal(b.routes.at(-1).url, '/pages/home/index');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); assert.equal(b.byClass('profile').length, 1);
     assert.equal(b.css(b.byClass('name')[0])['font-size'], '39.6px');
-    b.tv.qtSetTvMode('touch'); await b.flush(); b.setWindow({ windowWidth:390, windowHeight:844, screenWidth:390, screenHeight:844 }); await b.clock.runTimers(1000);
+    b.tv.qtSetTvMode('touch'); await b.flush();
+    const checkTiles = () => {
+      assert.equal(b.css(b.byClass('tiles')[0])['flex-wrap'], 'wrap');
+      const font = b.css(b.byClass('tile-label')[0])['font-size'];
+      const labelWidth = 4 * parseFloat(font) * (font.endsWith('rpx') ? 390 / 750 : 1);
+      assert.ok(b.byClass('tile').every(tile => parseFloat(b.css(tile).width) >= labelWidth));
+      for (const tile of b.byClass('tile')) assert.equal(b.css(tile).flex, undefined, 'Vapor flex:0 collapses explicit tile widths');
+    };
+    checkTiles();
+    b.setWindow({ windowWidth:390, windowHeight:844, screenWidth:390, screenHeight:844 }); await b.clock.runTimers(1000);
     assert.equal(b.byClass('profile').length, 1); assert.equal(b.byClass('tile').length, 5);
+    checkTiles();
+    b.fonts.useFontScaleStore().setTier('normal'); await b.flush();
+    assert.notEqual(b.css(b.byClass('tiles')[0])['flex-wrap'], 'wrap');
     const tapBefore = b.routes.length; await b.dispatch(b.cell('意见反馈')); assert.equal(b.routes.length - tapBefore, 1);
   } finally { await b.close(); }
   console.log('PASS profile single actual overview/public guest routes/remote Back/huge/touch');
@@ -398,8 +410,22 @@ async function settingsCase() {
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); assert.equal(b.byClass('list').length, 1);
     assert.equal(b.css(title)['font-size'], '30.6px'); assert.equal(b.css(title)['line-height'], '43px');
     for (const summary of b.byClass('cell-value')) { assert.equal(b.css(summary)['font-size'], '25.2px'); assert.equal(b.css(summary)['line-height'], '35px'); }
-    b.tv.qtSetTvMode('touch'); await b.flush(); b.setWindow({ windowWidth:390, windowHeight:844, screenWidth:390, screenHeight:844 }); await b.clock.runTimers(1000);
+    b.tv.qtSetTvMode('touch'); await b.flush();
+    assert.equal(b.byClass('qt-page-frame-snav').length, 1);
     assert.equal(b.byClass('list').length, 1);
+    const routesBeforeSearch = b.routes.length;
+    const searchAction = () => walk(b.byClass('qt-page-frame-pane')[0]).find(node => node.props.onClick && textOf(node) === '搜索设置');
+    assert.ok(searchAction(), 'the wide detail pane offers settings search before a subpage is opened');
+    await b.dispatch(searchAction());
+    assert.equal(b.byClass('lf-input').length, 1);
+    await b.dispatch(b.byClass('lf-input')[0], 'input', { value:'定时关闭' });
+    assert.ok(b.option('定时关闭'));
+    assert.equal(b.routes.length, routesBeforeSearch);
+    await b.dispatch(b.byClass('lf-close')[0]);
+    assert.ok(searchAction());
+    b.setWindow({ windowWidth:390, windowHeight:844, screenWidth:390, screenHeight:844 }); await b.clock.runTimers(1000);
+    assert.equal(b.byClass('list').length, 1);
+    assert.equal(searchAction(), undefined);
     const phonePlayback = b.cell('播放设置');
     assert.ok(walk(phonePlayback).some(node => hasClass(node, 'cell-summary')), 'phone playback entry keeps its summary');
     const sourceHeading = walk(b.cell('默认音源')).find(node => hasClass(node, 'cell-heading'));
@@ -418,6 +444,8 @@ async function playlistsCase() {
     assert.equal(b.load('stores/source-registry.ts').useSourceRegistryStore().ready, true, 'real source registry is initialized through the real engine/FS services: ' + JSON.stringify({ calls:data.calls, error:b.load('services/source-engine.uts').lastEngineError(), text:b.text() }));
     assert.equal(data.calls.filter(call => call.name === 'loadBundle').length, 1, 'real engine installs metadata once');
     assert.equal(b.byClass('name').length, 7, 'real response contracts pass through music-api into the production list host');
+    assert.match(b.text(), /R&B/);
+    assert.doesNotMatch(b.text(), /R&amp;B/);
     assert.equal(b.byClass('sk-layer').length, 0, 'original skeleton disappears after actual service data');
     const cards = b.byClass('card').filter(n => n.props.onClick);
     assert.ok(cards.every(n => parseFloat(b.css(n).width) >= 208), 'TV playlist cards honor the 208px reading floor in the real content pane');
@@ -586,6 +614,93 @@ async function homeCase() {
   } finally { await b.close(); }
   console.log('PASS home actual real source contracts and public remote original actions');
 }
+async function homeShortcutOrderCase() {
+  for (const width of [390, 1280]) {
+    const data = installedDataBoundary();
+    const home = await fixture({ width, height:844, savedMode:'touch', boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk } });
+    try {
+      await home.mount('pages/home/index.uvue'); await home.clock.runTimers(1000); await home.flushMeasurements();
+      const titles = () => home.byClass('shortcut-name').map(textOf);
+      const cards = () => home.byClass('discovery-card').map(node => node.props['data-qt-tv-id'].split(':')[1]);
+      const writes = () => home.storageWrites.filter(([key]) => key === 'qt-home-shortcuts').length;
+      await home.dispatch(home.button('全部入口'));
+      assert.equal(home.button('置顶'), undefined);
+      assert.deepEqual(titles().slice(0, 3), ['我的收藏', '本地音乐', '最近播放']);
+      const drag = async end => {
+        home.byClass('qrl-row').forEach((row, index) => {
+          row.getBoundingClientRect = () => ({ top:52 * index, height:52, width:340 });
+        });
+        const handle = home.byClass('shortcut-handle')[2];
+        const touch = clientY => [{ identifier:1, clientY }];
+        const scroll = home.byClass('shortcut-scroll')[0];
+        await home.dispatch(handle, 'touchstart', { touches:touch(130) });
+        assert.equal(scroll.props.direction, 'none');
+        await home.clock.runTimers(40);
+        await home.dispatch(handle, 'touchmove', { touches:touch(60) });
+        assert.equal(writes(), 0);
+        await home.dispatch(handle, end, { changedTouches:touch(60) });
+        assert.equal(scroll.props.direction, 'vertical');
+      };
+      await drag('touchcancel');
+      assert.equal(writes(), 0);
+      await drag('touchend');
+      assert.equal(writes(), 1);
+      assert.deepEqual(titles().slice(0, 3), ['我的收藏', '最近播放', '本地音乐']);
+      assert.deepEqual(cards().slice(0, 3), ['favorites', 'history', 'local']);
+      await home.dispatch(home.byClass('shortcut-switch')[1]);
+      assert.ok(!cards().includes('history'));
+      await home.dispatch(home.button('完成'));
+      await home.dispatch(home.button('全部入口'));
+      assert.equal(titles()[1], '最近播放');
+      await home.dispatch(home.byClass('shortcut-switch')[1]);
+      assert.equal(cards()[1], 'history');
+      await home.dispatch(home.button('恢复默认'));
+      assert.deepEqual(cards().slice(0, 3), ['favorites', 'local', 'history']);
+      await home.dispatch(home.button('完成'));
+    } finally { await home.close(); }
+  }
+  console.log('PASS home shortcut drag, cancellation, visibility, reopen and reset on phone and wide screens');
+}
+async function homeLocalMixStyleRefreshCase() {
+  const data = installedDataBoundary(), b = await fixture({ width:390, height:844, savedMode:'touch', boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk } });
+  try {
+    const stats = b.load('stores/listen-stats.ts').useListenStatsStore(); await stats.load();
+    const now = b.clock.now();
+    stats.songs = Array.from({ length:10 }, (_, index) => ({
+      song:{ id:'mix-' + index, name:'合辑测试歌' + index, singer:'测试歌手', album:'', picUrl:'https://mix.fixture.invalid/' + index + '.jpg', platform:'wyy', duration:180 },
+      count:2, effectiveCount:2, legacyCount:0, seconds:120, completed:1, firstPlayedAt:now - 1000, lastPlayedAt:now - index * 1000,
+    }));
+    stats.ready = true;
+    const styles = b.load('services/song-style.ts');
+    const saveStyle = (index, style) => styles.saveSongStyle(stats.songs[index].song, {
+      style, confidence:0.9, source:'manual', updatedAt:now + index + 1, candidates:[], reportId:'', analysisComplete:true,
+    });
+    for (let i = 0; i < 10; i++) saveStyle(i, i < 5 ? 'rock' : 'pop');
+    await b.mount('pages/home/index.uvue'); await b.clock.runTimers(1000); await b.flushMeasurements();
+    assert.equal(b.byClass('local-mix-card').length, 4, 'Home shows both five-song genre mixes beside its two listening mixes');
+
+    const pendingRefreshes = () => b.clock.timeoutCount(180);
+    const initialRefreshes = pendingRefreshes();
+    saveStyle(0, 'rock'); await b.flush();
+    assert.equal(pendingRefreshes(), initialRefreshes, 'same-genre analysis does not queue a homepage rebuild');
+    saveStyle(0, 'jazz'); saveStyle(1, 'jazz'); await b.flush();
+    assert.equal(pendingRefreshes(), initialRefreshes + 1, 'multiple relevant style writes coalesce into one refresh');
+    await b.clock.runTimers(179);
+    assert.equal(b.byClass('local-mix-card').length, 4, 'coalesced refresh waits for its short quiet window');
+    await b.clock.runTimers(1);
+    assert.equal(b.byClass('local-mix-card').length, 3, 'a genre that falls below five songs is removed after refresh');
+
+    for (const hide of b.lifecycle.hide) await hide();
+    const beforeHiddenWrites = pendingRefreshes();
+    for (let i = 2; i < 5; i++) saveStyle(i, 'jazz');
+    await b.flush();
+    assert.equal(pendingRefreshes(), beforeHiddenWrites, 'style results do not rebuild the hidden Home page');
+    for (const show of b.lifecycle.show) await show();
+    await b.flush();
+    assert.equal(b.byClass('local-mix-card').length, 4, 'returning Home refreshes mixes with all hidden-page style changes');
+  } finally { await b.close(); }
+  console.log('PASS Home local-mix refresh is filtered, coalesced and visibility-aware');
+}
 async function homePrewarmSourceCase() {
   for (const width of [390, 1280]) {
     const data = installedDataBoundary({ responses:{ installPlayPack:{ ok:true } } });
@@ -614,6 +729,37 @@ async function homePrewarmSourceCase() {
       assert.ok(registryReplies.length > 0, 'real registry request has reached the native boundary');
       for (const reply of registryReplies.splice(0)) reply();
       await b.clock.runTimers(0); await b.flushMeasurements();
+      if (width === 390) assert.equal(b.byClass('discovery-card').length, 4, 'compact Home initially mounts only its visible shortcuts and one buffer');
+      const discoveryWidth = width === 390 ? b.css(b.byClass('discovery-row')[0]).width : '';
+      const homeScroll = b.byClass('home-scroll')[0];
+      assert.equal(homeScroll.props.onScroll, undefined, 'home leaves continuous scrolling to the native view');
+      const firstSection = width === 390 ? 'chart-row' : 'wide-song-row';
+      const lastSection = width === 390 ? 'song-row' : 'wide-chart-row';
+      const cardClass = width === 390 ? 'shelf-card' : 'wide-playlist-card';
+      const shelfWidth = () => b.css(b.byClass(width === 390 ? 'shelf-row' : 'wide-playlist-row')[0]).width;
+      const originalWidth = shelfWidth();
+      assert.equal(b.byClass(cardClass).length, width === 390 ? 4 : 7, 'phone mounts visible recommendations plus a buffer first');
+      assert.ok(parseFloat(originalWidth) > 0);
+      assert.equal(b.byClass(firstSection).length, 0);
+      assert.ok(b.text().includes('真实契约歌单1'));
+      await b.clock.runTimers(16);
+      if (width === 390) {
+        assert.equal(b.byClass('discovery-card').length, 7, 'compact Home restores every shortcut on the next frame');
+        assert.equal(b.css(b.byClass('discovery-row')[0]).width, discoveryWidth, 'staged shortcut mounts do not reduce the horizontal scroll range');
+      }
+      assert.ok(b.byClass(firstSection).length > 0);
+      assert.equal(b.byClass(lastSection).length, 0);
+      await b.clock.runTimers(16);
+      assert.ok(b.byClass(lastSection).length > 0);
+      assert.equal(b.byClass(cardClass).length, 7, 'offscreen recommendations are ready for horizontal swipes');
+      assert.equal(shelfWidth(), originalWidth, 'the native scroll range stays stable while recommendations mount');
+      await b.dispatch(homeScroll, 'scrollend', { scrollTop: 690 });
+      assert.equal(b.byClass('qt-back-to-top').length, 1);
+      await b.dispatch(b.byClass('qt-back-to-top')[0]);
+      assert.equal(b.byClass('qt-back-to-top').length, 0);
+      assert.equal(homeScroll.props['scroll-top'], 1);
+      await b.dispatch(homeScroll, 'scrollend', { scrollTop: 600 });
+      assert.equal(b.byClass('qt-back-to-top').length, 0);
       assert.equal(b.byClass(width === 390 ? 'song-row' : 'wide-song-row').length, 8, 'Home has rendered the real latest-song response while playback import is pending');
       assert.ok(b.text().includes('真实契约歌单1') && b.text().includes('真实榜单1'), 'recommendations and charts also arrived');
       const label = () => textOf(walk(b.byClass('switcher')[0]).find(node => hasClass(node, 'qo-label')));
@@ -629,6 +775,27 @@ async function homePrewarmSourceCase() {
       finishPlay(); finishPlay = null; await prewarming; await b.clock.runTimers(0);
       assert.equal(label(), '验证音源', 'finishing playback prewarm preserves the actual source label');
       assert.equal(b.storageWrites.filter(([key]) => key === 'qt-source').length, 0, 'startup preserves the selected source');
+      if (width === 390) {
+        const preferences = b.load('uni_modules/qt-ui/stores/mini-player.ts');
+        await b.dispatch(b.byClass('play-hit')[0]);
+        for (const mode of ['docked', 'ball', 'bar', 'expandable']) {
+          preferences.setMiniPlayerMode(mode);
+          await b.flush();
+          assert.equal(b.byClass('tab-bar').length, 1, mode);
+          assert.equal(b.byClass('qt-page-frame-dock').length, mode === 'docked' ? 1 : 0);
+          const playerHost = b.byClass('mini-player-host')[0];
+          assert.equal(playerHost.style.display, '');
+          await b.dispatch(b.button('全部入口'));
+          assert.equal(playerHost.style.display, 'none');
+          assert.equal(b.byClass('tab-bar').length, 0, 'sheet footer has exclusive touch access in ' + mode);
+          assert.equal(b.byClass('qt-page-frame-dock').length, 0);
+          await b.dispatch(b.button('完成'));
+          assert.equal(b.byClass('mini-player-host')[0], playerHost);
+          assert.equal(playerHost.style.display, '');
+          assert.equal(b.byClass('tab-bar').length, 1, 'navigation returns after closing in ' + mode);
+          assert.equal(b.byClass('qt-page-frame-dock').length, mode === 'docked' ? 1 : 0);
+        }
+      }
       await b.dispatch(b.byClass('switcher')[0]);
       assert.deepEqual(b.plain(b.action.qtActionSheetState().items.value), ['验证音源']);
       assert.equal(b.action.qtActionSheetState().selectedIndex.value, 0, 'the actual source remains selected in the public sheet');
@@ -669,7 +836,8 @@ async function homeSourceTipCase() {
   try {
     await b.mount('pages/home/index.uvue'); await b.clock.runTimers(1000); await b.flushMeasurements();
     assert.equal(b.load('stores/source-update.ts').useSourceUpdateStore().sourceMissing, true, 'original active-meta/no-play-pack boundary renders source installation action');
-    const tip = b.byClass('source-tip')[0]; assert.ok(tip); assert.equal(textOf(b.byClass('source-tip-title')[0]), '未安装播放音源包');
+    const tip = b.byClass('source-tip')[0]; assert.ok(tip); assert.equal(textOf(b.byClass('source-tip-title')[0]), '安装播放包');
+    assert.equal(textOf(b.byClass('source-tip-desc')[0]), '已经可以找歌，再装播放包就能在线听');
     assert.ok(parseFloat(b.css(tip)['min-height'] ?? '0') >= 56, 'TV original source-tip is an explicit56px public installation action');
     assert.equal(b.css(b.byClass('source-tip-title')[0])['font-size'], '20.7px'); assert.equal(b.css(b.byClass('source-tip-title')[0])['line-height'], '29px', 'TV original source-tip title has the actual same-source font line'); assert.equal(b.css(b.byClass('source-tip-desc')[0])['font-size'], '20px'); assert.equal(b.css(b.byClass('source-tip-desc')[0])['line-height'], '28px');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); assert.equal(b.css(b.byClass('source-tip-title')[0])['line-height'], '38px'); assert.equal(b.css(b.byClass('source-tip-desc')[0])['line-height'], '30px'); b.fonts.useFontScaleStore().setTier('normal'); await b.flush();
@@ -867,7 +1035,9 @@ export async function runTvPrimaryChecks(which = '') {
   if (!which || which === 'playlists') await playlistsCase();
   if (!which || which === 'chart') await chartCase();
   if (!which || which === 'home') await homeCase();
+  if (!which || which === 'home' || which === 'home-local-mixes') await homeLocalMixStyleRefreshCase();
   if (!which || which === 'home' || which === 'home-source-prewarm') await homePrewarmSourceCase();
+  if (!which || which === 'home' || which === 'home-shortcut-order') await homeShortcutOrderCase();
   if (!which || which === 'home' || which === 'home-inline') await homeInlineCase();
   if (!which || which === 'home' || which === 'home-empty') await homeEmptyCase();
   if (!which || which === 'home' || which === 'home-failure') await homeFailureCase();

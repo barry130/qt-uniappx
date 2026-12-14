@@ -23,6 +23,9 @@ function pageHost(path, scope) {
     if (ts.isFunctionDeclaration(node) && node.name) names.push(node.name.text);
     if (ts.isVariableStatement(node)) for (const declaration of node.declarationList.declarations) {
       if (ts.isIdentifier(declaration.name)) names.push(declaration.name.text);
+      if (ts.isObjectBindingPattern(declaration.name)) {
+        for (const binding of declaration.name.elements) if (ts.isIdentifier(binding.name)) names.push(binding.name.text);
+      }
     }
   }
   const page = load(source, [...new Set(names)], scope);
@@ -56,7 +59,7 @@ function collectionFixture(enabled = true) {
   });
   const compiled = pageHost('pages/collection/index.uvue', {
     ...b.vue, uni: b.uni, ref: Vue.ref, computed: Vue.computed, useQtTv: () => tv,
-    usePlayerStore: () => player, useThemeStore: () => ({ skin: {} }),
+    usePlayerStore: () => player, useThemeStore: () => ({ skin: {} }), collectionStorageKey: key => key + ':owner',
     useQtLayout: () => ({ isWide: true, paneWidth: 1280 }), qtContentWidth: () => 1000,
     qtColumnCount: () => 4, QT_MIN_COLUMN_WIDTH: { card: 200 }, qtFontDual: () => '',
     platformShort: id => id, platformColor: () => '#667788', DEFAULT_PLAYLIST_COVER_ASSET: '/cover.png',
@@ -126,7 +129,7 @@ function playerFixture({ enabled = true, wide = true, style = 'classic', queue =
   const player = Vue.reactive({ current: song, queue: queue.length > 0 ? queue : [song], duration: 180, progress: 4, playing: false,
     quality: '128', localFirstTick: 0, embeddedLyric: '', sleepEndTime: 0, sleepStopAfterCurrent: false, sleepRequestedMinutes: 0,
     coverOf: value => value.picUrl ?? '', mode: 'loop', isDisliked: () => false,
-    playbackRevision: () => playRevision, currentIndex: () => player.queue.indexOf(player.current), isLiked: () => false,
+    playbackRevision: () => playRevision, currentIndex: () => player.queue.indexOf(player.current), isLiked: () => false, isInDefaultFav: () => false,
     effQualityOf: () => '128', resolvedUrlOf: () => 'https://fixture.invalid/audio', localFirstPathOf: () => '',
     lyricsForSong: async () => '', embeddedLyricOf: () => '', syncProgressNow: noop,
     seek: value => { seeks.push(value); player.progress = value; },
@@ -178,6 +181,7 @@ function playerFixture({ enabled = true, wide = true, style = 'classic', queue =
   const track = publicModule('uni_modules/qt-ui/composables/playing-track-metrics.ts');
   const presentation = publicModule('uni_modules/qt-ui/composables/player-presentation.ts', track);
   const queueManagement = publicModule('uni_modules/qt-ui/composables/playback-queue.ts', { ...presentation, ...tokens });
+  const queueTools = publicModule('uni_modules/qt-ui/composables/use-queue-tools.ts', { ...lifecycle, ...publicModule('services/listening-tools.ts') });
   const turntable = publicModule('uni_modules/qt-ui/composables/turntable-presentation.ts');
   const lyricPresentation = publicModule('uni_modules/qt-ui/composables/lyric-presentation.ts');
   const backgrounds = publicModule('uni_modules/qt-ui/composables/playing-style.ts');
@@ -185,7 +189,7 @@ function playerFixture({ enabled = true, wide = true, style = 'classic', queue =
   const settings = publicModule('services/player-setting-options.ts');
   const modal = publicModule('uni_modules/qt-ui/composables/use-qt-tv-modal.ts', { ...lifecycle, ...tvApi,
     qtTopRoute: () => owner.route, qtWideToolActive: () => false, qtWideToolHostRoute: () => '', qtWideToolRoute: () => '' });
-  const scope = { ...lifecycle, ...tvApi, ...tokens, ...modal, ...track, ...presentation, ...queueManagement, ...turntable, ...lyricPresentation, ...backgrounds, ...lrc, ...settings, uni: b.uni,
+  const scope = { ...lifecycle, ...tvApi, ...tokens, ...modal, ...track, ...presentation, ...queueManagement, ...queueTools, ...turntable, ...lyricPresentation, ...backgrounds, ...lrc, ...settings, uni: b.uni,
     qtTopRoute: () => owner.route,
     useQtLayout: () => window, qtRpx: value => value * window.windowWidth / 750, qtSheetWidth: () => 680,
     qtFixedPaneStyle: () => '', qtFontDual: () => '', qtFontPx: () => '', qtFont: () => '',
@@ -211,6 +215,7 @@ function playerFixture({ enabled = true, wide = true, style = 'classic', queue =
       playbackInfoOf: () => ({ source: song, quality: '128', size: 0 }), playConfigEpoch: () => 1 },
     isQtAdmin: () => false, MusicApi: class {}, isHarmonyOs: () => false,
     platformLabel: id => id, platformShort: id => id, platformColor: () => '#667788', localFileSizeOf: blocked,
+    songStyleTick: Vue.ref(0), songStyleEnabled: Vue.ref(true), isSongStyleEnabled: () => true, getSongStyle: () => null, formatSongStyleBadge: () => '', formatSongStyleDetail: () => '', isAutoStyleEqEnabled: () => false,
     SOURCE_QUALITIES_CHANGED_EVENT: 'quality-changed', qtConfirm: blocked,
   };
   const compiled = pageHost('pages/player/index.uvue', scope);
@@ -308,6 +313,8 @@ async function fullPlayerFixture({ width = 1280, height = 720, savedMode = 'tv',
         micCaptureSupported:() => false, micTapActive:() => false, micStopPcmTap:noop,
         asrEngineSupported:() => false, asrStreamActive:() => false, asrModelFilesReady:() => false, asrStopStream:noop,
         micEnsurePermission:blocked, micStartPcmTap:blocked, asrStartStream:blocked, asrStartPlaybackStream:blocked,
+        styleAnalysisSupported:() => false, styleModelFilesReady:() => false, styleAnalysisActive:() => false,
+        startPlaybackStyleAnalysis:blocked, stopPlaybackStyleAnalysis:noop,
       },
       // Frozen loader resolves .ts/.uts/.uvue only. Node loads this actual full .js vendor;
       // this is module resolution, not a mocked image/business implementation.
@@ -687,7 +694,7 @@ export async function runTvSurfaceChecks() {
     assert.equal(button(cards[1], '更多'), undefined, 'online collection card has no local editing action');
     more.props.onClick(event());
     assert.equal(b.sheets.length, 1, 'one click dispatches one existing sheet');
-    assert.deepEqual(plain(b.sheets[0].itemList), ['修改歌单信息', '设为默认收藏歌单']);
+    assert.deepEqual(plain(b.sheets[0].itemList), ['修改歌单信息', '设为默认收藏歌单', '置顶歌单']);
     b.sheets[0].resolve(0); await drain();
     assert.deepEqual(plain(b.sheets[1].itemList), ['编辑歌单名称', '编辑歌单封面']);
     b.sheets[1].resolve(0); await drain();
@@ -700,6 +707,15 @@ export async function runTvSurfaceChecks() {
     assert.equal(button(phoneCards[0], '更多'), undefined, 'phone visual path is preserved');
     phoneCards[0].props.onLongpress(event());
     assert.equal(b.sheets.length, 3, 'phone retains the original longpress menu');
+    b.player.localPlaylists.unshift({ id: 'newer', platform: 'local', name: '另一份歌单', picUrl: '' });
+    b.sheets[2].resolve(2); await drain();
+    assert.equal(b.uni.getStorageSync('qt-pinned-playlists:owner'), '["local-a"]');
+    assert.equal(b.page.gridPlaylists.value[0].id, 'local-a');
+    assert.equal(b.player.localPlaylists[0].id, 'newer', 'pinning does not change the fallback default or underlying order');
+    byClass(b.render(), 'pl-item')[0].props.onLongpress(event());
+    assert.equal(b.sheets[3].itemList[2], '取消置顶');
+    b.sheets[3].resolve(2); await drain();
+    assert.equal(b.page.gridPlaylists.value[0].id, 'newer');
     cases++;
   }
   {
