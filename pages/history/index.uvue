@@ -1,7 +1,7 @@
 <template>
   <qt-page-frame
     width-kind="list"
-    :header-actions="['search']"
+    :header-actions="selecting ? ['search'] : ['chart', 'search']"
     :header-searching="searchOpen"
     :header-search-value="query"
     header-search-placeholder="搜索歌名、歌手或专辑"
@@ -10,41 +10,128 @@
     @headerSearchClose="closeSearch"
   >
   <view class="page" :class="layout.isWide ? 'page-wide' : ''">
-    <!-- 顶部：概览 + 清空 / 批量管理 -->
-    <view class="summary" :class="layout.isWide ? 'summary-wide' : ''" :style="cardStyle">
-      <QtListFilter v-if="layout.isWide && searchOpen" class="summary-search" :model-value="query" placeholder="搜索歌名、歌手或专辑" :autofocus="true" :closable="true" @update:modelValue="onSearchInput" @close="closeSearch" />
-      <text v-else class="sub" :class="layout.isWide ? 'sub-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 13)">{{ selecting ? ('已选 ' + selectedKeys.length + ' 首') : ('共 ' + historySongs.length + ' 首播放记录') }}</text>
-      <view class="summary-acts" :class="layout.isWide ? 'summary-acts-wide' : ''">
-        <template v-if="!selecting">
+    <view
+      v-if="layout.isWide"
+      class="history-head history-head-wide"
+      :style="'border-bottom-color:' + theme.skin.divider + ';'"
+    >
+      <view class="summary summary-wide">
+        <QtListFilter v-if="searchOpen" class="summary-search" :model-value="query" placeholder="搜索歌名、歌手或专辑" :autofocus="true" :closable="true" @update:modelValue="onSearchInput" @close="closeSearch" />
+        <text v-else class="sub sub-wide" :style="('color:' + (selecting ? theme.skin.text : theme.skin.textMuted) + ';') + qtFontDual(24, 14)">{{ selecting ? ('已选 ' + selectedKeys.length + ' 首') : (filtering ? ('筛选 ' + historySongs.length + ' 首') : ('共 ' + historySongs.length + ' 首播放记录')) }}</text>
+        <view class="summary-acts summary-acts-wide">
+          <template v-if="!selecting">
+            <text
+              v-if="historySongs.length > 0 && !filtering"
+              class="act-link act-link-wide"
+              :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(24, 13) + tvHeaderActionStyle" @click="clearHistory"
+            >清空记录</text>
+            <view v-if="historySongs.length > 0 && !filtering" class="act-sep act-sep-wide" :style="'background-color:' + theme.skin.divider + ';'" />
+            <text
+              v-if="historySongs.length > 0"
+              class="act-link act-link-wide act-link-strong"
+              :style="('color:' + theme.skin.text + ';') + qtFontDual(24, 13) + tvHeaderActionStyle" @click="toggleSelect"
+            >管理</text>
+          </template>
+          <template v-else>
+            <text
+              class="act-link act-link-wide"
+              :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 13) + tvHeaderActionStyle" @click="toggleSelectAll"
+            >{{ allSel ? "取消全选" : "全选" }}</text>
+            <QtButton class="history-gap" label="加入播放队列" data-qt-tv-id="history:batch-enqueue" variant="secondary" size="sm" :compact="true" :pill="true" :disabled="selectedKeys.length == 0" @click="enqueueSelected" />
+            <text
+              class="act-link act-link-wide"
+              :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(24, 13) + tvHeaderActionStyle" @click="toggleSelect"
+            >取消</text>
+            <view
+              v-if="selectedKeys.length > 0"
+              class="danger-btn danger-btn-wide"
+              :style="'background-color:' + theme.skin.danger + ';' + tvRemoveActionStyle"
+              @click="confirmBatchRemove"
+            ><text class="danger-btn-text danger-btn-text-wide" :style="('color:#ffffff;') + qtFontDual(23, 13)">移除（{{ selectedKeys.length }}）</text></view>
+          </template>
+          <QtButton v-if="!selecting" class="history-report" data-qt-tv-id="history:report" label="听歌统计" icon="chart" variant="ghost" size="sm" :compact="true" @click="onHeaderAction('chart')" />
+          <QtButton v-if="!searchOpen" class="history-search" data-qt-tv-id="history:search" label="" icon="search" variant="ghost" size="sm" :compact="true" @click="onHeaderAction('search')" />
+        </view>
+      </view>
+
+      <view v-if="!selecting && player.history.length > 0" class="history-tools history-tools-wide">
+        <view class="history-group">
+          <QtOption kind="field" size="sm" :fit-content="true" :compact="true" :selected="period != 0" :label="periodLabels[period]" data-qt-tv-id="history:time" @select="choosePeriod" />
+          <QtOption v-if="sources.length > 2 || source.length > 0" class="history-gap" kind="field" size="sm" :fit-content="true" :compact="true" :selected="source.length > 0" :label="sourceLabel(source)" data-qt-tv-id="history:source" @select="chooseSource" />
+        </view>
+        <view v-if="historySongs.length > 0" class="history-group history-play history-play-wide">
+          <QtButton label="加入队列" icon="list" variant="secondary" size="sm" :compact="true" :pill="true" data-qt-tv-id="history:enqueue" @click="enqueueVisible" />
+          <QtButton class="history-gap" :label="filtering ? '播放 ' + historySongs.length + ' 首' : '播放全部'" icon="play" size="sm" :compact="true" :pill="true" data-qt-tv-id="history:play-all" @click="playVisible" />
+        </view>
+      </view>
+    </view>
+
+    <view
+      v-else-if="selecting"
+      class="select-bar"
+      :style="cardStyle"
+    >
+      <text class="sub sub-strong" :style="('color:' + theme.skin.text + ';') + qtFontDual(24, 14)">已选 {{ selectedKeys.length }} 首</text>
+      <view class="summary-acts">
+        <text
+          class="act-link"
+          :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 13) + tvHeaderActionStyle" @click="toggleSelectAll"
+        >{{ allSel ? "取消全选" : "全选" }}</text>
+        <QtButton label="加入队列" style="margin-left:16rpx;padding:0 12rpx;" data-qt-tv-id="history:batch-enqueue" variant="secondary" size="sm" :compact="true" :pill="true" :disabled="selectedKeys.length == 0" @click="enqueueSelected" />
+        <text
+          class="act-link"
+          :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(24, 13) + tvHeaderActionStyle" @click="toggleSelect"
+        >取消</text>
+        <view
+          v-if="selectedKeys.length > 0"
+          class="danger-btn"
+          :style="'background-color:' + theme.skin.danger + ';' + tvRemoveActionStyle"
+          @click="confirmBatchRemove"
+        ><text class="danger-btn-text" :style="('color:#ffffff;') + qtFontDual(23, 13)">移除（{{ selectedKeys.length }}）</text></view>
+      </view>
+    </view>
+
+    <view
+      v-else-if="player.history.length > 0"
+      class="history-head"
+      :style="'border-bottom-color:' + theme.skin.divider + ';'"
+    >
+      <view v-if="historySongs.length > 0" class="history-hero history-play">
+        <view class="history-hero-main">
+          <QtButton :label="filtering ? '播放 ' + historySongs.length + ' 首' : '播放全部'" icon="play" size="sm" :compact="true" :pill="true" data-qt-tv-id="history:play-all" @click="playVisible" />
+          <text class="history-count" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 13)">{{ filtering ? ('筛选 ' + historySongs.length + ' 首') : ('共 ' + historySongs.length + ' 首') }}</text>
+        </view>
+        <QtButton label="加入队列" icon="list" variant="secondary" size="sm" :compact="true" :pill="true" data-qt-tv-id="history:enqueue" @click="enqueueVisible" />
+      </view>
+
+      <view class="history-bar">
+        <view class="history-group">
+          <QtOption kind="field" size="sm" :fit-content="true" :compact="true" :selected="period != 0" :label="periodLabels[period]" data-qt-tv-id="history:time" @select="choosePeriod" />
+          <QtOption v-if="sources.length > 2 || source.length > 0" class="history-gap" kind="field" size="sm" :fit-content="true" :compact="true" :selected="source.length > 0" :label="sourceLabel(source)" data-qt-tv-id="history:source" @select="chooseSource" />
+        </view>
+        <view v-if="historySongs.length > 0" class="summary-acts">
           <text
-            v-if="historySongs.length > 0"
-            class="act-link" :class="layout.isWide ? 'act-link-wide' : ''"
+            v-if="!filtering"
+            class="act-link"
             :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(24, 13) + tvHeaderActionStyle" @click="clearHistory"
           >清空记录</text>
+          <view v-if="!filtering" class="act-sep" :style="'background-color:' + theme.skin.divider + ';'" />
           <text
-            v-if="historySongs.length > 0"
-            class="act-link" :class="layout.isWide ? 'act-link-wide' : ''"
-            :style="('color:' + theme.skin.accent + ';') + qtFontDual(24, 13) + tvHeaderActionStyle" @click="toggleSelect"
+            class="act-link act-link-strong"
+            :style="('color:' + theme.skin.text + ';') + qtFontDual(24, 13) + tvHeaderActionStyle" @click="toggleSelect"
           >管理</text>
-        </template>
-        <template v-else>
-          <text
-            class="act-link" :class="layout.isWide ? 'act-link-wide' : ''"
-            :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 13) + tvHeaderActionStyle" @click="toggleSelectAll"
-          >{{ allSel ? "取消全选" : "全选" }}</text>
-          <text
-            class="act-link" :class="layout.isWide ? 'act-link-wide' : ''"
-            :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(24, 13) + tvHeaderActionStyle" @click="toggleSelect"
-          >取消</text>
-          <view
-            v-if="selectedKeys.length > 0"
-            class="danger-btn" :class="layout.isWide ? 'danger-btn-wide' : ''"
-            :style="'background-color:' + theme.skin.danger + ';' + tvRemoveActionStyle"
-            @click="confirmBatchRemove"
-          ><text class="danger-btn-text" :class="layout.isWide ? 'danger-btn-text-wide' : ''" :style="('color:#ffffff;') + qtFontDual(23, 13)">移除（{{ selectedKeys.length }}）</text></view>
-        </template>
-        <QtButton v-if="layout.isWide && !searchOpen" class="history-search" data-qt-tv-id="history:search" label="" icon="search" variant="ghost" size="sm" @click="onHeaderAction('search')" />
+        </view>
       </view>
+    </view>
+
+    <view
+      v-if="removedCount > 0"
+      class="undo-bar"
+      :class="layout.isWide ? 'undo-bar-wide' : ''"
+      :style="undoBarStyle"
+    >
+      <text class="undo-text" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 13)">已移除 {{ removedCount }} 首播放记录</text>
+      <QtButton label="撤销" variant="ghost" size="sm" :compact="true" data-qt-tv-id="history:undo" @click="undoRemoval" />
     </view>
 
     <scroll-view class="scroll" :class="layout.isWide ? 'scroll-wide' : ''" direction="vertical" :scroll-top="scrollTop" :scroll-with-animation="false" @scroll="onListScroll" @touchstart="cancelListScroll">
@@ -57,10 +144,10 @@
         >
           <view class="pair" :class="twoColumn ? 'pair-wide' : ''" :style="songRowStyle">
             <view class="cell" :style="cellStyle + songRowStyle">
-              <SongRow :song="pair.left" :tv-id="'history:' + pair.key + ':left'" :showBadge="true" :inHistory="true" :selecting="selecting" :selected="selecting && isSel(pair.left)" @play="onRowTap(pair.left)" />
+              <SongRow :song="pair.left" :tv-id="'history:' + pair.key + ':left'" :showBadge="true" :inHistory="true" :selecting="selecting" :selected="selecting && isSel(pair.left)" @play="onRowTap(pair.left)" @removeHistory="removeRecords([pair.left])" />
             </view>
             <view v-if="twoColumn" class="cell-right" :style="rightCellStyle + songRowStyle">
-              <SongRow v-if="pair.hasRight" :song="pair.right" :tv-id="'history:' + pair.key + ':right'" :showBadge="true" :inHistory="true" :selecting="selecting" :selected="selecting && isSel(pair.right)" @play="onRowTap(pair.right)" />
+              <SongRow v-if="pair.hasRight" :song="pair.right" :tv-id="'history:' + pair.key + ':right'" :showBadge="true" :inHistory="true" :selecting="selecting" :selected="selecting && isSel(pair.right)" @play="onRowTap(pair.right)" @removeHistory="removeRecords([pair.right])" />
             </view>
           </view>
         </view>
@@ -68,11 +155,11 @@
       <view v-else class="empty" :class="layout.isWide ? 'empty-wide' : ''">
         <QtEmpty
           icon="clock"
-          :title="query.trim().length > 0 ? '没有匹配的播放记录' : '还没有播放过歌曲'"
-          :description="query.trim().length > 0 ? '换个关键词，或清除搜索查看全部' : '听过的歌会自动存进这里，方便随时找回'"
-          action-text="去发现音乐"
-          action-icon="compass"
-          @action="discover"
+          :title="filtering ? '没有匹配的播放记录' : '还没有播放过歌曲'"
+          :description="filtering ? '试试其他时间、来源或关键词' : '听过的歌会自动存进这里，方便随时找回'"
+          :action-text="filtering ? '清除筛选' : '去发现音乐'"
+          :action-icon="filtering ? 'refresh' : 'compass'"
+          @action="onEmptyAction"
         />
       </view>
       <!-- 让位固定悬浮的 MiniPlayer，避免最后一行被遮住 -->
@@ -88,7 +175,12 @@ import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-fr
 import SongRow from "@/uni_modules/qt-ui/components/qt-song-row/qt-song-row.uvue";
 import QtBackToTop from "@/uni_modules/qt-ui/components/qt-back-to-top/qt-back-to-top.uvue";
 import QtEmpty from "@/uni_modules/qt-ui/components/qt-empty/qt-empty.uvue";
-import { ref, computed, watch } from "vue";
+import { ref, computed, watch, onBeforeUnmount } from "vue";
+import { onShow } from "@dcloudio/uni-app";
+import { qtShowActionSheet } from "@/services/action-sheet";
+import { platformLabel } from "@/services/platform";
+import { useListenStatsStore } from "@/stores/listen-stats";
+import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
 import QtListFilter from "@/uni_modules/qt-ui/components/qt-list-filter/qt-list-filter.uvue";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import { matchesListeningQuery } from "@/services/listening-tools";
@@ -117,17 +209,84 @@ const cardStyle = computed<string>(() =>
   "background-color:" + theme.skin.surface +
   ";border-color:" + theme.skin.border + ";"
 );
+const undoBarStyle = computed<string>(() =>
+  "background-color:" + theme.skin.surface +
+  ";border-color:" + theme.skin.divider + ";"
+);
 
 const query = ref("");
 const searchOpen = ref(false);
-const historySongs = computed<Song[]>(() => player.history.filter((song: Song): boolean =>
-  matchesListeningQuery(query.value, [song.name, song.singer, song.album])));
+const stats = useListenStatsStore();
+const periodLabels = ["全部时间", "今天", "近 7 天", "近 30 天", "时间未知"];
+const period = ref(0);
+const source = ref("");
+const today = ref(Date.now());
+onShow(() => { today.value = Date.now(); });
+const filtering = computed(() => period.value != 0 || source.value.length > 0 || query.value.trim().length > 0);
+const sources = computed((): string[] => {
+  const result = [""];
+  for (const song of player.history) {
+    if (result.indexOf(song.platform) < 0) result.push(song.platform);
+  }
+  if (result.indexOf(source.value) < 0) result.push(source.value);
+  return result;
+});
+function sourceLabel(id: string): string {
+  if (id.length == 0) return "全部来源";
+  const name = platformLabel(id);
+  return name == "未知" || name.length == 0 ? id : name;
+}
+async function chooseSource(): Promise<void> {
+  const ids = sources.value;
+  const index = await qtShowActionSheet({ title: "播放来源", itemList: ids.map(sourceLabel), selectedIndex: ids.indexOf(source.value) });
+  if (index >= 0 && index < ids.length) source.value = ids[index];
+}
+async function choosePeriod(): Promise<void> {
+  const index = await qtShowActionSheet({ title: "最近收听时间", itemList: periodLabels, selectedIndex: period.value });
+  if (index < 0 || index >= periodLabels.length) return;
+  today.value = Date.now();
+  period.value = index;
+}
+const timeMatches = computed((): Set<string> => {
+  const matches = new Set<string>();
+  if (period.value == 0) return matches;
+  const start = new Date(today.value);
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - (period.value == 3 ? 29 : period.value == 2 ? 6 : 0));
+  const since = start.getTime();
+  for (const record of stats.songs) {
+    if (record.lastPlayedAt <= 0) continue;
+    if (period.value == 4 || record.lastPlayedAt >= since) matches.add(rowKey(record.song));
+  }
+  return matches;
+});
+const historySongs = computed<Song[]>(() => player.history.filter((song: Song): boolean => {
+  if (source.value.length > 0 && song.platform != source.value) return false;
+  if (period.value != 0) {
+    const hasTime = timeMatches.value.has(rowKey(song));
+    if (period.value == 4 ? hasTime : !hasTime) return false;
+  }
+  return matchesListeningQuery(query.value, [song.name, song.singer, song.album]);
+}));
+
+async function playVisible(): Promise<void> {
+  const tracks = historySongs.value.slice();
+  if (tracks.length == 0 || selecting.value) return;
+  try {
+    await player.play(tracks[0], tracks);
+  } catch (_) {
+    qtShowToast({ title: "暂时无法播放，请重试", icon: "none" });
+  }
+}
+function enqueueVisible(): void {
+  if (!selecting.value && historySongs.value.length > 0) player.enqueueMany(historySongs.value);
+}
 
 function onHeaderAction(name: string): void {
   if (name == "search") searchOpen.value = true;
+  if (name == "chart" && !selecting.value) uni.navigateTo({ url: "/pages/stats/index" });
 }
 function onSearchInput(value: string): void {
-  backToTop();
   query.value = value;
 }
 function closeSearch(): void {
@@ -155,7 +314,7 @@ const visiblePairs = computed(() => pairs.value.slice(listWindow.value.first, li
 const selecting = ref<boolean>(false);
 /** 选中的行键（platform:id）：历史记录里同一首歌只会有一条，键足够唯一 */
 const selectedKeys = ref<string[]>([]);
-watch(query, (): void => { selectedKeys.value = []; });
+watch([query, period, source], (): void => { selectedKeys.value = []; backToTop(); });
 
 function rowKey(song: Song): string {
   return song.platform + ":" + song.id;
@@ -193,12 +352,16 @@ function onRowTap(song: Song): void {
   }
   play(song);
 }
+function selectedSongs(): Song[] {
+  const keys = new Set(selectedKeys.value);
+  return historySongs.value.filter((song: Song) => keys.has(rowKey(song)));
+}
+function enqueueSelected(): void {
+  const picked = selectedSongs();
+  if (picked.length > 0) player.enqueueMany(picked);
+}
 function confirmBatchRemove(): void {
-  const picked: Song[] = [];
-  const list = historySongs.value;
-  for (let i = 0; i < list.length; i++) {
-    if (selectedKeys.value.indexOf(rowKey(list[i])) >= 0) picked.push(list[i]);
-  }
+  const picked = selectedSongs();
   if (picked.length == 0) return;
     qtConfirm({
     title: "移除播放记录",
@@ -207,8 +370,7 @@ function confirmBatchRemove(): void {
     danger: true,
   }).then((ok: boolean) => {
       if (!ok) return;
-      player.removeHistoryMany(picked);
-      qtShowToast({ title: "已移除 " + picked.length + " 首", icon: "none" });
+      removeRecords(picked);
       selectedKeys.value = [];
       selecting.value = false;
   });
@@ -232,20 +394,51 @@ async function play(song: Song): Promise<void> {
   }
 }
 
+const removedCount = ref(0);
+let previousHistory: Song[] | null = null;
+let undoTimer: number | null = null;
+function forgetRemoval(): void {
+  if (undoTimer != null) clearTimeout(undoTimer);
+  undoTimer = null;
+  previousHistory = null;
+  removedCount.value = 0;
+}
+watch(() => player.history, forgetRemoval, { flush: "sync" });
+onBeforeUnmount(forgetRemoval);
+function removeRecords(tracks: Song[]): void {
+  const snapshot = player.history;
+  player.removeHistoryMany(tracks);
+  if (player.history.length == snapshot.length) return;
+  previousHistory = snapshot;
+  removedCount.value = snapshot.length - player.history.length;
+  undoTimer = setTimeout(forgetRemoval, 6000) as unknown as number;
+}
+function undoRemoval(): void {
+  if (previousHistory == null) return;
+  player.history = previousHistory;
+  player.persist();
+}
 function clearHistory(): void {
-    qtConfirm({
+  if (filtering.value) return;
+  const tracks = player.history;
+  qtConfirm({
     title: "清空最近播放",
     content: "确定清空全部播放记录吗？",
     confirmText: "清空",
     danger: true,
   }).then((ok: boolean) => {
-      if (ok) {
-        player.clearHistory();
-      }
+    if (ok && tracks === player.history) removeRecords(tracks);
   });
 }
 
-function discover(): void {
+function onEmptyAction(): void {
+  if (filtering.value) {
+    selecting.value = false;
+    period.value = 0;
+    source.value = "";
+    closeSearch();
+    return;
+  }
   qtSwitchTab("/pages/home/index");
 }
 </script>
@@ -254,32 +447,81 @@ function discover(): void {
 .page {
   flex: 1;
   min-height: 0;
-  padding: 20rpx 24rpx 0;
+  padding: 8rpx 24rpx 0;
 }
 .page-wide {
-  padding: 20px 26px 0;
+  padding: 8px 26px 0;
 }
 
+.history-head {
+  flex-shrink: 0;
+  border-bottom-width: 1px;
+  border-bottom-style: solid;
+}
+.history-head-wide {
+  padding-bottom: 12px;
+}
+.history-hero {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6rpx 0 14rpx;
+}
+.history-hero-main {
+  flex-direction: row;
+  align-items: center;
+  flex-shrink: 1;
+  min-width: 0;
+}
+.history-count {
+  margin-left: 16rpx;
+  font-size: 24rpx;
+}
+.history-bar {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2rpx 0 14rpx;
+}
+.select-bar {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12rpx 20rpx;
+  border-width: 1px;
+  border-style: solid;
+  border-radius: 20rpx;
+  flex-shrink: 0;
+}
 .summary {
   flex-direction: row;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 24rpx 28rpx;
-  border-width: 1px; border-style: solid;
-  border-radius: 24rpx;
 }
 .summary-wide {
-  padding: 16px 20px;
-  border-radius: 14px;
+  padding: 4px 0 10px;
 }
 .summary-search { flex-grow: 1; flex-basis: 160px; min-width: 0; margin-top: 0; margin-bottom: 0; }
-.history-search { margin-left: 8px; flex-shrink: 0; }
+.history-report { margin-left: 8px; flex-shrink: 0; }
+.history-search { margin-left: 4px; flex-shrink: 0; }
+.history-tools { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-top: 6px; flex-shrink: 0; }
+.history-tools-wide { margin-top: 0; }
+.history-group { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.history-gap { margin-left: 8px; }
+.history-play-wide { margin-left: auto; }
 .sub {
   font-size: 24rpx;
 }
+.sub-strong {
+  font-weight: 600;
+}
 .sub-wide {
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 500;
 }
 .summary-acts {
   flex-direction: row;
@@ -293,16 +535,53 @@ function discover(): void {
 }
 /* 管理态的操作链接：靠右排列并互相留距（Vapor 禁后代/子选择器，逐个挂类） */
 .act-link {
-  margin-left: 24rpx;
+  margin-left: 16rpx;
+  padding: 0 4rpx;
+  line-height: 56rpx;
   font-size: 24rpx;
 }
+.act-link-strong {
+  font-weight: 500;
+}
 .act-link-wide {
-  margin-left: 14px;
+  margin-left: 12px;
+  padding: 0 2px;
+  line-height: 34px;
   font-size: 13px;
 }
+.act-sep {
+  width: 1px;
+  height: 22rpx;
+  margin-left: 16rpx;
+  margin-right: 2rpx;
+}
+.act-sep-wide {
+  height: 12px;
+  margin-left: 12px;
+  margin-right: 0;
+}
+.undo-bar {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12rpx;
+  padding: 6rpx 12rpx 6rpx 20rpx;
+  border-width: 1px;
+  border-style: solid;
+  border-radius: 18rpx;
+  flex-shrink: 0;
+}
+.undo-bar-wide {
+  margin-top: 10px;
+  padding: 4px 10px 4px 16px;
+  border-radius: 10px;
+}
+.undo-text {
+  flex-shrink: 1;
+}
 .danger-btn {
-  margin-left: 24rpx;
-  padding: 8rpx 22rpx;
+  margin-left: 20rpx;
+  padding: 10rpx 22rpx;
   border-radius: 999rpx;
 }
 .danger-btn-wide {
@@ -320,7 +599,7 @@ function discover(): void {
 .scroll {
   flex: 1;
   min-height: 0;
-  margin-top: 20rpx;
+  margin-top: 10rpx;
 }
 .scroll-wide {
   margin-top: 12px;

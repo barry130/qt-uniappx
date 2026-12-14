@@ -35,8 +35,11 @@ function home(mode = 'double-exit') {
   let now = 10000, back, shown, hidden;
   const effects = [], watchers = [], settings = { mode }, overlays = { queue: false, tool: false };
   const sheet = { visible: { value: false } };
+  const shortcutOpen = { value: false };
+  let localMixesPageVisible = false, localMixRefreshTimer = null;
   const scope = {
-    homeBackSettings: settings, homeActionSheet: sheet,
+    homeBackSettings: settings, homeActionSheet: sheet, shortcutOpen,
+    localMixesPageVisible, localMixRefreshTimer,
     onBackPress: cb => { back = cb; }, onHide: cb => { hidden = cb; }, onShow: cb => { shown = cb; },
     watch: (getter, cb) => watchers.push({ getter, cb, value: getter() }),
     Date: { now: () => now },
@@ -51,7 +54,7 @@ function home(mode = 'double-exit') {
   };
   runInNewContext(js(homeHandler + '\n' + homeSource.match(/onShow\(\(\) => \{[\s\S]*?\n\}\);/)[0]), scope);
   return {
-    effects, overlays, sheet, press: (from = 'backbutton') => back({ from }),
+    effects, overlays, sheet, shortcutOpen, press: (from = 'backbutton') => back({ from }),
     advance: ms => { now += ms; }, show: () => shown(), hide: () => hidden(),
     setMode(value) {
       settings.mode = value;
@@ -147,6 +150,20 @@ await test('programmatic back, picker, queue and wide tool never count as exit p
     else h.overlays[overlay] = true;
     h.press(); h.advance(50); h.press();
     assert.deepEqual(h.effects, ['再按一次退出应用', overlay, '再按一次退出应用']);
+  }
+});
+
+await test('shortcut editor consumes back and releases its overlay when leaving Home', () => {
+  for (const mode of ['background', 'double-exit']) {
+    const page = home(mode);
+    page.shortcutOpen.value = true;
+    assert.equal(page.press(), true);
+    assert.equal(page.shortcutOpen.value, false);
+    assert.deepEqual(page.effects, []);
+    page.shortcutOpen.value = true;
+    page.hide(); page.show();
+    assert.equal(page.shortcutOpen.value, false);
+    assert.deepEqual(page.effects, []);
   }
 });
 

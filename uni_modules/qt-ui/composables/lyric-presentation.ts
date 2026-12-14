@@ -1,5 +1,10 @@
 export type QtLyricFocus = { opacity: number; blurPx: number };
 
+export function lyricCompanionSize(main: number, ratio: number, minimum: number): number {
+  const size = Math.min(main * 0.78, Math.max(minimum, main * ratio));
+  return Math.round(size * 100) / 100;
+}
+
 /** Native-compatible text paint; clearing a shadow is explicit on reused nodes. */
 export function lyricTextFocusStyle(color: string, blurPx: number): string {
   const radius = isFinite(blurPx) ? Math.max(0, Math.min(1.5, blurPx)) : 0;

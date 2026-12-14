@@ -81,7 +81,11 @@
           <view v-if="playingPodcast && captionOn" class="caption-strip caption-strip-wide" :style="'background-color:' + theme.skin.surfaceStrong + ';'">
             <text class="caption-strip-text" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)" :max-lines="3">{{ captionText() }}</text>
           </view>
-          <scroll-view direction="horizontal" class="lyric-tools-scroll" :style="wideLyricToolsStyle" :show-scrollbar="false">
+          <view v-if="showLyricNavigation" class="lyric-navigation" :style="wideLyricToolsStyle">
+            <QtButton label="回到当前行" variant="outline" size="sm" @click="resumeSubtitleFollowing" />
+            <QtButton :label="lyricTargetLabel" icon="play" size="sm" @click="playLyricTarget" />
+          </view>
+          <scroll-view v-else direction="horizontal" class="lyric-tools-scroll" :style="wideLyricToolsStyle" :show-scrollbar="false">
           <view class="lyric-tools-row-wide" :class="wideShort ? 'lyric-tools-row-short' : ''">
           <QtButton v-if="tv.enabled" data-qt-tv-id="player-lyric-browse" :label="tvLyricBrowsing ? '恢复跟随' : '浏览歌词'" variant="outline" size="sm" :disabled="lyricLoading || noLyricYet" @click="toggleTvLyricBrowsing" />
           <view v-if="tv.enabled" class="player-tv-tools-gap"></view>
@@ -147,7 +151,7 @@
           </view>
           </scroll-view>
           <QtFocusLyrics v-if="immersiveLyrics" :lines="lyricLines" :active-index="activeLyric" :position="displayProgress - lyricOffsetSec()" :rhythm="playingStyle.style == 'rhythm'" :align-start="playingStyle.style != 'rhythm'" :ink="playerInk" :muted="playerMuted" :size-scale="lyricSize.scale" :height-px="wideFocusHeight" :loading="lyricLoading" :active="pageVisible" @copy="copyLyric" />
-          <scroll-view v-if="!immersiveLyrics" class="lyric lyric-viewport" direction="vertical" :scroll-top="lyricScrollTop" :scroll-with-animation="lyricScrollAnimated && !qtPerformance.reduceMotion" :show-scrollbar="false" @scroll="onLyricUserScroll" @touchstart="onLyricScrollTouchStart">
+          <scroll-view v-if="!immersiveLyrics" class="lyric lyric-viewport" direction="vertical" :scroll-with-animation="lyricScrollAnimated && !qtPerformance.reduceMotion" :scroll-top="lyricScrollTop" :show-scrollbar="false" @scroll="onLyricUserScroll" @touchstart="onLyricScrollTouchStart">
             <view :style="'height:' + lyricPadStyle"></view>
             <view v-for="(line, index) in lyricLines" :key="index" class="lyric-line lyric-line-wide" :data-qt-tv-id="tv.enabled ? 'player-lyric:' + lyricLinesKey + ':' + index : ''" :class="galleryLyrics ? 'lyric-line-gallery lyric-line-gallery-wide' : ''" :style="lineOpacityStyle(index)" @click.stop="onLyricLineTap(line, index)" @longpress.stop="copyLyric(line, index)">
               <!-- 逐行歌词顺序：词 / 罗马音 / 译文 / 滚动提示条。罗马音更贴近主行（与 PC PlayingPage.tsx:381 同口径） -->
@@ -159,12 +163,12 @@
                   </view>
                 </view>
               </view>
-              <text v-else class="lrc lrc-wide" :style="lrcStyle(index)" :class="index == activeLyric ? 'lrc-active' : ''" >{{ subtitlePrimaryText(line) }}</text>
+              <text v-else class="lrc" :style="lrcStyle(index)" :class="index == activeLyric ? 'lrc-active' : ''" >{{ subtitlePrimaryText(line) }}</text>
               <text v-if="hasRoma(line)" class="lrc-roma lrc-roma-wide" :style="lrcRomaStyle(index)">{{ line.romanization }}</text>
               <text v-if="hasTr(line)" class="lrc-tr lrc-tr-wide" :style="lrcTrStyle(index)" :class="index == activeLyric ? 'lrc-tr-active' : ''" >{{ line.translation }}</text>
               <view v-if="lyricSeekable && lyricTimesVisible && index == lyricTargetIndex" class="lrc-scroll-hint lrc-scroll-hint-wide" :style="'background-color:' + playerRail + ';'">
-                <text class="lrc-hint-time lrc-hint-time-wide" :style="('color:' + playerInk + ';') + qtFontDual(24, 12)">{{ format(line.time) }}</text>
-                <QtIcon name="play" :size="14" :color="playerInk" />
+                <text v-if="tv.enabled || playingPodcast" class="lrc-hint-time lrc-hint-time-wide" :style="('color:' + playerInk + ';') + qtFontDual(24, 12)">{{ format(line.time) }}</text>
+                <QtIcon v-if="tv.enabled || playingPodcast" name="play" :size="14" :color="playerInk" />
               </view>
             </view>
             <view v-if="lyricLines.length == 0" class="lyric-empty lyric-empty-wide"><text class="lrc-empty lrc-empty-wide" :style="'color:' + playerMuted + ';' + qtFontDual(26, 15)">{{ lyricLoading ? (playingPodcast ? '正在加载文稿' : '正在加载歌词') : (playingPodcast ? '本集暂无文稿，可使用实时字幕' : '纯音乐，请欣赏') }}</text></view>
@@ -190,7 +194,7 @@
               <image v-if="!wideControlsStacked && art() != ''" class="footer-cover" :style="'border-radius:' + (theme.coverRadius == 'soft' ? '8px;' : '4px;')" :src="art()" mode="aspectFill" />
               <view v-if="!wideControlsStacked" class="footer-copy">
                 <text :style="'color:' + playerInk + ';' + qtFontPx(13)" :max-lines="1">{{ name() }}</text>
-                <text :style="'color:' + playerMuted + ';' + qtFontPx(11)" :max-lines="1">{{ artistText() }}</text>
+                <text :style="'color:' + playerMuted + ';' + qtFontPx(11)" :max-lines="1">{{ artistText() + (!playingPodcast && songStyleBadgeText.length > 0 ? ' · ' + songStyleBadgeText : '') }}</text>
               </view>
             </view>
             <QtPodcastTransport v-if="playingPodcast" />
@@ -246,7 +250,7 @@
         </scroll-view>
         <QtFocusLyrics v-if="immersiveLyrics" :lines="lyricLines" :active-index="activeLyric" :position="displayProgress - lyricOffsetSec()" :rhythm="playingStyle.style == 'rhythm'" :align-start="playingStyle.style != 'rhythm'" :ink="playerInk" :muted="playerMuted" :size-scale="lyricSize.scale" :height-px="compactFocusHeight" :loading="lyricLoading" :active="pageVisible" @copy="copyLyric" />
 
-        <scroll-view v-if="showLyric && !immersiveLyrics" class="lyric lyric-viewport" :style="portraitLyricStyle" direction="vertical" :scroll-top="lyricScrollTop" :scroll-with-animation="lyricScrollAnimated && !qtPerformance.reduceMotion" :show-scrollbar="false" @click="onLyricBackgroundTap" @scroll="onLyricUserScroll" @touchstart="onLyricScrollTouchStart">
+        <scroll-view v-if="showLyric && !immersiveLyrics" class="lyric lyric-viewport" :style="portraitLyricStyle" direction="vertical" :scroll-with-animation="lyricScrollAnimated && !qtPerformance.reduceMotion" :scroll-top="lyricScrollTop" :show-scrollbar="false" @click="onLyricBackgroundTap" @scroll="onLyricUserScroll" @touchstart="onLyricScrollTouchStart">
           <view :style="'height:' + lyricPadStyle"></view>
           <view v-for="(line, index) in lyricLines" :key="index" class="lyric-line" :data-qt-tv-id="tv.enabled ? 'player-lyric:' + lyricLinesKey + ':' + index : ''" :class="galleryLyrics ? 'lyric-line-gallery' : ''" :style="lineOpacityStyle(index)" @click.stop="onLyricLineTap(line, index)" @longpress.stop="copyLyric(line, index)">
             <!-- 同上顺序：词 / 罗马音 / 译文 / 滚动提示条 -->
@@ -262,8 +266,8 @@
             <text v-if="hasRoma(line)" class="lrc-roma" :style="lrcRomaStyle(index)">{{ line.romanization }}</text>
             <text v-if="hasTr(line)" class="lrc-tr" :style="lrcTrStyle(index)" :class="index == activeLyric ? 'lrc-tr-active' : ''" >{{ line.translation }}</text>
             <view v-if="lyricSeekable && lyricTimesVisible && index == lyricTargetIndex" class="lrc-scroll-hint" :style="'background-color:' + playerRail + ';'">
-              <text class="lrc-hint-time" :style="('color:' + playerInk + ';') + qtFontDual(24, 14)">{{ format(line.time) }}</text>
-              <QtIcon name="play" :size="18" :color="playerInk" />
+              <text v-if="tv.enabled || playingPodcast" class="lrc-hint-time" :style="('color:' + playerInk + ';') + qtFontDual(24, 14)">{{ format(line.time) }}</text>
+              <QtIcon v-if="tv.enabled || playingPodcast" name="play" :size="18" :color="playerInk" />
             </view>
           </view>
           <view v-if="lyricLines.length == 0" class="lyric-empty"><text class="lrc-empty" :style="('color:' + playerMuted + ';') + qtFontDual(26, 14)">{{ lyricLoading ? (playingPodcast ? '正在加载文稿' : '正在加载歌词') : (playingPodcast ? '本集暂无文稿，可使用实时字幕' : '纯音乐，请欣赏') }}</text></view>
@@ -280,7 +284,11 @@
 
         <!-- 歌词工具行：切到歌词视图才出现，位于工具图标行上方（原来常驻右上角太挤，
              放到进度条正上方又太贴近播放栏，所以再往上提一行） -->
-        <scroll-view v-if="showLyric || immersiveLyrics" class="lyric-tools-scroll" direction="horizontal" :show-scrollbar="false" :style="compactLyricToolsStyle">
+        <view v-if="showLyricNavigation" class="lyric-navigation" :style="compactLyricToolsStyle">
+          <QtButton label="回到当前行" variant="outline" size="sm" @click="resumeSubtitleFollowing" />
+          <QtButton :label="lyricTargetLabel" icon="play" size="sm" @click="playLyricTarget" />
+        </view>
+        <scroll-view v-else-if="showLyric || immersiveLyrics" class="lyric-tools-scroll" direction="horizontal" :show-scrollbar="false" :style="compactLyricToolsStyle">
         <view class="lyric-tools-row" :style="compactLyricToolsStyle">
           <QtButton v-if="tv.enabled" data-qt-tv-id="player-lyric-browse" :label="tvLyricBrowsing ? '恢复跟随' : '浏览歌词'" variant="outline" size="sm" :disabled="lyricLoading || noLyricYet" @click="toggleTvLyricBrowsing" />
           <view v-if="tv.enabled" class="player-tv-tools-gap"></view>
@@ -347,7 +355,7 @@
 
         <view class="prog-meta-row" :style="'height:' + portraitMetrics.metaRowPx + 'px;'">
           <text class="prog-time" :style="('color:' + playerMuted + ';') + qtFontDual(20, 12)">{{ format(displayProgress) }}</text>
-          <text class="prog-quality" :style="('color:' + playerMuted + ';') + qtFontDual(20, 12)">{{ bitrateKbps > 0 ? bitrateKbps + ' kbps' : '' }}</text>
+          <text class="prog-quality" :style="('color:' + playerMuted + ';') + qtFontDual(20, 12)">{{ progMetaCenterText }}</text>
           <text class="prog-time" :style="('color:' + playerMuted + ';') + qtFontDual(20, 12)">{{ format(player.duration) }}</text>
         </view>
 
@@ -397,12 +405,23 @@
         <view ref="tvQueuePanel" class="sheet qt-tv-skip" :style="sheetSlideStyle + 'background-color:' + theme.skin.sheetSurface + ';border-color:' + theme.skin.border + ';' + queueDrawerWideStyle" :class="layout.isWide ? 'sheet-wide sheet-queue-wide' : ''" @click.stop>
           <view class="sheet-handle" :style="'background-color:' + theme.skin.surfaceMuted + ';'" :class="layout.isWide ? 'sheet-handle-wide sheet-handle-drawer-wide' : ''"></view>
           <view class="sheet-head" :class="layout.isWide ? 'sheet-head-wide' : ''">
+            <template v-if="queueSearching">
+              <QtListFilter class="queue-find" v-model="queueQuery" placeholder="查找歌名、歌手或专辑" :autofocus="true" :closable="true" @close="queueTools.closeSearch" />
+              <text class="sheet-count" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(22, 12)">{{ queueCounter }}</text>
+              <QtButton label="" icon="arrow-up" variant="ghost" size="sm" @click="queueTools.jump(-1)" />
+              <QtButton label="" icon="arrow-down" variant="ghost" size="sm" @click="queueTools.jump(1)" />
+            </template>
+            <template v-else>
             <text class="sheet-title" :style="('color:' + theme.skin.text + ';') + qtFontDual(30, 17)" :class="layout.isWide ? 'sheet-title-wide' : ''">播放列表</text>
-            <text class="sheet-count" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12)" :class="layout.isWide ? 'sheet-count-wide' : ''">{{ player.queue.length }} 首</text>
+            <text v-if="!queueCanUndo" class="sheet-count" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12)" :class="layout.isWide ? 'sheet-count-wide' : ''">{{ player.queue.length }} 首</text>
             <view class="sheet-actions">
+              <QtButton v-if="queueCanUndo" label="撤销移除" variant="ghost" size="sm" @click="queueTools.undo" />
+              <QtButton v-else-if="!tv.enabled && player.queue.length > 0" label="" icon="search" variant="ghost" size="sm" @click="queueSearching = true" />
+              <QtButton v-if="!tv.enabled && !queueCanUndo && player.currentIndex() >= 0" label="" icon="locate-fixed" variant="ghost" size="sm" @click="revealQueueIndex(currentQueueOccurrenceIndex())" />
               <QtIcon class="sheet-act" name="trash" :size="layout.isWide ? 18 : 34" :color="theme.skin.textMuted" @click="clearQueue" />
               <QtIcon class="sheet-act" name="close" :size="layout.isWide ? 18 : 34" :color="theme.skin.textMuted" @click="queueOpen = false" />
             </view>
+            </template>
           </view>
           <scroll-view class="sheet-list queue-list-viewport" :style="'height:' + queueMetrics.viewportPx + 'px;'" :direction="queueContentHeight > queueMetrics.viewportPx + 1 ? 'vertical' : 'none'" :show-scrollbar="queueContentHeight > queueMetrics.viewportPx + 1" :scroll-top="queueScrollTop" :scroll-with-animation="false" @scroll="onQueueScroll" @touchstart="onQueueTouchStart">
             <view class="queue-spacer" :style="'height:' + queueContentHeight + 'px;'">
@@ -416,9 +435,10 @@
                 @click="queueRowAction(row, 'play')"
                 @longpress="queueActions(row)"
               >
-                <view class="queue-index" :class="layout.isWide ? 'queue-index-wide' : ''">
-                  <QtIcon v-if="isCurrentQueueRow(row)" :name="player.playing ? 'volume' : 'pause'" :size="layout.isWide ? 17 : 28" :color="theme.skin.accent" />
-                  <text v-else :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(22, 12)">{{ row.index + 1 }}</text>
+                <view class="queue-index" :class="layout.isWide ? 'queue-index-wide' : ''" :style="queueIndexStyle">
+                  <QtIcon v-if="queueMatch == row.index" name="search" :size="layout.isWide ? 17 : 28" :color="theme.skin.accent" />
+                  <QtIcon v-else-if="isCurrentQueueRow(row)" :name="player.playing ? 'volume' : 'pause'" :size="layout.isWide ? 17 : 28" :color="theme.skin.accent" />
+                  <text v-else class="queue-index-num" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(22, 12)" :max-lines="1">{{ row.index + 1 }}</text>
                 </view>
                 <view class="queue-info" :class="layout.isWide ? 'queue-info-wide' : ''">
                   <text class="queue-name" :style="('color:' + (isCurrentQueueRow(row) ? theme.skin.accent : theme.skin.text) + ';') + qtFontDual(27, 15)" :class="[isCurrentQueueRow(row) ? 'queue-name-active' : '', layout.isWide ? 'queue-name-wide' : '']" :max-lines="1">{{ row.song.name }}</text>
@@ -558,6 +578,20 @@ import {
 } from "@/services/audio-recognition";
 import { cancelSubtitleTranslation, subtitleTranslations, translateSubtitleCues } from "@/services/subtitle-translation";
 import type { SubtitleTranslationJob } from "@/services/subtitle-translation";
+import {
+  getSongStyle,
+  hasRecognizedStyle,
+  isSongEligibleForStyle,
+  isSongStyleEnabled,
+  isSongStyleAnalyzing,
+  isSongStyleOfflineSupported,
+  analyzeSongStyleOffline,
+  formatSongStyleBadge,
+  formatSongStyleDetail,
+  songStyleEnabled,
+  songStyleTick,
+} from "@/services/song-style";
+import { styleModelReadyForAnalysis, ensureStyleModelAtStartup } from "@/services/style-model";
 import { qtRailNavigate } from "@/uni_modules/qt-ui/composables/qt-nav";
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
 import { qtPerformance } from "@/uni_modules/qt-ui/composables/use-qt-performance";
@@ -576,9 +610,11 @@ import { resolvePlayingBackground, playingBackgroundColor } from "@/uni_modules/
 import QtMarquee from "@/uni_modules/qt-ui/components/qt-marquee/qt-marquee.uvue";
 import { portraitPlayerMetrics, widePlayerMetrics, playerQueueMetrics, playerQueueWindow, playerQueueAnchorScroll, playerOffsetMetrics, playerOffsetThumbLeft, playerOffsetFromClientX } from "@/uni_modules/qt-ui/composables/player-presentation";
 import { playbackQueueManagement } from "@/uni_modules/qt-ui/composables/playback-queue";
+import { useQueueTools } from "@/uni_modules/qt-ui/composables/use-queue-tools";
+import QtListFilter from "@/uni_modules/qt-ui/components/qt-list-filter/qt-list-filter.uvue";
 import { playingTrackMetrics } from "@/uni_modules/qt-ui/composables/playing-track-metrics";
 import { turntableMetrics, turntableStyles } from "@/uni_modules/qt-ui/composables/turntable-presentation";
-import { lyricFocusAt, lyricTextFocusStyle } from "@/uni_modules/qt-ui/composables/lyric-presentation";
+import { lyricCompanionSize, lyricFocusAt, lyricTextFocusStyle } from "@/uni_modules/qt-ui/composables/lyric-presentation";
 import type { SheetAction } from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
 import QtActionSheet from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
 import QtSheet from "@/uni_modules/qt-ui/components/qt-sheet/qt-sheet.uvue";
@@ -610,7 +646,7 @@ import { desktopLyric } from "@/services/desktop-lyric";
 import { platformLabel, platformShort } from "@/services/platform";
 import { SOURCE_QUALITIES_CHANGED_EVENT } from "@/services/source-quality";
 import { isHarmonyOs } from "@/services/app-native";
-import { localFileSizeOf, localFirstDiagnose } from "@/services/local-first";
+import { localFileSizeOf, localFirstDiagnose, readLocalAudioItems } from "@/services/local-first";
 import { savePreferredSource, preferredSource } from "@/services/preferred-source";
 import { sourceEnabled } from "@/services/source-policy";
 import { qtDiag } from "@/services/diag";
@@ -691,7 +727,7 @@ const offsetOpen = ref(false);
  * 歌词字号（页内弹层）。与偏移不同，字号是**全局偏好**而不是按曲目：用户调的是
  * 自己的阅读舒适度，切歌再调一遍是负担，所以直接落 stores/lyric-size.ts 的单档。
  * 值本身只存在 store 里，本页只做编辑与乘算 —— 三个渲染口径
- * （普通行 lrcStyle / 译文与罗马音 lrcTrStyle+lrcRomaStyle / 逐字 karaokeFontSize）
+ * （普通行、译文与罗马音、逐字歌词）
  * 与沉浸式 QtFocusLyrics 的 sizeScale 全部读同一个倍率，改一处即全页一致。
  */
 const lyricSize = useLyricSizeStore();
@@ -802,6 +838,7 @@ function openSubtitleDisplay(): void {
 
 function resumeSubtitleFollowing(): void {
   subtitleBrowsing.value = false;
+  lyricTouchAt = 0;
   lyricUserScrollAt = 0;
   hideLyricTimes();
   updateLyricScroll(true);
@@ -1374,7 +1411,16 @@ function barToolList(onlyVisible: boolean): PlayerBarToolMeta[] {
     if (playerBarFixed(tool.id)) continue;
     if (tool.adminOnly && !showPlayUrlEntry.value) continue;
     if (onlyVisible && !playerBar.isVisible(tool.id)) continue;
+    if (playingLocalFile.value && (tool.id == "source" || tool.id == "quality" || tool.id == "download")) {
+      if (!out.some((entry) => entry.id == "file")) out.push({ id: "file", label: "文件信息", hint: "查看当前音频文件", icon: "info", adminOnly: false });
+      continue;
+    }
     out.push(tool);
+  }
+  if (!onlyVisible) out.unshift({ id: "playlists", label: "管理收藏歌单", hint: "添加到多个歌单或移出歌单", icon: "heart", adminOnly: false });
+  if (onlyVisible && playingLocalFile.value && !casting.value && out.length < PLAYER_BAR_MAX_VISIBLE && out.some((tool) => tool.id == "file") && !out.some((tool) => tool.id == "equalizer")) {
+    const equalizer = PLAYER_BAR_TOOLS.find((tool) => tool.id == "equalizer");
+    if (equalizer != null) out.push(equalizer);
   }
   return out;
 }
@@ -1407,6 +1453,8 @@ function onBarTool(id: string): void {
   if (id == "podcast-bookmarks") bookmarksVisible.value = true;
   else if (id == "podcast-transcript") { showLyric.value = true; tvCoverShown.value = false; }
   else if (id == "download") doDownload();
+  else if (id == "file") openPlaybackSource();
+  else if (id == "playlists") openPickerFor(player.current, null);
   else if (id == "quality") switchQuality();
   else if (id == "dislike") openDislikeSheet();
   else if (id == "speed") { if (playingPodcast.value) openPodcastRate(); else cycleRate(); }
@@ -1646,7 +1694,7 @@ const sheetSlideStyle = computed<string>(() => qtPerformance.reduceMotion ? "tra
 const queueDrawerWideStyle = computed((): string => (layout.isWide ? "width:" + qtSheetWidth("drawer") + "px;" : "") + "height:" + queueMetrics.value.panelHeightPx + "px;max-height:" + queueMetrics.value.panelHeightPx + "px;");
 /** 歌词视口当前是否展示：宽屏右侧歌词面板常驻，竖屏看 showLyric。
     歌词的测量与自动跟随滚动一律以此为准 —— 之前错用竖屏的 showLyric 门控，宽屏歌词不跟随、定位错乱。 */
-const lyricVisible = computed((): boolean => !immersiveLyrics.value && (layout.isWide || showLyric.value));
+const lyricVisible = computed((): boolean => pageVisible.value && !immersiveLyrics.value && (layout.isWide || showLyric.value));
 const lyricSeekable = computed((): boolean => (playingStyle.style == "classic" || playingStyle.style == "gallery" || tvLyricBrowsing.value) && lyricVisible.value);
 
 /** 桌面歌词开关状态：与 services/desktop-lyric 的真相同步（onShow 里重读一次） */
@@ -1754,6 +1802,7 @@ function playbackQualityLabel(source: string, quality: string): string {
  */
 const playbackSourceLabel = computed((): string => {
   if (player.current == null) return "播放来源";
+  if (player.preparingPlayback) return "正在准备…";
   if (playingLocalFile.value) return "本地";
   if (playingPodcast.value) return "播客";
   let label = platformShort(playbackSourceId.value);
@@ -1764,15 +1813,55 @@ const playbackSourceLabel = computed((): string => {
 /** 歌词页标题第二行要「平台 + 音质全称、不滚动」，这里用全名而不是上面的短名。 */
 const playbackSourceLabelFull = computed((): string => {
   if (player.current == null) return "播放来源";
+  if (player.preparingPlayback) return "正在准备播放…";
   if (playingLocalFile.value) return "本地文件";
   if (playingPodcast.value) return "播客音频";
   const label = platformLabel(playbackSourceId.value);
   const quality = playbackQualityLabel(playbackSourceId.value, playbackQualityId.value);
   return label + (quality.length > 0 ? " · " + quality : "");
 });
+const currentSongStyle = computed(() => {
+  const _tick = songStyleTick.value;
+  if (!songStyleEnabled.value || !isSongStyleEnabled() || _tick < 0 || playingPodcast.value || player.current == null) return null;
+  return getSongStyle(player.current);
+});
+const songStyleBadgeText = computed((): string => {
+  if (!songStyleEnabled.value || !isSongStyleEnabled()) return "";
+  return formatSongStyleBadge(currentSongStyle.value);
+});
+const songStyleDetailText = computed((): string => {
+  if (!songStyleEnabled.value || !isSongStyleEnabled()) return "";
+  return formatSongStyleDetail(currentSongStyle.value);
+});
+const progMetaCenterText = computed((): string => {
+  const parts: string[] = [];
+  if (!playingPodcast.value && songStyleBadgeText.value.length > 0) parts.push(songStyleBadgeText.value);
+  if (bitrateKbps.value > 0) parts.push(bitrateKbps.value + " kbps");
+  return parts.join(" · ");
+});
+const localFilename = computed((): string => {
+  const current = player.current;
+  if (current == null || !playingLocalFile.value || !playbackSourceOpen.value) return "";
+  let path = player.localFirstPathOf(current) || current.url || "";
+  if (path.startsWith("content://")) {
+    const item = readLocalAudioItems().find((entry) => entry.uri == path);
+    path = item?.path || "";
+  }
+  return path.substring(path.lastIndexOf("/") + 1);
+});
 const playbackFileText = computed((): string => {
-  const details = bitrateKbps.value > 0 ? "实测码率 " + bitrateKbps.value + " kbps" : "";
-  return details;
+  const parts: string[] = [];
+  const current = player.current;
+  if (playingLocalFile.value && current != null) {
+    if (localFilename.value.length > 0) parts.push(localFilename.value);
+  } else if (!playingPodcast.value && current != null) {
+    const preference = player.effQualityOf(current);
+    parts.push("偏好音质 " + playbackQualityLabel(current.platform, preference));
+    if (playbackQualityId.value.length > 0 && playbackQualityId.value != preference) parts.push("播放档位 " + playbackQualityLabel(playbackSourceId.value, playbackQualityId.value));
+  }
+  if (bitrateKbps.value > 0) parts.push("实测码率 " + bitrateKbps.value + " kbps");
+  if (!playingPodcast.value && songStyleBadgeText.value.length > 0) parts.push("曲风 " + songStyleBadgeText.value);
+  return parts.join("\n");
 });
 /** Native material images share one canvas; the rotating wrapper is record-sized and centered. */
 const portraitDiscWrapStyle = computed((): string => portraitTurntableStyles.value.canvasSize + "position:relative;align-self:center;margin-top:" + (portraitMetrics.value.artTopRpx * portraitUnit.value).toFixed(2) + "px;");
@@ -1850,8 +1939,27 @@ function statusBarPx(): number {
   }
 }
 const queueMetrics = computed(() => playerQueueMetrics(layout.paneWidth, layout.paneHeight, layout.isWide, layout.safeBottomPx, fontScale.scale, layout.windowWidth));
+const queueTools = useQueueTools(player, revealQueueIndex);
+const { searching: queueSearching, query: queueQuery, counter: queueCounter, canUndo: queueCanUndo, matchIndex: queueMatch } = queueTools;
+function revealQueueIndex(index: number): void {
+  if (!queueOpen.value || index < 0 || index >= player.queue.length) return;
+  onQueueTouchStart();
+  queueScrollValue.value = index * queueStridePx();
+  rebuildQueueWindow();
+  publishQueueScroll(queueScrollValue.value, true);
+}
 const queueViewportPx = computed((): number => queueViewportMeasuredPx.value > 0 ? queueViewportMeasuredPx.value : queueMetrics.value.viewportPx);
 const queueRowStyle = computed((): string => "height:" + queueMetrics.value.stridePx + "px;");
+const queueIndexStyle = computed((): string => {
+  const digits = String(Math.max(1, player.queue.length)).length;
+  const scale = Math.max(1, fontScale.scale);
+  if (layout.isWide) {
+    const base = digits <= 2 ? 32 : digits == 3 ? 42 : 52;
+    return "width:" + Math.ceil(base * scale) + "px;";
+  }
+  const base = digits <= 2 ? 56 : digits == 3 ? 72 : 88;
+  return "width:" + Math.ceil(base * scale) + "rpx;";
+});
 function queueStridePx(): number { return queueMetrics.value.stridePx; }
 /** Same geometry as the row height and absolute tops, including same-isWide width/font changes. */
 const queueContentHeight = computed((): number => Math.ceil(player.queue.length * queueMetrics.value.stridePx));
@@ -1962,7 +2070,13 @@ function resetQueueViewport(): void {
 }
 // Do not key this only on isWide: compact→compact and wide→wide resizes also change geometry.
 watch(() => layout.paneWidth + ":" + layout.windowWidth + ":" + layout.paneHeight + ":" + layout.isWide + ":" + layout.safeBottomPx + ":" + fontScale.scale, () => resetQueueViewport());
-watch(queueOpen, () => resetQueueViewport());
+watch(queueOpen, () => {
+  if (!queueOpen.value) {
+    queueTools.closeSearch();
+    queueTools.forget();
+  }
+  resetQueueViewport();
+});
 
 function onQueueTouchStart(): void {
   queueOpeningIndex = -1;
@@ -2057,7 +2171,7 @@ const KARAOKE_REWIND_TOLERANCE_SEC = 0.5;
 const activeLyric = ref(0);
 const lyricScrollTop = ref(0);
 /** 歌词滚动是否带动画：拖动进度条预览时关掉，避免动画被后续 move 事件反复打断（卡顿来源之一） */
-const lyricScrollAnimated = ref(true);
+const lyricScrollAnimated = ref(false);
 
 // 歌词行副文本的空值守卫全部收进脚本：romanization/translation 是可选字段，
 // 模板里 && 不保证短路（两边都求值），内联 `x != null && x.length` 会炸（09-30 账目）
@@ -2130,9 +2244,7 @@ function openPickerFor(song: Song | null, event: any): void {
   showPicker.value = true;
 }
 
-function openPicker(event: any): void {
-  openPickerFor(player.current, event);
-}
+function openPicker(): void { toggleLike(); }
 
 /** 歌单选择器也承接首次新建，空列表同样可以打开。 */
 function pickPlaylistFor(song: Song | null, event: any): void {
@@ -2185,19 +2297,8 @@ function closeActionSheet(): void {
   sheetVisible.value = false;
   sheetSelectHandler = null;
 }
-/**
- * 宽屏歌词面板基准字号（实际渲染 = 本值 × 0.7 px，见 lrcStyle / karaokeFontSize）。
- *
- * 为什么是常量而不是 ref：这里原先留了半套配置 —— onMounted 从
- * uni.getStorageSync("qt-lyric-font-size") 回读，但全仓（含 git 历史）从无一处写入该 key，
- * 读到的永远是空、字号永远是初值。qt-pc 的播放页同样没有字号控制（只有桌面歌词窗口有，
- * 那是另一个独立开关），两端行为一致，所以直接收敛成固定值。
- * 日后真要做可调，请连 UI 一起加，不要再留「只读不写」的一半。
- */
-const WIDE_LYRIC_FONT = 27;
-/** 竖屏歌词页字号；宽屏面板行高固定 44px，维持原字号避免双语行溢出 */
+const WIDE_LYRIC_FONT = 27 * 0.7;
 const PORTRAIT_LYRIC_FONT = 44;
-let lyricCenter = 300;
 const lyricPadRpx = ref(300);
 let lyricUnit = 0.5;
 let touchStartX = 0;
@@ -2458,45 +2559,52 @@ function lyricBlurPx(index: number): number {
   const blur = qtPerformance.expensiveEffects ? lyricLineBlur.value : [];
   return index >= 0 && index < blur.length ? blur[index]! * fontScale.scale : 0;
 }
-function lrcStyle(index: number): string {
-  // 用户字号倍率（stores/lyric-size.ts）：与宽屏/竖屏基准、fontScale 三级相乘。
-  const size = lyricSize.scale;
-  if (galleryLyrics.value) return qtFontDual(Math.round(44 * size), Math.round(24 * size)) + "font-weight:600;text-align:left;line-height:1.5;color:" + (index == activeLyric.value ? playerInk.value : playerMuted.value) + ";";
-  // 高亮行只加粗变色不放大：放大会让行高随高亮位置漂移，实测行高失效。
-  const base = layout.isWide ? WIDE_LYRIC_FONT : PORTRAIT_LYRIC_FONT;
-  const unit = layout.isWide ? "px" : "rpx";
-  const scale = layout.isWide ? 0.7 : 1;
-  const color = index == activeLyric.value ? playerInk.value : playerMuted.value;
+const lyricFonts = computed(() => {
+  const wideBase = galleryLyrics.value ? 24 : WIDE_LYRIC_FONT;
+  const base = layout.isWide ? wideBase : PORTRAIT_LYRIC_FONT;
+  const main = fontScale.tv
+    ? Math.max(26, Math.round(qtFontValuePx(wideBase * lyricSize.scale)))
+    : Math.round(base * fontScale.scale * lyricSize.scale);
+  const minimum = fontScale.tv ? 20 : (layout.isWide ? 11 : 22);
+  const unit = layout.isWide || fontScale.tv ? "px;" : "rpx;";
   const family = fontScale.fontFamily != null && fontScale.fontFamily.length > 0 ? "font-family:" + fontScale.fontFamily + ";" : "";
-  return "font-size:" + Math.round(base * scale * fontScale.scale * size) + unit + ";"
-    + family
+  return {
+    main: "font-size:" + main + unit + family,
+    translation: "font-size:" + lyricCompanionSize(main, 0.7, minimum) + unit + family,
+    romanization: "font-size:" + lyricCompanionSize(main, 0.65, minimum) + unit + family,
+  };
+});
+function lrcStyle(index: number): string {
+  const active = index == activeLyric.value;
+  const scrollTarget = !active && lyricTimesVisible.value && index == lyricTargetIndex.value;
+  if (galleryLyrics.value) {
+    return lyricFonts.value.main
+      + "font-weight:" + (active ? 700 : 400) + ";text-align:left;line-height:1.5;color:"
+      + (active ? playerInk.value : playerMuted.value) + ";";
+  }
+  // 高亮行只加粗变色不放大：放大会让行高随高亮位置漂移，实测行高失效。
+  const color = active ? playerInk.value : playerMuted.value;
+  const opacity = active ? "1" : (scrollTarget ? "0.85" : "0.45");
+  const weight = active ? 700 : (scrollTarget ? 500 : 400);
+  return lyricFonts.value.main
+    + "font-weight:" + weight + ";opacity:" + opacity + ";"
     + lyricTextFocusStyle(color, lyricBlurPx(index));
 }
 function lrcTrStyle(index: number): string {
-  const size = lyricSize.scale;
-  if (galleryLyrics.value) return qtFontDual(Math.round(26 * size), Math.round(14 * size)) + "text-align:left;line-height:1.5;color:" + playerMuted.value + ";";
-  // 译文仍使用弱色；与主句共享距离柔焦，不抢当前行的视觉焦点。
-  const base = layout.isWide ? WIDE_LYRIC_FONT : PORTRAIT_LYRIC_FONT;
-  const trSize = base - 12;
-  const unit = layout.isWide ? "px" : "rpx";
-  const scale = layout.isWide ? 0.7 : 1;
-  const family = fontScale.fontFamily != null && fontScale.fontFamily.length > 0 ? "font-family:" + fontScale.fontFamily + ";" : "";
-  return "font-size:" + Math.round(trSize * scale * fontScale.scale * size) + unit + ";"
-    + family
+  const active = index == activeLyric.value;
+  const font = lyricFonts.value.translation;
+  if (galleryLyrics.value) return font + "text-align:left;line-height:1.5;opacity:" + (active ? "0.85" : "0.75") + ";color:" + playerMuted.value + ";";
+  return font
+    + "opacity:" + (active ? "0.78" : "0.42") + ";"
     + lyricTextFocusStyle(playerMuted.value, lyricBlurPx(index));
 }
-/** 罗马音：与译文同字号；柔焦属性必须直接落在 text，不能依赖父 view 继承。 */
 function lrcRomaStyle(index: number): string {
-  const size = lyricSize.scale;
-  if (galleryLyrics.value) return qtFontDual(Math.round(26 * size), Math.round(14 * size)) + "text-align:left;line-height:1.5;color:" + playerMuted.value + ";";
-  const base = layout.isWide ? WIDE_LYRIC_FONT : PORTRAIT_LYRIC_FONT;
-  const trSize = base - 12;
-  const unit = layout.isWide ? "px" : "rpx";
-  const scale = layout.isWide ? 0.7 : 1;
-  const color = index == activeLyric.value ? playerInk.value : playerMuted.value;
-  const family = fontScale.fontFamily != null && fontScale.fontFamily.length > 0 ? "font-family:" + fontScale.fontFamily + ";" : "";
-  return "font-size:" + Math.round(trSize * scale * fontScale.scale * size) + unit + ";"
-    + family
+  const active = index == activeLyric.value;
+  const font = lyricFonts.value.romanization;
+  if (galleryLyrics.value) return font + "text-align:left;line-height:1.5;opacity:" + (active ? "0.80" : "0.70") + ";color:" + playerMuted.value + ";";
+  const color = active ? playerInk.value : playerMuted.value;
+  return font
+    + "opacity:" + (active ? "0.72" : "0.40") + ";"
     + lyricTextFocusStyle(color, lyricBlurPx(index));
 }
 
@@ -2518,37 +2626,18 @@ function isKaraokeLine(line: LyricLine, index: number): boolean {
   return index == activeLyric.value && line.words != null && line.words!.length > 0;
 }
 /**
- * 逐字字体（与 lrcStyle / .lrc 完全同口径）：宽屏 WIDE_LYRIC_FONT × 0.7 px、竖屏 PORTRAIT_LYRIC_FONT rpx。
- *
- * 为什么必须写在**每个词的 <text>** 上，而不能像原来那样写在行容器 <view> 上：
- * app-uvue 的样式不继承（官方 CSS 文档「样式不继承」：父子组件属性隔离，父元素样式不影响子元素），
- * 写在 <view> 上的 font-size 对子 <text> 完全无效 —— 逐字行的每个词因此一直回落到
- * css reset 的默认 16px，比普通行的动态基准字号还小，这就是「逐字播放时字体很小」。
- * 用 computed 缓存：字形串只在 layout/字号变化时重算，不再每次渲染给每个词拼一遍。
- */
-const karaokeFontSize = computed((): string => {
-  // 四级相乘：基准 × 宽屏系数 × fontScale × 用户字号倍率（与 lrcStyle 完全同口径）
-  const size = lyricSize.scale;
-  if (galleryLyrics.value) return Math.round((layout.isWide ? 24 : 44) * fontScale.scale * size) + (layout.isWide ? "px" : "rpx");
-  const base = layout.isWide ? WIDE_LYRIC_FONT : PORTRAIT_LYRIC_FONT;
-  const scale = layout.isWide ? 0.7 : 1;
-  return Math.round(base * scale * fontScale.scale * size) + (layout.isWide ? "px" : "rpx");
-});
-/**
  * 单个词的底色样式（未唱部分）：已唱完的词（下标 < karaokeWordIndex）= 高亮色，
  * 未唱/正在唱的词 = 弱色 —— 正在唱的词由上层填充层盖住它的左半部分，底色仍是弱色。
  * font-size 必须写在这里（<text> 节点上）；font-weight 由 .lrc-karaoke-word 这个 class 提供。
  */
 function karaokeWordStyle(wordIndex: number): string {
   const sung = wordIndex < karaokeWordIndex.value;
-  const family = fontScale.fontFamily != null && fontScale.fontFamily.length > 0 ? "font-family:" + fontScale.fontFamily + ";" : "";
-  return "font-size:" + karaokeFontSize.value + ";" + family + (galleryLyrics.value ? "font-weight:600;line-height:1.5;" : "")
+  return lyricFonts.value.main + (galleryLyrics.value ? "font-weight:700;line-height:1.5;" : "") + "opacity:" + (sung ? "1" : "0.45") + ";"
     + lyricTextFocusStyle(sung ? playerInk.value : playerMuted.value, lyricBlurPx(activeLyric.value));
 }
 /** 双层字形同字号、字重与柔焦：手动浏览时不能让清晰的填充层盖住柔焦底层。 */
 function karaokeLitStyle(): string {
-  const family = fontScale.fontFamily != null && fontScale.fontFamily.length > 0 ? "font-family:" + fontScale.fontFamily + ";" : "";
-  return "font-size:" + karaokeFontSize.value + ";" + family + (galleryLyrics.value ? "font-weight:600;line-height:1.5;" : "")
+  return lyricFonts.value.main + (galleryLyrics.value ? "font-weight:700;line-height:1.5;" : "") + "opacity:1;"
     + lyricTextFocusStyle(playerInk.value, lyricBlurPx(activeLyric.value));
 }
 /**
@@ -2671,21 +2760,24 @@ let pageAlive = true;
 
 /** 歌词视口高度测量重试预算（与行高测量同理：量不到就整首歌都用估算几何） */
 let lyricCenterRetry = 0;
+let lyricCenterSeq = 0;
 let lyricCenterTimer: number | null = null;
 const LYRIC_CENTER_MAX_RETRY = 4;
 
 function measureLyricCenter(): void {
   if (!pageAlive || !lyricVisible.value) return;
+  if (lyricCenterTimer != null) clearTimeout(lyricCenterTimer);
+  lyricCenterTimer = null;
+  const sequence = ++lyricCenterSeq;
   lyricUnit = qtRpx(1);
   const query = uni.createSelectorQuery();
   query
     .select(".lyric-viewport")
     .boundingClientRect((rect: UniNodeInfo) => {
-      if (!pageAlive || !lyricVisible.value) return;
+      if (!pageAlive || !lyricVisible.value || sequence != lyricCenterSeq) return;
       if (rect != null && rect.height > 0) {
         lyricCenterRetry = 0;
         lyricViewportHeightPx.value = Math.round(rect.height);
-        lyricCenter = Math.round(rect.height / 2);
         lyricPadPx.value = Math.max(0, Math.round(rect.height / 2));
         // 保留 rpx 值作为未完成测量时的首帧兜底。实际渲染使用 lyricPadPx，
         // 不再把播放器整体高度或状态栏高度混入歌词视口。
@@ -2693,7 +2785,7 @@ function measureLyricCenter(): void {
         lyricPadRpx.value = Math.max(0, Math.round(hRpx / 2));
         // 留白高度先提交到原生布局，再下发滚动，避免按旧内容高度钳位。
         nextTick(() => {
-          if (pageAlive && lyricVisible.value) updateLyricScroll(true);
+          if (pageAlive && lyricVisible.value && sequence == lyricCenterSeq) updateLyricScroll(true);
         });
         return;
       }
@@ -2703,7 +2795,10 @@ function measureLyricCenter(): void {
       if (!lyricVisible.value) return;
       if (lyricCenterRetry < LYRIC_CENTER_MAX_RETRY) {
         lyricCenterRetry++;
-        lyricCenterTimer = setTimeout(() => { measureLyricCenter(); }, 120) as number;
+        lyricCenterTimer = setTimeout(() => {
+          lyricCenterTimer = null;
+          if (sequence == lyricCenterSeq) measureLyricCenter();
+        }, 120) as number;
       } else {
         qtDiag("[QT Lyric] 视口测量失败：rect=" + (rect != null ? Math.round(rect.height) : -1) + "，退回估算几何");
       }
@@ -2721,6 +2816,8 @@ const LYRIC_MEASURE_MAX_RETRY = 4;
 /** 实测每行高度：selectAll 拿所有 .lyric-line 的 rect，整批有效才采纳 */
 function measureLyricLineHeights(): void {
   if (!pageAlive || !lyricVisible.value) return;
+  if (lyricMeasureTimer != null) clearTimeout(lyricMeasureTimer);
+  lyricMeasureTimer = null;
   const seq = ++lyricMeasureSeq;
   const query = uni.createSelectorQuery();
   query
@@ -2748,7 +2845,7 @@ function measureLyricLineHeights(): void {
           lyricMeasureRetry++;
           lyricMeasureTimer = setTimeout(() => {
             lyricMeasureTimer = null;
-            measureLyricLineHeights();
+            if (seq == lyricMeasureSeq) measureLyricLineHeights();
           }, 120);
         } else {
           // 重试耗尽仍测不到行高 → 之后只能退回估算行高定位（每条 110rpx，比实测偏大），
@@ -2817,7 +2914,11 @@ function computeLyricOpacity(scrollTop: number): void {
   lyricLineBlur.value = blurs;
 }
 function lineOpacityStyle(index: number): string {
-  if (galleryLyrics.value) return "opacity:1;";
+  if (galleryLyrics.value) {
+    if (index == activeLyric.value) return "opacity:1;";
+    if (lyricTimesVisible.value && index == lyricTargetIndex.value) return "opacity:0.82;";
+    return "opacity:0.40;";
+  }
   const arr = lyricLineOpacity.value;
   // 显式恢复为 1，避免原生节点复用时保留上一次的透明度。
   const o = index < arr.length ? arr[index]! : 1;
@@ -2855,6 +2956,17 @@ let lyricScrollPending = false;
 // 覆盖一条半透明高亮条 —— 时间贴条最左、播放图标贴条最右，点击该行即跳转。
 const lyricTimesVisible = ref(false);
 const lyricTargetIndex = ref(-1);
+const showLyricNavigation = computed((): boolean => lyricTimesVisible.value && lyricSeekable.value &&
+  !tv.enabled && !playingPodcast.value && lyricLines.value[lyricTargetIndex.value] != null);
+const lyricTargetLabel = computed((): string => {
+  const target = lyricLines.value[lyricTargetIndex.value];
+  return target == null ? "" : "跳至 " + format(Math.max(0, target.time + lyricOffsetSec()));
+});
+function playLyricTarget(): void {
+  if (!showLyricNavigation.value) return;
+  lyricTouchAt = 0;
+  seekToLine(lyricLines.value[lyricTargetIndex.value]);
+}
 let lyricTimesTimer: number | null = null;
 function hideLyricTimes(): void {
   if (lyricTimesTimer != null) {
@@ -2908,6 +3020,8 @@ function onLyricUserScroll(e: any): void {
     if (!pageAlive) return;
     lyricTimesVisible.value = false;
     lyricTargetIndex.value = -1;
+    lyricUserScrollAt = 0;
+    if (lyricVisible.value) updateLyricScroll(true);
   }, 4000);
 }
 /** 由 scrollTop 反推最接近视口中心的歌词行（几何与 lyricScrollValue 严格互逆） */
@@ -2938,7 +3052,7 @@ function setLyricScrollTop(value: number, skipOpacity = false): void {
     // 需要先挪 1px 再归位，原生才会真正滚回去（用户滑走后恢复跟随就靠这一步）
     lyricScrollTop.value = value + 1;
     nextTick(() => {
-      if (!pageAlive || !pageVisible.value || generation != lyricLoadGeneration || key != lyricLinesKey.value) return;
+      if (!pageAlive || !lyricVisible.value || generation != lyricLoadGeneration || key != lyricLinesKey.value || lyricLastTarget != value) return;
       lyricScrollTop.value = value;
     });
     return;
@@ -3026,7 +3140,8 @@ function updateLyricScroll(force: boolean): void {
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].time <= progress - offsetSec) index = i;
   }
-  if (index != activeLyric.value) activeLyric.value = index;
+  const lineChanged = index != activeLyric.value;
+  if (lineChanged) activeLyric.value = index;
   // 逐字填充推进 + 刷新墙钟锚点，必须在歌词可见时才算：竖屏还没切到歌词视图时，
   // 算出来的填充只换来一轮无用重绘（也没必要为此开 rAF）。
   // 拖动期间本函数在上面已 return，预览由 applyLyricPreview 单独推进。
@@ -3040,8 +3155,7 @@ function updateLyricScroll(force: boolean): void {
   }
   // Explicit remote browsing keeps its selected line while playback highlighting continues normally.
   if (tvLyricBrowsing.value || subtitleBrowsing.value) { lyricScrollPending = true; return; }
-  // 用户刚手动滑过（非 force）时不抢滚动位置；错过的归位记下来，窗口一结束就补上
-  const userScrolling = !force && Date.now() - lyricUserScrollAt < 4000;
+  const userScrolling = lyricUserScrollAt > 0 && Date.now() - lyricUserScrollAt < 4000;
   if (userScrolling) {
     lyricScrollPending = true;
     return;
@@ -3051,6 +3165,9 @@ function updateLyricScroll(force: boolean): void {
   if (!force && !lyricScrollPending && target == lyricLastTarget) {
     return;
   }
+  lyricScrollAnimated.value = !force && !lyricScrollPending && lineChanged &&
+    lyricLineHeightsPx.value.length == lines.length && lyricViewportHeightPx.value > 0 &&
+    Math.abs(target - lyricActualScrollTop) <= lyricViewportHeightPx.value;
   lyricScrollPending = false;
   setLyricScrollTop(target);
 }
@@ -3395,7 +3512,6 @@ function onProgTouchEnd(event: UniTouchEvent): void {
   const touch = changed != null && changed.length > 0 ? changed[0] : null;
   const value = touch != null ? progFromClientX(touch.clientX) : dragValue.value;
   dragging.value = false;
-  lyricScrollAnimated.value = true;
   lyricPreviewAt = 0;
   subtitleBrowsing.value = false;
   lyricUserScrollAt = 0;
@@ -3411,7 +3527,6 @@ function onProgTouchCancel(): void {
   if (!dragging.value) return;
   dragging.value = false;
   touchFromProg = false;
-  lyricScrollAnimated.value = true;
   lyricPreviewAt = 0;
   computeLyricOpacity(lyricActualScrollTop);
 }
@@ -3421,6 +3536,7 @@ function seekBy(seconds: number): void {
   const target = Math.min(end, Math.max(0, player.progress + seconds));
   player.seek(target);
   subtitleBrowsing.value = false;
+  lyricUserScrollAt = 0;
   hideLyricTimes();
   updateLyricScroll(true);
 }
@@ -3428,22 +3544,26 @@ function toggleLyric(): void {
   if (immersiveLyrics.value) return;
   showLyric.value = !showLyric.value;
   if (showLyric.value) {
-    // v-if 切换后再测量，直接测量会拿到封面节点的尺寸或 0 高度。
-    // 必须重置重试预算：竖屏没看歌词时 onMounted 那次测量拿不到 .lyric-line 节点，
-    // 会把 4 次重试耗光；这里若不重置就只剩一次机会，失败即退回估算行高 → 歌词不再跟随。
-    lyricMeasureRetry = 0;
-    lyricCenterRetry = 0;
-    lyricMeasureSeq++;
-    lyricViewportHeightPx.value = 0;
-    lyricPadPx.value = 0;
-    lyricLineHeightsPx.value = [];
-    lyricLineOpacity.value = [];
-    lyricLineBlur.value = [];
-    nextTick(() => {
-      measureLyricCenter();
-      measureLyricLineHeights();
-    });
+    lyricUserScrollAt = 0;
+    hideLyricTimes();
+    refreshLyricGeometry();
   }
+}
+function refreshLyricGeometry(): void {
+  lyricMeasureRetry = 0;
+  lyricCenterRetry = 0;
+  lyricMeasureSeq++;
+  lyricCenterSeq++;
+  lyricScrollAnimated.value = false;
+  lyricViewportHeightPx.value = 0;
+  lyricPadPx.value = 0;
+  lyricLineHeightsPx.value = [];
+  lyricLineOpacity.value = [];
+  lyricLineBlur.value = [];
+  nextTick(() => {
+    measureLyricCenter();
+    measureLyricLineHeights();
+  });
 }
 function cycleMode(): void {
   // 模式状态、原生循环策略和持久化统一由 Store 维护，页面只负责触发与反馈。
@@ -3484,7 +3604,7 @@ function openFmMenu(): void {
 }
 const liked = computed(() => {
   const current = player.current;
-  return current != null && player.isLiked(current);
+  return current != null && player.isInDefaultFav(current);
 });
 function previewCover(): void {
   const current = player.current;
@@ -3501,8 +3621,8 @@ function previewCover(): void {
   });
 }
 function toggleLike(): void {
-  // 不再有内置的「我喜欢的歌曲」，点红心就是挑一个自建歌单收进去
-  openPicker(null);
+  const current = player.current;
+  if (current != null) player.onNativeSetRating(current.platform + ":" + current.id, !player.isInDefaultFav(current));
 }
 function doDownload(): void {
   const current = player.current;
@@ -3967,9 +4087,19 @@ function openMore(): void {
   if (current == null) return;
   const downloaded = downloads.has(current);
   const currentRate = rates[rateIndex.value];
+  const ids: string[] = [
+    "play-next",
+    "like",
+    "add-queue",
+    "download",
+    "share",
+    "rate",
+    "sleep",
+    "artist",
+  ];
   const actions: SheetAction[] = [
     { name: "下一首播放" },
-    { name: liked.value ? "取消收藏" : "收藏" },
+    { name: "管理收藏歌单" },
     { name: "加入播放队列" },
     { name: downloaded ? "已在下载列表" : "下载到本地", disabled: downloaded },
     { name: "分享" },
@@ -3977,15 +4107,35 @@ function openMore(): void {
     { name: "定时关闭" },
     { name: "查看歌手" },
   ];
+  if (playingLocalFile.value) {
+    ids[3] = "file";
+    actions[3] = { name: "文件信息" };
+  }
+  if (isSongStyleEnabled() && isSongEligibleForStyle(current) && isSongStyleOfflineSupported()) {
+    const analyzing = isSongStyleAnalyzing(current);
+    const styleRec = songStyleTick.value >= 0 ? getSongStyle(current) : null;
+    let label = "识别曲风";
+    if (analyzing) label = "曲风识别中…";
+    else if (styleRec != null && hasRecognizedStyle(styleRec)) {
+      label = "重新识别曲风（" + formatSongStyleBadge(styleRec) + "）";
+    } else if (styleRec != null) {
+      label = "重新识别曲风";
+    }
+    ids.push("style-analyze");
+    actions.push({ name: label, disabled: analyzing });
+  }
   openActionSheet(current.name + " - " + current.singer, actions, (_action, index) => {
-    if (index == 0) player.playNext(current);
-    else if (index == 1) toggleLike();
-    else if (index == 2) player.addToQueue(current);
-    else if (index == 3 && !downloaded) downloads.download(current);
-    else if (index == 4) shareSong(current);
-    else if (index == 5) cycleRate();
-    else if (index == 6) openSleep();
-    else if (index == 7)
+    if (index < 0 || index >= ids.length) return;
+    const actionId = ids[index];
+    if (actionId == "play-next") player.playNext(current);
+    else if (actionId == "like") openPickerFor(current, null);
+    else if (actionId == "file") openPlaybackSource();
+    else if (actionId == "add-queue") player.addToQueue(current);
+    else if (actionId == "download" && !downloaded) downloads.download(current);
+    else if (actionId == "share") shareSong(current);
+    else if (actionId == "rate") cycleRate();
+    else if (actionId == "sleep") openSleep();
+    else if (actionId == "artist")
       uni.navigateTo({
         url:
           "/pages/artist/index?name=" +
@@ -3993,6 +4143,38 @@ function openMore(): void {
           "&platform=" +
           current.platform,
       });
+    else if (actionId == "style-analyze") {
+      if (!isSongStyleEnabled()) return;
+      if (isSongStyleAnalyzing(current)) {
+        qtShowToast({ title: "正在识别这首歌的曲风，请稍候", icon: "none" });
+        return;
+      }
+      if (!styleModelReadyForAnalysis()) {
+        ensureStyleModelAtStartup();
+        qtShowToast({ title: "曲风模型正在后台下载，完成后可识别", icon: "none" });
+        return;
+      }
+      qtShowToast({ title: "正在后台识别整首曲风…", icon: "none" });
+      analyzeSongStyleOffline(current, { force: true, allowDownload: true }).then((result) => {
+        if (result.ok && result.record != null) {
+          const title = hasRecognizedStyle(result.record)
+            ? "曲风识别完成：" + formatSongStyleBadge(result.record)
+            : "整曲分析完成，曲风特征不明显";
+          qtShowToast({ title, icon: "none" });
+        } else if (result.reason != "cancelled" && result.reason != "preempted") {
+          let msg = "曲风识别失败，请稍后重试";
+          if (result.reason == "model-not-ready") {
+            ensureStyleModelAtStartup();
+            msg = "曲风模型正在后台下载，完成后可识别";
+          } else if (result.reason == "source-unavailable") {
+            msg = "无法获取歌曲音频，暂无法识别";
+          } else if (result.reason == "silent-audio") {
+            msg = "音频能量过低，暂无法识别";
+          }
+          qtShowToast({ title: msg, icon: "none" });
+        }
+      });
+    }
   });
 }
 function shareSong(song: Song): void {
@@ -4075,6 +4257,7 @@ function playAt(index: number): void {
 function removeAt(index: number): void {
   const queue = player.queue;
   if (index < 0 || index >= queue.length) return;
+  const removed = queue[index];
   const current = player.current;
   // R7：必须比对象引用（player.current 与队列条目同引用）。按 id+platform
   // 判会把「同一首歌的重复条目」也当成当前曲，删掉它反而把播放切到相邻歌
@@ -4095,6 +4278,10 @@ function removeAt(index: number): void {
     player.syncTimeline();
   }
   player.persist();
+  if (!tv.enabled) {
+    queueTools.closeSearch();
+    queueTools.remember(removed, index);
+  }
 }
 
 function moveUp(index: number): void {
@@ -4157,16 +4344,7 @@ function clearQueue(): void {
 }
 
 import { parseLrc, parseWordByWordLrc, mergeRomanization, wordProgressAt, activeLyricIndex } from "@/utils/lrc";
-import { qtFont, qtFontPx, qtFontDual, useFontScaleStore } from "@/uni_modules/qt-ui/stores/font-scale";
-
-/**
- * 全局字号倍率（设置页「文字大小」小/标准/大）。
- *
- * 歌词字号不能走模板内联的 qtFont*：它们是运行时按「宽窄 + 主/译/罗马音层级」算出来的，
- * 基准值与 0.7 的宽屏折算都写在这些函数里，所以倍率只能在这里乘进去 —— 乘在最后一步
- * （Math.round(base * scale * fontScale.scale)），保证「标准」档与改动前逐位一致。
- */
-
+import { qtFontPx, qtFontDual, qtFontValuePx, useFontScaleStore } from "@/uni_modules/qt-ui/stores/font-scale";
 
 /**
  * 歌词行构建：有逐字（音源包 wordByWord）就按逐字行渲染（自带时间轴，行文本由词拼出），
@@ -4337,7 +4515,6 @@ function applyLyricLines(lines: LyricLine[]): void {
   lyricMeasureSeq++;
   lyricMeasureRetry = 0;
   lyricCenterRetry = 0;
-  activeLyric.value = 0;
   subtitleBrowsing.value = false;
   lyricUserScrollAt = 0;
   lyricTouchAt = 0;
@@ -4346,7 +4523,7 @@ function applyLyricLines(lines: LyricLine[]): void {
   // 立刻带着上一首的填充边界，并且 rAF 还在按旧锚点外推
   resetKaraoke();
   hideLyricTimes();
-  setLyricScrollTop(0);
+  updateLyricScroll(true);
   // 歌词是异步插入的，等待 scroll-view 完成布局后重新测量并定位当前进度。
   nextTick(() => {
     if (lyricVisible.value) {
@@ -4392,6 +4569,8 @@ onUnload(disposePlayer);
 
 onHide(() => {
   pageVisible.value = false;
+  lyricCenterSeq++;
+  lyricMeasureSeq++;
   closeActionSheet();
   cancelTvSeek(false);
   endTvLyricBrowsing(false);
@@ -4422,6 +4601,10 @@ onShow(() => {
   lyricOn.value = desktopLyric.isEnabled();
   // 返回播放页时立即从底层播放器同步一次进度，避免进度条停在起点后再跳变
   player.syncProgressNow();
+  if (lyricVisible.value && lyricLines.value.length > 0) {
+    updateLyricScroll(true);
+    refreshLyricGeometry();
+  }
   // 页面隐藏期间（后台播放）拿不到布局，重新进入时再测一次轨道宽度，
   // 否则圆点会按 0 宽度算出 left:0 停在起点，与填充条不一致
   nextTick(() => {
@@ -4474,22 +4657,10 @@ onMounted(() => {
     // 旋转/分屏后轨道几何与常量兜底都要重算，否则圆点会按旧宽度定位
     progWidth.value = 0;
     refreshProgFallback();
-    // 视口尺寸变了，行高与留白全部作废，给一次完整的重试预算
-    lyricMeasureRetry = 0;
-    lyricCenterRetry = 0;
-    lyricMeasureSeq++;
-    lyricViewportHeightPx.value = 0;
-    lyricPadPx.value = 0;
-    lyricLineHeightsPx.value = [];
-    lyricLineOpacity.value = [];
-    lyricLineBlur.value = [];
-    nextTick(() => {
-      measureLyricCenter();
-      measureLyricLineHeights();
-      measureProgTrack();
-    });
+    refreshLyricGeometry();
+    nextTick(() => measureProgTrack());
   };
-  watch(() => layout.paneWidth + ":" + layout.paneHeight + ":" + layout.isWide + ":" + fontScale.scale + ":" + lyricSize.scale, refreshPlayerGeometry);
+  watch(() => layout.paneWidth + ":" + layout.paneHeight + ":" + layout.isWide + ":" + fontScale.scale + ":" + fontScale.fontFamily + ":" + lyricSize.scale, refreshPlayerGeometry);
   watch(() => playingStyle.style, () => {
     endTvLyricBrowsing(false);
     showLyric.value = false;
@@ -4499,6 +4670,7 @@ onMounted(() => {
 
 function disposePlayer(): void {
   if (!pageAlive) return;
+  queueTools.forget();
   cancelTvSeek(false);
   disposeTvSeekRemote();
   endTvLyricBrowsing(false);
@@ -4658,6 +4830,7 @@ onBeforeUnmount(disposePlayer);
 /* 歌词工具行：竖屏时落在工具图标行上方（播放栏的上面的上面），只在歌词视图出现 */
 .lyric-tools-row { flex-shrink: 0; flex-direction: row; align-items: center; justify-content: flex-end; }
 .lyric-tools-scroll { flex-shrink: 0; }
+.lyric-navigation { flex-shrink: 0; flex-direction: row; align-items: center; justify-content: space-between; }
 .lyric-tools-row-wide { padding: 0; flex-shrink: 0; flex-direction: row; align-items: center; justify-content: flex-end; }
 .lyric-tool { height: 44px; padding: 0 4px; margin-left: 2px; flex-direction: row; align-items: center; justify-content: center; flex-shrink: 0; }
 .lyric-tool-wide { height: 44px; padding: 0 4px; margin-left: 2px; flex-shrink: 0; }
@@ -4730,6 +4903,7 @@ onBeforeUnmount(disposePlayer);
 .sheet-title { font-size: 30rpx; font-weight: 700; }
 .sheet-count { margin-left: 14rpx; font-size: 22rpx; }
 .sheet-actions { margin-left: auto; flex-direction: row; align-items: center; }
+.queue-find { flex: 1; min-width: 0; margin-top: 0; margin-bottom: 0; }
 .sheet-act { margin-left: 22rpx; }
 .sheet-list { flex-grow: 0; flex-shrink: 0; flex-basis: auto; min-height: 0; }
 .queue-list-viewport { min-height: 0; }
@@ -4760,6 +4934,7 @@ onBeforeUnmount(disposePlayer);
 .queue-row { position: absolute; left: 0; right: 0; padding: 0 34rpx; flex-direction: row; align-items: center; }
 .queue-row-active { }
 .queue-index { width: 48rpx; flex-shrink: 0; align-items: center; justify-content: center; }
+.queue-index-num { white-space: nowrap; text-align: center; }
 .queue-info { flex: 1; min-width: 0; margin-left: 16rpx; overflow: hidden; }
 .queue-name { font-size: 27rpx; text-overflow: ellipsis; }
 .queue-name-active { font-weight: 700; }
@@ -4782,13 +4957,12 @@ onBeforeUnmount(disposePlayer);
 .lrc-hint-time { font-size: 24rpx; }
 .lrc-scroll-hint-wide { left: 8px; right: 8px; padding-left: 12px; padding-right: 12px; border-radius: 8px; }
 .lrc-hint-time-wide { font-size: 12px; }
-.lrc-wide { font-size: 16px; }
 .lrc-karaoke-wide { }
 .lrc-karaoke-word-wide { }
 .lrc-karaoke-item-wide { }
 .lrc-karaoke-fill-wide { }
 .lrc-roma-wide { margin-top: 1px; }
-.lrc-tr-wide { margin-top: 1px; font-size: 12px; }
+.lrc-tr-wide { margin-top: 1px; }
 .lyric-empty-wide { height: 160px; }
 .lrc-empty-wide { font-size: 15px; }
 .progress-row-wide { margin-left: 8px; margin-right: 8px; padding: 0 8px; flex-shrink: 0; flex-direction: row; align-items: center; }

@@ -1,10 +1,10 @@
 <template>
-  <view class="discovery" :style="sectionStyle">
-    <scroll-view class="discovery-scroll" direction="horizontal" :show-scrollbar="false" :scroll-left="scrollLeft" :scroll-with-animation="!qtPerformance.reduceMotion" :style="viewportStyle" @scroll="onScroll">
+  <view v-if="cards.length > 0" class="discovery" :style="sectionStyle">
+    <scroll-view class="discovery-scroll" direction="horizontal" :show-scrollbar="false" :scroll-left="scrollLeft" :scroll-with-animation="!qtPerformance.reduceMotion" :style="viewportStyle" @scrollend="onScrollEnd">
       <view class="discovery-row" :style="rowStyle">
-        <view v-for="(card, index) in cards" :key="card.id" class="discovery-card" :data-qt-tv-id="'home-discovery:' + card.id" :style="cardStyle(card, index)" hover-class="discovery-hover" @click="openCard(card)">
+        <view v-for="(card, index) in visibleCards" :key="card.id" class="discovery-card" :data-qt-tv-id="'home-discovery:' + card.id" :style="cardStyle(card, index)" :hover-class="layout.isWide ? 'discovery-hover' : 'none'" @click="openCard(card)">
           <view class="discovery-art" :style="artStyle(card)">
-            <image v-if="coverVisible(card)" class="discovery-cover" :style="coverStyle(card)" :src="card.cover" :mode="card.id == 'broadcast' ? 'aspectFit' : 'aspectFill'" @error="coverFailed(card)" />
+            <image v-if="coverVisible(card)" class="discovery-cover" :style="coverStyle(card)" :src="discoveryThumb(card.cover)" :mode="card.id == 'broadcast' ? 'aspectFit' : 'aspectFill'" :lazy-load="true" :fade-show="false" @error="coverFailed(card)" />
             <view v-else class="discovery-placeholder" :style="squareStyle">
               <view class="discovery-ring" :style="ringStyle(0.74)">
                 <view class="discovery-ring discovery-ring-inner" :style="ringStyle(0.54)">
@@ -44,17 +44,17 @@
         </view>
       </view>
     </scroll-view>
-    <view v-if="layout.isWide && maxScroll > 0" class="discovery-arrow discovery-arrow-left" :class="actualScrollLeft <= 1 ? 'discovery-disabled qt-tv-skip' : ''" :style="arrowStyle" data-qt-tv-id="home-discovery-previous" @click="move(-1)">
+    <view v-if="layout.isWide && maxScroll > 0 && (layout.isTv || actualScrollLeft > 1)" class="discovery-arrow discovery-arrow-left" :class="actualScrollLeft <= 1 ? 'discovery-disabled qt-tv-skip' : ''" :style="arrowStyle" data-qt-tv-id="home-discovery-previous" @click="move(-1)">
       <QtIcon name="chevron-left" :size="actionIconSize" :color="theme.skin.text" />
     </view>
-    <view v-if="layout.isWide && maxScroll > 0" class="discovery-arrow discovery-arrow-right" :class="actualScrollLeft >= maxScroll - 1 ? 'discovery-disabled qt-tv-skip' : ''" :style="arrowStyle" data-qt-tv-id="home-discovery-next" @click="move(1)">
+    <view v-if="layout.isWide && maxScroll > 0 && (layout.isTv || actualScrollLeft < maxScroll - 1)" class="discovery-arrow discovery-arrow-right" :class="actualScrollLeft >= maxScroll - 1 ? 'discovery-disabled qt-tv-skip' : ''" :style="arrowStyle" data-qt-tv-id="home-discovery-next" @click="move(1)">
       <QtIcon name="chevron-right" :size="actionIconSize" :color="theme.skin.text" />
     </view>
   </view>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { Playlist, Song } from "@/types/music";
 import type { Chart } from "@/services/music-api";
 import { usePlayerStore } from "@/stores/player";
@@ -86,6 +86,7 @@ const props = defineProps<{
   showLatest: boolean;
   showPlaylists: boolean;
   showCharts: boolean;
+  shortcutIds?: string[];
 }>();
 const layout = useQtLayout();
 const theme = useThemeStore();
@@ -122,8 +123,9 @@ const cards = computed((): DiscoveryCard[] => {
   const fmSong = fmOwned.value ? player.current : null;
   const station = broadcastActive.value ? broadcast.currentStation : null;
   const result: DiscoveryCard[] = [
-    entry("favorites", "我的收藏", "heart", "/pages/collection/index", favoriteCover.value, "喜欢的音乐，都在这里", "重温收藏的歌曲与歌单", "#43393c", "#201a1d"),
-    entry("daily", "每日推荐", "calendar", "/pages/daily-recommend/index", playlistCover, "今天，也有新的心动", "为你挑选的每日推荐", "#324440", "#182321"),
+    entry("favorites", "我的收藏", "heart", "/pages/collection/index", favoriteCover.value, "我喜欢的音乐", "歌曲与歌单", "#43393c", "#201a1d"),
+    entry("local", "本地音乐", "folder", "/pages/local/index", "", "设备里的歌", "离线也能听", "#3b3d40", "#1c1e21"),
+    entry("daily", "每日推荐", "calendar", "/pages/daily-recommend/index", playlistCover, "今天听什么", "为你挑选", "#324440", "#182321"),
   ];
   const fm = entry("fm", "私人 FM", "radio", "/pages/radio/index", fmSong != null ? player.coverOf(fmSong) : "", fmSong?.name ?? "让喜欢的音乐接着播放", radio.error.length > 0 ? "推荐暂不可用，点此查看" : fmSong?.singer || "跟随你的口味，遇见下一首", "#4b3d37", "#231c19");
   fm.status = fmPreparing.value ? "正在准备…" : fmOwned.value ? player.playing ? "正在收听" : "已暂停" : "";
@@ -143,9 +145,31 @@ const cards = computed((): DiscoveryCard[] => {
   if (props.showCharts) result.push(entry("charts", "排行榜", "trending", "/pages/chart/index", props.charts[0]?.picUrl || "", "大家正在听什么", "发现榜单里的好音乐", "#393f4c", "#1b1f27"));
   result.push(entry("podcast", "播客", "mic", "/pages/podcast/index", "", "把时间交给好故事", "继续收听你的订阅", "#494038", "#221e1a"));
   result.push(entry("recognition", "听歌识曲", "search", "/pages/song-recognition/index", "", "留住偶然听见的歌", "识别身边正在播放的音乐", "#324447", "#182224"));
-  result.push(entry("local", "本地音乐", "folder", "/pages/local/index", "", "好音乐，一直在身边", "收听设备里的音乐", "#3b3d40", "#1c1e21"));
-  return result;
+  if (layout.isTv || props.shortcutIds == null) return result;
+  const lastSong = player.history[0];
+  result.push(entry("history", "最近播放", "clock", "/pages/history/index", lastSong != null ? player.coverOf(lastSong) : "", lastSong?.name || "找回听过的歌", lastSong?.singer || "按时间和来源查找", "#364750", "#192329"));
+  const visible: DiscoveryCard[] = [];
+  for (const id of props.shortcutIds) {
+    const card = result.find(item => item.id == id);
+    if (card != null) visible.push(card);
+  }
+  return visible;
 });
+const discoveryCardLimit = ref(!layout.isWide && !layout.isTv && props.shortcutIds != null && cards.value.length > 4 ? 4 : 0);
+let discoveryCardFrame: number | null = null;
+function appendDiscoveryCardBatch(): void {
+  discoveryCardFrame = null;
+  const next = discoveryCardLimit.value + 3;
+  discoveryCardLimit.value = layout.isWide || layout.isTv || next >= cards.value.length ? 0 : next;
+  if (discoveryCardLimit.value > 0) discoveryCardFrame = requestAnimationFrame(appendDiscoveryCardBatch);
+}
+onMounted(() => {
+  if (discoveryCardLimit.value > 0) discoveryCardFrame = requestAnimationFrame(appendDiscoveryCardBatch);
+});
+onUnmounted(() => {
+  if (discoveryCardFrame != null) cancelAnimationFrame(discoveryCardFrame);
+});
+const visibleCards = computed((): DiscoveryCard[] => discoveryCardLimit.value == 0 || layout.isWide || layout.isTv ? cards.value : cards.value.slice(0, discoveryCardLimit.value));
 
 function textPx(compact: number, wide: number): number {
   return qtFontValuePx(layout.isWide ? wide : qtRpx(compact));
@@ -154,7 +178,7 @@ const innerWidth = computed((): number => Math.max(1, qtContentWidth("grid") - (
 const gap = computed((): number => layout.isWide ? 16 : qtRpx(20));
 const cardWidth = computed((): number => {
   const minimum = layout.isTv ? Math.max(QT_TV_TOKENS.cardMinPx, textPx(26, 14) * 8 + 36) : Math.max(116, textPx(26, 14) * 6 + 24);
-  const preferred = layout.isWide ? Math.min(180, (innerWidth.value - gap.value * 5) / 6) : innerWidth.value / 2.65;
+  const preferred = layout.isWide ? Math.min(180, (innerWidth.value - gap.value * 5) / 6) : (innerWidth.value - gap.value * 2) / 3;
   return Math.floor(Math.min(innerWidth.value, Math.max(minimum, preferred)));
 });
 const padding = computed((): number => layout.isWide ? 10 : qtRpx(18));
@@ -213,8 +237,15 @@ function ringStyle(ratio: number): string {
   return "width:" + size + "px;height:" + size + "px;border-radius:" + size / 2 + "px;";
 }
 function coverVisible(card: DiscoveryCard): boolean { return card.cover.length > 0 && failedCovers.value.indexOf(card.id + ":" + card.cover) < 0; }
+function discoveryThumb(url: string): string {
+  if (url.length == 0 || url.indexOf("?") >= 0) return url;
+  if (/^https?:\/\/p\d+\.music\.126\.net\//i.test(url)) return url + "?param=300y300";
+  return url;
+}
 function coverFailed(card: DiscoveryCard): void { failedCovers.value = [...failedCovers.value.slice(-16), card.id + ":" + card.cover]; }
-function onScroll(event: UniScrollEvent): void { actualScrollLeft.value = Math.max(0, Math.min(maxScroll.value, event.detail.scrollLeft)); }
+function onScrollEnd(event: UniScrollEvent): void {
+  if (layout.isWide) actualScrollLeft.value = Math.max(0, Math.min(maxScroll.value, event.detail.scrollLeft));
+}
 async function move(direction: number): Promise<void> {
   const step = Math.max(1, Math.floor(innerWidth.value / (cardWidth.value + gap.value))) * (cardWidth.value + gap.value);
   const target = Math.max(0, Math.min(maxScroll.value, actualScrollLeft.value + step * direction));

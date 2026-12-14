@@ -1,21 +1,22 @@
 <template>
 <qt-page-frame current="/pages/home/index" width-kind="grid" inset-top>
     <view class="home-page">
-      <view class="home-body">
-      <scroll-view class="home-scroll" direction="vertical" :show-scrollbar="false" :scroll-top="scrollTop" @scroll="onListScroll">
-        <view class="home-header" :class="layout.isWide ? 'home-header-wide' : ''" :style="headerPadStyle">
-          <!-- 头部不放品牌块（2026-10 用户定稿：整块删掉「轻听 / 你的私人音乐台」）。竖屏一行
-               原来塞了四块，太挤；现在只留三个控件，顺序 音源、搜索、通知 -->
-          <SourceSwitcher class="home-source" @change="ensureLoad" />
+      <view class="home-body" :style="'padding-top:' + qtStatusBarPx() + 'px;'">
+        <view class="home-header" :class="layout.isWide ? 'home-header-wide' : ''">
+          <SourceSwitcher v-if="!sourceUpdateStore.metaMissing" class="home-source" @change="ensureLoad" />
           <view class="home-search" :class="[layout.isWide ? 'home-search-wide' : '']" :style="homeSearchStyle" @click="goSearch">
             <QtIcon name="search" :size="layout.isWide ? 16 : 24" :color="themeStore.skin.iconMuted" />
-            <text class="home-search-text" :class="[layout.isWide ? 'home-search-text-wide' : '']" :style="('color:' + themeStore.skin.placeholder + ';') + qtFontDual(24, 13) + (layout.isTv ? 'line-height:' + Math.round(qtFontValuePx(13) * 1.4) + 'px;' : '')" :max-lines="1">{{ layout.isWide ? '搜索歌曲、歌手、专辑、歌单' : '搜索歌曲 / 歌手' }}</text>
+            <text class="home-search-text" :class="[layout.isWide ? 'home-search-text-wide' : '']" :style="('color:' + themeStore.skin.placeholder + ';flex:1;') + qtFontDual(24, 13) + (layout.isTv ? 'line-height:' + Math.round(qtFontValuePx(13) * 1.4) + 'px;' : '')" :max-lines="1">{{ layout.isWide ? '搜索歌曲、歌手、专辑、歌单' : '搜索歌曲 / 歌手' }}</text>
+            <view v-if="!layout.isTv" class="home-recognize" @click.stop="qtRailNavigate('/pages/song-recognition/index')">
+              <QtIcon name="mic" :size="layout.isWide ? 19 : 32" :color="themeStore.skin.icon" />
+            </view>
           </view>
           <view class="home-bell" :class="[layout.isWide ? 'home-bell-wide' : '']" :style="'background-color:transparent;' + (layout.isTv ? 'width:' + QT_TV_TOKENS.controlPx + 'px;height:' + QT_TV_TOKENS.controlPx + 'px;' : '')" @click="goNoticeCenter">
             <QtIcon name="bell" :size="layout.isWide ? 18 : 26" :color="themeStore.skin.icon" />
             <view v-if="noticeStore.unreadCount > 0" class="home-bell-dot" :class="layout.isWide ? 'home-bell-dot-wide' : ''" :style="'background-color:' + themeStore.skin.accent + ';' + (layout.isTv ? 'min-width:' + Math.round(qtFontValuePx(9) * 1.4) + 'px;height:' + Math.round(qtFontValuePx(9) * 1.4) + 'px;' : '')"><text class="home-bell-dot-text" :class="layout.isWide ? 'home-bell-dot-text-wide' : ''" :style="('color:' + themeStore.skin.onAccent + ';') + qtFontDual(16, 9) + (layout.isTv ? 'line-height:' + Math.round(qtFontValuePx(9) * 1.4) + 'px;' : '')">{{ noticeStore.unreadCount > 99 ? "99+" : noticeStore.unreadCount }}</text></view>
           </view>
         </view>
+      <scroll-view class="home-scroll" direction="vertical" :show-scrollbar="false" :scroll-top="scrollTop" @scrollend="onListScroll">
         <qt-notice-bar :notice="barNotice" @closed="barNotice = null" />
         <!-- 失败横条：非模态、不挡操作，点右侧重试整轮 -->
         <view v-if="loadFailed" class="home-fail" :class="layout.isWide ? 'home-fail-wide' : ''" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + homeBannerBorderColor + ';'">
@@ -31,15 +32,19 @@
              退回跳管理页，见 openPackSheetFromBanner），文案同步为「点此直接安装官方包」，
              避免「说去管理页、实际弹半屏」的文不对题；数据包引导仍只指路「音源包管理」页；
              本地音乐照常播放 -->
-        <view v-if="sourceUpdateStore.sourceMissing" class="source-tip" :class="layout.isWide ? 'source-tip-wide' : ''" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + homeBannerBorderColor + ';' + (layout.isTv ? 'min-height:' + QT_TV_TOKENS.controlPx + 'px;' : '')" @click="openPackSheetFromBanner">
+        <view v-if="sourceUpdateStore.metaMissing || sourceUpdateStore.sourceMissing" class="source-tip" :class="layout.isWide ? 'source-tip-wide' : ''" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + homeBannerBorderColor + ';' + (layout.isTv ? 'min-height:' + QT_TV_TOKENS.controlPx + 'px;' : '')" @click="openPackSheetFromBanner">
           <QtIcon name="music" :size="26" />
           <view class="source-tip-copy" :class="layout.isWide ? 'source-tip-copy-wide' : ''">
-            <text class="source-tip-title" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(27, 15) + (layout.isTv ? 'line-height:' + Math.round(qtFontValuePx(15) * 1.4) + 'px;' : '')" :max-lines="1">未安装播放音源包</text>
-            <text class="source-tip-desc" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(22, 12) + (layout.isTv ? 'line-height:' + Math.round(qtFontValuePx(12) * 1.4) + 'px;' : '')" :max-lines="2">在线播放需要先安装播放音源包，点此直接安装官方包；本地音乐播放不受影响</text>
+            <text class="source-tip-title" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(27, 15) + (layout.isTv ? 'line-height:' + Math.round(qtFontValuePx(15) * 1.4) + 'px;' : '')" :max-lines="1">{{ sourceUpdateStore.metaMissing ? '开启在线找歌' : '安装播放包' }}</text>
+            <text class="source-tip-desc" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(22, 12) + (layout.isTv ? 'line-height:' + Math.round(qtFontValuePx(12) * 1.4) + 'px;' : '')" :max-lines="2">{{ sourceUpdateStore.metaMissing ? '添加数据包，解锁搜索、歌单和歌词' : '已经可以找歌，再装播放包就能在线听' }}</text>
           </view>
           <QtIcon name="chevron-right" :size="24" :color="themeStore.skin.iconMuted" />
         </view>
-        <QtHomeDiscovery :source-key="sourceStore.current" :playlists="playlists" :songs="songs" :charts="charts" :show-latest="showLatest" :show-playlists="showPlaylists" :show-charts="showChartTile" />
+        <view v-if="!layout.isTv" class="shortcut-head" :class="layout.isWide ? 'shortcut-head-wide' : ''">
+          <text class="shortcut-title" :style="'color:' + themeStore.skin.text + ';' + qtFontDual(32, 18)">常用入口</text>
+          <QtButton label="全部入口" icon="grid" size="sm" variant="ghost" data-qt-tv-id="home:shortcuts" @click="shortcutOpen = true" />
+        </view>
+        <QtHomeDiscovery :shortcut-ids="shortcutIds" :source-key="sourceStore.current" :playlists="playlists" :songs="songs" :charts="charts" :show-latest="showLatest" :show-playlists="showPlaylists" :show-charts="showChartTile" />
         <view v-if="!layout.isWide" class="portrait-home">
           <view v-if="showLocalMixes" class="section">
             <QtLocalMixes :mixes="localMixes" :embedded="true" :content-width="portraitSectionInner" :card-width="shelfCardWidth" />
@@ -49,12 +54,12 @@
             <!-- 骨架屏：横向歌单架是「一行 2.5 张卡横滑」，用 tile 形状 + nowrap，
                  卡宽/间距/架高全部复用真实卡的计算值，数据到达时不会跳一下 -->
             <view v-if="loading && playlists.length == 0" class="shelf-skel" :style="'height:' + shelfHeightPx + 'px;'">
-              <QtSkeletonList kind="tile" :nowrap="true" :rows="5" :card-width="shelfCardWidth" :gap="shelfGapPx" />
+              <QtSkeletonList kind="tile" :nowrap="true" :shining="false" :rows="3" :card-width="shelfCardWidth" :gap="shelfGapPx" />
             </view>
             <scroll-view v-else class="shelf-scroll" direction="horizontal" :show-scrollbar="false" :style="'height:' + shelfHeightPx + 'px;'">
               <view class="shelf-row" :style="'width:' + shelfWidthPx + 'px;'">
-                <view v-for="list in homePlaylists" :key="list.id + list.platform" class="shelf-card" :style="'width:' + shelfCardWidth + 'px;margin-right:' + shelfGapPx + 'px;'" :hover-class="layout.isWide ? 'shelf-card-hover' : 'card-press'" @click="openPlaylist(list)">
-                  <image class="shelf-cover" :style="'width:' + shelfCardWidth + 'px;height:' + shelfCardWidth + 'px;background-color:' + themeStore.skin.coverPlaceholder + ';' + shelfCoverRadiusStyle" :src="list.picUrl" mode="aspectFill" />
+                <view v-for="list in homePlaylists" :key="list.id + list.platform" class="shelf-card" :style="'width:' + shelfCardWidth + 'px;margin-right:' + shelfGapPx + 'px;'" :hover-class="layout.isWide ? 'shelf-card-hover' : 'none'" @click="openPlaylist(list)">
+                  <image class="shelf-cover" :style="'width:' + shelfCardWidth + 'px;height:' + shelfCardWidth + 'px;background-color:' + themeStore.skin.coverPlaceholder + ';' + shelfCoverRadiusStyle" :src="homeCoverThumb(list.picUrl, 300)" mode="aspectFill" :lazy-load="true" :fade-show="false" />
                   <text class="shelf-name" :style="('color:' + themeStore.skin.text + ';line-height:' + 38 * fontScale.scale + 'rpx;') + qtFont(28)" :max-lines="2">{{ list.name }}</text>
                   <text class="shelf-count" :style="('color:' + themeStore.skin.textSubtle + ';line-height:' + 30 * fontScale.scale + 'rpx;') + qtFont(24)" :max-lines="1">{{ formatCount(list.playCount) }} 次播放</text>
                 </view>
@@ -64,11 +69,12 @@
           </view>
           <view v-if="showCharts" class="section">
             <view class="section-head"><view class="section-copy"><text class="section-title" :style="('color:' + themeStore.skin.text + ';') + qtFont(36)">热门榜单</text></view><view class="section-more" @click="showChart"><text class="section-more-text" :style="('color:' + themeStore.skin.textSubtle + ';') + qtFont(21)">更多</text><QtIcon name="chevron-right" :size="15" :color="themeStore.skin.iconMuted" /></view></view>
-            <view class="chart-list">
+            <view v-if="!chartsReady" class="chart-list" :style="'height:' + songRowHeightPx * 4 + 'px;'" />
+            <view v-else class="chart-list">
               <!-- 骨架屏：4 行与 homeCharts 同数，行高/封面/箭头全部由 row 形状对齐 -->
-              <QtSkeletonList v-if="loading && charts.length == 0" kind="row" :rows="4" />
-              <view v-for="chart in homeCharts" :key="chart.id + chart.platform" class="chart-row" :style="'border-bottom-color:' + themeStore.skin.divider + ';'" :hover-class="layout.isWide ? 'chart-row-hover' : 'row-press'" @click="openChart(chart)">
-                <image class="chart-cover" :style="'background-color:' + themeStore.skin.coverPlaceholder + ';' + rowCoverRadiusStyle" :src="chart.picUrl" mode="aspectFill" />
+              <QtSkeletonList v-if="loading && charts.length == 0" kind="row" :rows="4" :shining="false" />
+              <view v-for="chart in homeCharts" :key="chart.id + chart.platform" class="chart-row" :style="'border-bottom-color:' + themeStore.skin.divider + ';'" :hover-class="layout.isWide ? 'chart-row-hover' : 'none'" @click="openChart(chart)">
+                <image class="chart-cover" :style="'background-color:' + themeStore.skin.coverPlaceholder + ';' + rowCoverRadiusStyle" :src="homeCoverThumb(chart.picUrl, 160)" mode="aspectFill" :lazy-load="true" :fade-show="false" />
                 <view class="chart-info"><text class="chart-name" :style="('color:' + themeStore.skin.text + ';') + qtFont(30)" :max-lines="1">{{ chart.name }}</text><text class="chart-meta" :style="('color:' + themeStore.skin.textMuted + ';') + qtFont(24)" :max-lines="1">{{ chart.description || "热门榜单" }}</text></view>
                 <QtIcon name="chevron-right" :size="24" :color="themeStore.skin.iconMuted" />
               </view>
@@ -77,9 +83,10 @@
           </view>
           <view v-if="showLatest" class="section section-last">
             <view class="section-head"><view class="section-copy"><text class="section-title" :style="('color:' + themeStore.skin.text + ';') + qtFont(36)">新歌速递</text></view></view>
-            <view class="song-list">
+            <view v-if="!songsReady" class="song-list" :style="'height:' + (songRowHeightPx * 4 + 4) + 'px;'" />
+            <view v-else class="song-list">
               <!-- 骨架屏：4 行对应 Quick Picks 单页 4 行高度 -->
-              <QtSkeletonList v-if="loading && songs.length == 0" kind="row" :rows="4" />
+              <QtSkeletonList v-if="loading && songs.length == 0" kind="row" :rows="4" :shining="false" />
               <scroll-view v-else-if="homeSongs.length > 0" class="song-shelf-scroll" direction="horizontal" :show-scrollbar="false" :style="'height:' + songShelfHeightPx + 'px;'">
                 <view class="song-shelf-row" :style="'width:' + songShelfWidthPx + 'px;'">
                   <view
@@ -93,10 +100,9 @@
                       :key="song.id + song.platform"
                       class="song-row"
                       :style="portraitSongRowStyle(song, rowIndex == col.length - 1)"
-                      hover-class="row-press"
                       @click="play(song)"
                     >
-                      <image class="song-cover" :style="'background-color:' + themeStore.skin.coverPlaceholder + ';' + rowCoverRadiusStyle" :src="song.picUrl" mode="aspectFill" />
+                      <image class="song-cover" :style="'background-color:' + themeStore.skin.coverPlaceholder + ';' + rowCoverRadiusStyle" :src="homeCoverThumb(song.picUrl, 160)" mode="aspectFill" :lazy-load="true" :fade-show="false" />
                       <view class="song-info">
                         <text class="song-name" :style="('color:' + (isHomeSongPlaying(song) ? (themeStore.skin.accent || themeStore.skin.text) : themeStore.skin.text) + ';font-weight:' + (isHomeSongPlaying(song) ? '600' : '500') + ';') + qtFont(30)" :max-lines="1">{{ song.name }}</text>
                         <text class="song-meta" :style="('color:' + themeStore.skin.textMuted + ';') + qtFont(24)" :max-lines="1">{{ song.singer }}{{ song.album.length > 0 ? " · " + song.album : "" }}</text>
@@ -122,9 +128,9 @@
             <view class="wide-panel-head"><text class="wide-panel-title" :style="('color:' + themeStore.skin.text + ';') + homeFontPx(20)">推荐歌单</text><view class="section-more" :style="layout.isTv ? 'height:' + QT_TV_TOKENS.controlPx + 'px;' : ''" @click="goPlaylists"><text class="wide-more-text" :style="('color:' + themeStore.skin.textMuted + ';') + homeFontPx(13)">全部歌单</text><QtIcon name="chevron-right" :size="14" :color="themeStore.skin.iconMuted" /></view></view>
             <scroll-view class="wide-playlist-scroll" direction="horizontal" :show-scrollbar="false" :style="wideShelfStyle">
               <view class="wide-playlist-row" :style="wideShelfRowStyle">
-                <QtSkeletonList v-if="loading && playlists.length == 0" kind="tile" :nowrap="true" :rows="8" :card-width="hdHome.cardPx" :gap="hdHome.cardGapPx" />
+                <QtSkeletonList v-if="loading && playlists.length == 0" kind="tile" :nowrap="true" :shining="false" :rows="8" :card-width="hdHome.cardPx" :gap="hdHome.cardGapPx" />
                 <view v-for="list in homePlaylists" :key="list.id + list.platform" class="wide-playlist-card" :style="'width:' + hdHome.cardPx + 'px;'" hover-class="shelf-card-hover" @click="openPlaylist(list)">
-                  <image class="wide-playlist-cover" :style="'width:' + hdHome.cardPx + 'px;height:' + hdHome.cardPx + 'px;background-color:' + themeStore.skin.coverPlaceholder + ';' + widePlaylistCoverRadiusStyle" :src="list.picUrl" mode="aspectFill" />
+                  <image class="wide-playlist-cover" :style="'width:' + hdHome.cardPx + 'px;height:' + hdHome.cardPx + 'px;background-color:' + themeStore.skin.coverPlaceholder + ';' + widePlaylistCoverRadiusStyle" :src="homeCoverThumb(list.picUrl, 300)" mode="aspectFill" :lazy-load="true" :fade-show="false" />
                   <text class="wide-playlist-name" :style="('color:' + themeStore.skin.text + ';line-height:' + 20 * fontScale.scale + 'px;') + homeFontPx(14)" :max-lines="2">{{ list.name }}</text>
                   <text class="wide-playlist-count" :style="('color:' + themeStore.skin.textMuted + ';line-height:' + 17 * fontScale.scale + 'px;') + homeFontPx(12)" :max-lines="1">{{ formatCount(list.playCount) }} 次播放</text>
                 </view>
@@ -134,27 +140,29 @@
           </view>
           <view v-if="showLatest" class="wide-panel">
             <view class="wide-panel-head"><text class="wide-panel-title" :style="('color:' + themeStore.skin.text + ';') + homeFontPx(20)">新歌速递</text><view class="section-more" :style="layout.isTv ? 'height:' + QT_TV_TOKENS.controlPx + 'px;' : ''" @click="showDaily"><text class="wide-more-text" :style="('color:' + themeStore.skin.textMuted + ';') + homeFontPx(13)">更多新歌</text><QtIcon name="chevron-right" :size="14" :color="themeStore.skin.iconMuted" /></view></view>
-            <QtSkeletonList v-if="loading && songs.length == 0" kind="row" :rows="6" :columns="hdHome.songColumns" />
+            <view v-if="!songsReady" :style="'height:' + wideRowHeight * 3 + 'px;'" />
+            <QtSkeletonList v-else-if="loading && songs.length == 0" kind="row" :rows="hdHome.songColumns * 3" :columns="hdHome.songColumns" :shining="false" />
             <view v-for="(row, rowIndex) in wideSongRows" :key="'song-row-' + rowIndex" class="wide-song-grid">
               <view v-for="(song, columnIndex) in row" :key="song.id + song.platform" class="wide-song-row" :style="wideSongRowStyle(song, columnIndex)" hover-class="wide-row-hover" @click="play(song)">
-                <image class="wide-song-cover" :style="'background-color:' + themeStore.skin.coverPlaceholder + ';' + wideRowCoverRadiusStyle" :src="song.picUrl" mode="aspectFill" />
+                <image class="wide-song-cover" :style="'background-color:' + themeStore.skin.coverPlaceholder + ';' + wideRowCoverRadiusStyle" :src="homeCoverThumb(song.picUrl, 160)" mode="aspectFill" :lazy-load="true" :fade-show="false" />
                 <view class="wide-song-info"><text class="wide-song-name" :style="('color:' + (isHomeSongPlaying(song) ? (themeStore.skin.accent || themeStore.skin.text) : themeStore.skin.text) + ';font-weight:' + (isHomeSongPlaying(song) ? '600' : '500') + ';') + homeFontPx(14)" :max-lines="1">{{ song.name }}</text><text class="wide-song-meta" :style="('color:' + themeStore.skin.textMuted + ';') + homeFontPx(12)" :max-lines="1">{{ song.singer }}</text></view>
                 <view class="wide-song-play"><QtIcon :name="isHomeSongPlaying(song) && player.playing ? 'pause' : 'play'" :size="16" :color="isHomeSongPlaying(song) ? (themeStore.skin.accent || themeStore.skin.iconMuted) : themeStore.skin.iconMuted" /></view>
               </view>
             </view>
-            <view v-if="!loading && songs.length == 0" class="wide-empty"><text class="wide-empty-text" :style="('color:' + themeStore.skin.textSubtle + ';') + homeFontPx(12)">暂无新歌</text></view>
+            <view v-if="songsReady && !loading && songs.length == 0" class="wide-empty"><text class="wide-empty-text" :style="('color:' + themeStore.skin.textSubtle + ';') + homeFontPx(12)">暂无新歌</text></view>
           </view>
           <view v-if="showCharts" class="wide-panel">
             <view class="wide-panel-head"><text class="wide-panel-title" :style="('color:' + themeStore.skin.text + ';') + homeFontPx(20)">热门榜单</text><view class="section-more" :style="layout.isTv ? 'height:' + QT_TV_TOKENS.controlPx + 'px;' : ''" @click="showChart"><text class="wide-more-text" :style="('color:' + themeStore.skin.textMuted + ';') + homeFontPx(13)">全部榜单</text><QtIcon name="chevron-right" :size="14" :color="themeStore.skin.iconMuted" /></view></view>
-            <QtSkeletonList v-if="loading && charts.length == 0" kind="row" :rows="6" :columns="hdHome.songColumns" />
+            <view v-if="!chartsReady" :style="'height:' + wideRowHeight * 2 + 'px;'" />
+            <QtSkeletonList v-else-if="loading && charts.length == 0" kind="row" :rows="hdHome.songColumns * 2" :columns="hdHome.songColumns" :shining="false" />
             <view v-for="(row, rowIndex) in wideChartRows" :key="'chart-row-' + rowIndex" class="wide-song-grid">
               <view v-for="(chart, columnIndex) in row" :key="chart.id + chart.platform" class="wide-chart-row" :style="wideMusicCellStyle(columnIndex)" hover-class="wide-row-hover" @click="openChart(chart)">
-                <image class="wide-chart-cover" :style="'background-color:' + themeStore.skin.coverPlaceholder + ';' + wideRowCoverRadiusStyle" :src="chart.picUrl" mode="aspectFill" />
+                <image class="wide-chart-cover" :style="'background-color:' + themeStore.skin.coverPlaceholder + ';' + wideRowCoverRadiusStyle" :src="homeCoverThumb(chart.picUrl, 160)" mode="aspectFill" :lazy-load="true" :fade-show="false" />
                 <view class="wide-chart-info"><text class="wide-chart-name" :style="('color:' + themeStore.skin.text + ';') + homeFontPx(14)" :max-lines="1">{{ chart.name }}</text><text class="wide-chart-meta" :style="('color:' + themeStore.skin.textMuted + ';') + homeFontPx(12)" :max-lines="1">{{ chart.description || '热门榜单' }}</text></view>
                 <QtIcon name="chevron-right" :size="16" :color="themeStore.skin.iconMuted" />
               </view>
             </view>
-            <view v-if="!loading && charts.length == 0" class="wide-empty"><text class="wide-empty-text" :style="('color:' + themeStore.skin.textSubtle + ';') + homeFontPx(12)">暂无榜单</text></view>
+            <view v-if="chartsReady && !loading && charts.length == 0" class="wide-empty"><text class="wide-empty-text" :style="('color:' + themeStore.skin.textSubtle + ';') + homeFontPx(12)">暂无榜单</text></view>
           </view>
         </view>
       </scroll-view>
@@ -163,6 +171,32 @@
       <!-- 三个全屏弹窗（公告 / 升级 / 数据包引导）互斥：只渲染 activePopup 选中的那一个 -->
       <qt-notice-splash v-if="activePopup == 'splash'" :notice="noticeStore.splashNotice" @closed="onSplashClosed" />
       <QtMetaPackGuide :visible="activePopup == 'meta'" @go="goSourcePack" @dismiss="onMetaGuideDismiss" />
+      <QtSheet v-if="shortcutOpen" v-model:visible="shortcutOpen" title="全部入口" subtitle="拖动右侧手柄排序，开关控制首页显示" :estimated-body-height="shortcutBodyHeight" :footer-height="layout.isWide ? 60 : 16 + qtRpx(88)">
+        <template #body="{ height }">
+          <scroll-view class="shortcut-scroll" :direction="shortcutDragging ? 'none' : 'vertical'" :show-scrollbar="false" :style="'height:' + Math.min(height, shortcutBodyHeight) + 'px;'">
+            <QtReorderList :items="availableShortcuts" @reorder="reorderShortcuts" @active="shortcutDragging = $event">
+              <template #default="{ id, index, handle }">
+                <view class="shortcut-row" :style="'min-height:' + shortcutRowHeight + 'px;background-color:' + themeStore.skin.sheetSurface + ';border-bottom-color:' + themeStore.skin.divider + ';'">
+                  <view class="shortcut-link" @click="openShortcut(availableShortcuts[index].route)">
+                    <QtIcon :name="availableShortcuts[index].icon" :size="layout.isWide ? 18 : 34" :color="themeStore.skin.icon" />
+                    <text class="shortcut-name" :style="'color:' + themeStore.skin.text + ';' + qtFontDual(27, 15)">{{ availableShortcuts[index].title }}</text>
+                  </view>
+                  <QtSwitch class="shortcut-switch" :model-value="shortcutIds.includes(id)" @change="toggleShortcut(id, $event)" />
+                  <view class="shortcut-handle" :style="handle.style" @touchstart.stop="handle.start" @touchmove.stop="handle.move" @touchend.stop="handle.end" @touchcancel.stop="handle.cancel" @click.stop="handle.click">
+                    <QtIcon name="list" :size="layout.isWide ? 19 : 34" :color="themeStore.skin.iconMuted" />
+                  </view>
+                </view>
+              </template>
+            </QtReorderList>
+          </scroll-view>
+        </template>
+        <template #footer>
+          <view class="shortcut-footer">
+            <QtButton label="恢复默认" variant="ghost" size="sm" @click="resetShortcuts" />
+            <QtButton label="完成" size="sm" @click="shortcutOpen = false" />
+          </view>
+        </template>
+      </QtSheet>
       </view>
     </view>
     <!-- 宽屏 rail 工具入口的就地托管层：同窗口换内容，不新建 Activity（没有系统起始窗白帧）。
@@ -209,7 +243,7 @@ import { qtContentWidth, qtColumnCount } from "@/uni_modules/qt-ui/composables/u
 import { QT_TV_TOKENS } from "@/uni_modules/qt-ui/composables/qt-tv-tokens";
 import { qtHdHomeMetrics } from "@/uni_modules/qt-ui/composables/hd-layout";
 import { qtRailNavigate } from "@/uni_modules/qt-ui/composables/qt-nav";
-import { ref, computed, onMounted, onUnmounted, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, toRaw, watch } from "vue";
 import { onShow, onHide, onBackPress } from "@dcloudio/uni-app";
 import { exitApp, moveAppToBackground } from "@/services/app-native";
 import { useHomeBackSettings } from "@/uni_modules/qt-ui/stores/home-back";
@@ -222,6 +256,11 @@ import QtBackToTop from "@/uni_modules/qt-ui/components/qt-back-to-top/qt-back-t
 import QtMetaPackGuide from "@/uni_modules/qt-ui/components/qt-meta-pack-guide/qt-meta-pack-guide.uvue";
 import QtLocalMixes from "@/uni_modules/qt-ui/components/qt-local-mixes/qt-local-mixes.uvue";
 import QtHomeDiscovery from "@/uni_modules/qt-ui/components/qt-home-discovery/qt-home-discovery.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+import QtSheet from "@/uni_modules/qt-ui/components/qt-sheet/qt-sheet.uvue";
+import QtReorderList from "@/uni_modules/qt-ui/components/qt-reorder-list/qt-reorder-list.uvue";
+import QtSwitch from "@/uni_modules/qt-ui/components/qt-switch/qt-switch.uvue";
+import { homeShortcuts, useHomeShortcuts } from "@/uni_modules/qt-ui/composables/home-shortcuts";
 import QtSkeletonList from "@/uni_modules/qt-ui/components/qt-skeleton-list/qt-skeleton-list.uvue";
 import { musicApi } from "@/services/music-api";
 import { packsFingerprint, SOURCE_PACKS_CHANGED_EVENT } from "@/services/source-update";
@@ -231,7 +270,7 @@ import { useSourceStore } from "@/stores/source";
 import { useSourceRegistryStore } from "@/stores/source-registry";
 import { useSourceUpdateStore } from "@/stores/source-update";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
-import { useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { useQtLayout, qtRpx, qtStatusBarPx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { useNoticeStore } from "@/stores/notice";
 import { isNoticeBarClosedInSession } from "@/services/notice";
 import { consumePendingUpdate, pendingUpdateRef } from "@/services/upgrade";
@@ -246,6 +285,7 @@ import type { Chart, Source } from "@/services/music-api";
 import { qtFontDual, qtFont, qtFontPx, qtFontValuePx, fontScale } from "@/uni_modules/qt-ui/stores/font-scale";
 import { logMsgErr } from "@/services/logger";
 import { buildLocalMixes, shouldShowLocalMixes, type LocalMix } from "@/services/local-mixes";
+import { getSongStyle, hasRecognizedStyle, songStyleMapSnapshot, SONG_STYLE_UPDATED_EVENT } from "@/services/song-style";
 import { useListenStatsStore } from "@/stores/listen-stats";
 import { qtCloseWideTool, qtPaneOn, qtWideWorkspaceRefresh } from "@/uni_modules/qt-ui/composables/qt-wide-workspace";
 import { closePlaybackQueue } from "@/uni_modules/qt-ui/composables/playback-queue-overlay";
@@ -274,12 +314,55 @@ function homeFontPx(basePx: number): string {
 const homePopupStore = useHomePopupStore();
 const statsStore = useListenStatsStore();
 const localMixes = ref<LocalMix[]>([]);
+const localMixSongKeys = new Set<string>();
+const localMixStyles = new Map<string, string>();
+let localMixesPageVisible = false;
+let localMixRefreshTimer: number | null = null;
 // “为你整理”有固定的五类合辑，但攒不齐是常态：出场门槛见 shouldShowLocalMixes。
 const showLocalMixes = computed<boolean>(() => shouldShowLocalMixes(statsStore.ready, localMixes.value));
 const portraitSectionInner = computed<number>(() => {
   return Math.max(1, Math.round(layout.paneWidth - qtRpx(48)));
 });
+function sameLocalMixes(left: LocalMix[], right: LocalMix[]): boolean {
+  if (left.length != right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    const a = left[i];
+    const b = right[i];
+    if (a.key != b.key || a.title != b.title || a.subtitle != b.subtitle ||
+        a.coverUrls.length != b.coverUrls.length || a.songs.length != b.songs.length) return false;
+    for (let j = 0; j < a.coverUrls.length; j++) {
+      if (a.coverUrls[j] != b.coverUrls[j]) return false;
+    }
+    for (let j = 0; j < a.songs.length; j++) {
+      const oldSong = a.songs[j];
+      const newSong = b.songs[j];
+      if (oldSong.platform != newSong.platform || oldSong.id != newSong.id ||
+          oldSong.name != newSong.name || oldSong.singer != newSong.singer || oldSong.picUrl != newSong.picUrl) return false;
+    }
+  }
+  return true;
+}
 function refreshLocalMixes(): void {
+  if (!statsStore.ready || statsStore.songs.length < 5) {
+    localMixSongKeys.clear();
+    localMixStyles.clear();
+    localMixes.value = [];
+    return;
+  }
+  const stats = toRaw(statsStore.songs);
+  const songKeys: string[] = [];
+  localMixSongKeys.clear();
+  for (let i = 0; i < stats.length; i++) {
+    const song = stats[i].song;
+    if (song.id == null || song.id.length == 0) continue;
+    const key = song.platform + ":" + song.id;
+    songKeys.push(key);
+    localMixSongKeys.add(key);
+  }
+  const styleMap = songStyleMapSnapshot(songKeys);
+  localMixStyles.clear();
+  const styleKeys = Object.keys(styleMap);
+  for (let i = 0; i < styleKeys.length; i++) localMixStyles.set(styleKeys[i], styleMap[styleKeys[i]]);
   const validPids: string[] = [];
   for (let i = 0; i < player.localPlaylists.length; i++) {
     const pid = player.localPlaylists[i].pid;
@@ -289,14 +372,38 @@ function refreshLocalMixes(): void {
     const playlist = player.savedPlaylists[i];
     if (playlist.platform != "local") continue;
     const pid = playlist.pid != null && playlist.pid.length > 0 ? playlist.pid : playlist.id;
-    if (pid.length > 0 && validPids.indexOf(pid) < 0) validPids.push(pid);
+    if (pid.length > 0) validPids.push(pid);
   }
-  localMixes.value = buildLocalMixes(statsStore.songs, player.likedSongs, validPids);
+  const nextMixes = buildLocalMixes(stats, toRaw(player.likedSongs), validPids, Date.now(), styleMap);
+  if (!sameLocalMixes(localMixes.value, nextMixes)) localMixes.value = nextMixes;
+}
+function scheduleLocalMixRefresh(): void {
+  if (!localMixesPageVisible || localMixRefreshTimer != null) return;
+  localMixRefreshTimer = setTimeout((): void => {
+    localMixRefreshTimer = null;
+    if (localMixesPageVisible) refreshLocalMixes();
+  }, 180) as number;
+}
+function onSongStyleUpdated(event: any): void {
+  if (!statsStore.ready) return;
+  const key = event != null && typeof event.key == "string" ? event.key : "";
+  if (key.length == 0) {
+    if (localMixStyles.size == 0) return;
+  } else {
+    if (!localMixSongKeys.has(key)) return;
+    const record = getSongStyle(key);
+    const nextStyle = record != null && hasRecognizedStyle(record) ? record.style : "";
+    if (nextStyle == (localMixStyles.get(key) ?? "")) return;
+  }
+  scheduleLocalMixRefresh();
 }
 async function loadLocalMixes(): Promise<void> {
+  if (localMixRefreshTimer != null) {
+    clearTimeout(localMixRefreshTimer);
+    localMixRefreshTimer = null;
+  }
   try {
     await statsStore.load(player.history, player.playCounts);
-    await statsStore.flush();
   } catch (_) {
     // 静默：统计加载失败不拦首页本地歌单展示，下次进入会重试
   }
@@ -309,22 +416,39 @@ async function loadLocalMixes(): Promise<void> {
 //    未声明（旧包）一律按支持处理，行为与门控上线前完全一致 ──
 const sourceRegistry = useSourceRegistryStore();
 /** 当前源有歌单载体（今日精选 hero / 推荐歌单区块 / 歌单磁贴） */
-const showPlaylists = computed<boolean>(() => sourceRegistry.supports(sourceStore.current, "playlists"));
+const showPlaylists = computed<boolean>(() => !sourceUpdateStore.metaMissing && sourceRegistry.supports(sourceStore.current, "playlists"));
 /** 当前源有排行榜（首页热门榜单区块显示的就是当前源的榜单） */
-const showCharts = computed<boolean>(() => sourceRegistry.supports(sourceStore.current, "charts"));
+const showCharts = computed<boolean>(() => !sourceUpdateStore.metaMissing && sourceRegistry.supports(sourceStore.current, "charts"));
 /** 当前源有新歌流（新歌速递区块 / 每日推荐磁贴） */
-const showLatest = computed<boolean>(() => sourceRegistry.supports(sourceStore.current, "latest"));
+const showLatest = computed<boolean>(() => !sourceUpdateStore.metaMissing && sourceRegistry.supports(sourceStore.current, "latest"));
 /** 排行榜磁贴看聚合：榜单页有各源标签、会自动落到第一个有榜单的源，
  *  只要还有任何一个源有榜单，磁贴就保留 */
-const showChartTile = computed<boolean>(() => sourceRegistry.anySupports("charts"));
+const showChartTile = computed<boolean>(() => !sourceUpdateStore.metaMissing && sourceRegistry.anySupports("charts"));
+const shortcutOpen = ref(false);
+const shortcutDragging = ref(false);
+const { ids: shortcutIds, order: shortcutOrder, toggle: toggleShortcut, reorder: reorderShortcuts, reset: resetShortcuts } = useHomeShortcuts();
+const availableShortcuts = computed(() => {
+  const order = shortcutOrder.value;
+  return homeShortcuts.filter(item => {
+    if (item.id == "latest") return showLatest.value;
+    if (item.id == "charts") return showChartTile.value;
+    if (item.id == "playlists") return showPlaylists.value;
+    return true;
+  }).sort((left, right) => order.indexOf(left.id) - order.indexOf(right.id));
+});
+const shortcutRowHeight = 52;
+const shortcutBodyHeight = computed(() => availableShortcuts.value.length * shortcutRowHeight);
+function openShortcut(route: string): void {
+  shortcutOpen.value = false;
+  qtRailNavigate(route);
+}
 
 const scrollTop = ref(0);
 const showBackToTop = ref(false);
 // 首页升级弹层延迟展示定时器：页面卸载时必须清掉，防止在已注销的实例上触发回调
 let upgradeTimer: number | null = null;
-function onListScroll(e: any) {
-  const st = e.detail != null ? Number(e.detail.scrollTop ?? 0) : 0;
-  showBackToTop.value = st > 600;
+function onListScroll(event: UniScrollEvent): void {
+  showBackToTop.value = event.detail.scrollTop > 600;
 }
 function backToTop() {
   scrollTop.value = scrollTop.value == 0 ? 1 : 0;
@@ -337,7 +461,7 @@ function applyNoticeBar(): void {
     barNotice.value = null;
     return;
   }
-  const bars = noticeStore.dispatch.noticeBar.slice();
+  const bars = noticeStore.dispatch.noticeBar.filter((notice: Notice) => sourceUpdateStore.metaMissing || sourceUpdateStore.sourceMissing || (notice.title ?? "").trim() != "音源包导入说明");
   if (bars.length == 0) {
     barNotice.value = null;
     return;
@@ -427,6 +551,11 @@ onUnmounted(() => {
   }
   uni.$off(SOURCE_PACKS_CHANGED_EVENT, onPacksChanged);
   uni.$off(SOURCE_POLICY_CHANGED_EVENT, onPacksChanged);
+  uni.$off(SONG_STYLE_UPDATED_EVENT, onSongStyleUpdated);
+  if (localMixRefreshTimer != null) {
+    clearTimeout(localMixRefreshTimer);
+    localMixRefreshTimer = null;
+  }
   // 占用态放掉：首页销毁（tab 页常驻，这里是防御性收口）时不能让启动弹窗队列
   // 永远等一个不存在的弹窗
   homePopupStore.busy = false;
@@ -492,22 +621,42 @@ watch(
   { immediate: true }
 );
 
-/** 自定义导航页需自行让出状态栏高度 */
-function statusBarPx(): number {
-  try {
-    const info = uni.getWindowInfo();
-    return Math.round(info.statusBarHeight > 0 ? info.statusBarHeight : 0);
-  } catch (_) {
-    return 0;
-  }
-}
-const headerPadStyle = computed((): string => "padding-top:" + (statusBarPx() + (layout.isWide ? 12 : 13)) + "px;");
-
 const playlists = ref<Playlist[]>([]);
 const songs = ref<Song[]>([]);
 const charts = ref<Chart[]>([]);
+const chartsReady = ref(false);
+const songsReady = ref(false);
+const playlistLimit = ref(4);
+let playlistFrame: number | null = null;
+function extendPlaylistShelf(): void {
+  playlistFrame = null;
+  playlistLimit.value += 3;
+  if (playlistLimit.value < playlists.value.length) playlistFrame = requestAnimationFrame(extendPlaylistShelf);
+}
+watch(playlists, (next, previous) => {
+  if (playlistFrame != null) cancelAnimationFrame(playlistFrame);
+  playlistFrame = null;
+  if (next.length == 0 || previous.length == 0) playlistLimit.value = layout.isWide ? 10 : 4;
+  if (playlistLimit.value < next.length) playlistFrame = requestAnimationFrame(extendPlaylistShelf);
+});
+let previewFrame: number | null = null;
+onMounted(() => {
+  previewFrame = requestAnimationFrame(() => {
+    if (layout.isWide) songsReady.value = true;
+    else chartsReady.value = true;
+    previewFrame = requestAnimationFrame(() => {
+      previewFrame = null;
+      songsReady.value = true;
+      chartsReady.value = true;
+    });
+  });
+});
+onUnmounted(() => {
+  if (previewFrame != null) cancelAnimationFrame(previewFrame);
+  if (playlistFrame != null) cancelAnimationFrame(playlistFrame);
+});
 // Stable preview arrays: unrelated playback/notice updates need not allocate slices.
-const homePlaylists = computed((): Playlist[] => playlists.value.slice(0, 10));
+const homePlaylists = computed((): Playlist[] => layout.isWide || playlistLimit.value >= playlists.value.length ? playlists.value : playlists.value.slice(0, playlistLimit.value));
 const homeCharts = computed((): Chart[] => charts.value.slice(0, 4));
 const homeSongs = computed((): Song[] => songs.value.slice(0, 8));
 /**
@@ -548,7 +697,7 @@ async function load(): Promise<void> {
       musicApi
         .latest(source as Source, 50, 0)
         .then((list) => {
-          if (!stale()) songs.value = list;
+          if (!stale()) songs.value = list.slice(0, 9);
         })
         .catch((error) => {
           logMsgErr("[QT Music Home Latest] " + source, error);
@@ -559,7 +708,7 @@ async function load(): Promise<void> {
     const chartsTask = musicApi
       .charts(source as Source)
       .then((chartsResult) => {
-        if (!stale()) charts.value = chartsResult;
+        if (!stale()) charts.value = chartsResult.slice(0, 6);
       })
       .catch((error) => {
         logMsgErr("[QT Music Charts] " + source, error);
@@ -569,8 +718,7 @@ async function load(): Promise<void> {
       .recommendations(source as Source)
       .then((recs) => {
         if (!stale()) {
-          playlists.value = recs;
-          // 今日精选每次数据到货才重抽一次：同一轮里封面/标题/点击目标始终是同一个歌单
+          playlists.value = recs.slice(0, 10);
         }
       })
       .catch((error) => {
@@ -638,6 +786,7 @@ function ensureLoadNow(): void {
  * onShow，靠事件实时重拉；藏在页面栈底时也照样拉，回到时即已就绪。
  */
 function onPacksChanged(): void {
+  refreshSourcePackState();
   ensureLoad();
 }
 /**
@@ -649,6 +798,7 @@ function onPacksChanged(): void {
 function onMetaGuideDismiss(): void {
   metaGuideDismissedInSession = true;
   metaGuideVisible.value = false;
+  if (!layout.isTv) uni.setStorageSync("qt-source-guide-seen", true);
 }
 /**
  * 刷新音源包状态（含「未安装」引导横幅与数据包引导弹窗）。
@@ -658,7 +808,8 @@ function onMetaGuideDismiss(): void {
 function refreshSourcePackState(): void {
   ensureLocalStateRestored().then(() => {
     sourceUpdateStore.refresh();
-    metaGuideVisible.value = sourceUpdateStore.metaMissing && !metaGuideDismissedInSession;
+    applyNoticeBar();
+    metaGuideVisible.value = sourceUpdateStore.metaMissing && !metaGuideDismissedInSession && (layout.isTv || uni.getStorageSync("qt-source-guide-seen") !== true);
   }).catch(() => {
     sourceUpdateStore.refresh();
   });
@@ -671,6 +822,7 @@ function refreshSourcePackState(): void {
  * （两者都不是 tab 页，用 navigateTo）
  */
 function goSourcePack(): void {
+  onMetaGuideDismiss();
   uni.navigateTo({ url: "/pages/source-pack/index" });
 }
 /**
@@ -681,6 +833,10 @@ function goSourcePack(): void {
  * 结果——「dismissed」是用户主动关掉半屏，不跳转；只有「unavailable」才兜底跳转。
  */
 function openPackSheetFromBanner(): void {
+  if (sourceUpdateStore.metaMissing) {
+    goSourcePack();
+    return;
+  }
   openPackInstallSheet().then((result: string): void => {
     if (result == PACK_SHEET_UNAVAILABLE) goSourcePack();
   });
@@ -693,8 +849,10 @@ onMounted(() => {
   applyNoticeBar();
   uni.$on(SOURCE_PACKS_CHANGED_EVENT, onPacksChanged);
   uni.$on(SOURCE_POLICY_CHANGED_EVENT, onPacksChanged);
+  uni.$on(SONG_STYLE_UPDATED_EVENT, onSongStyleUpdated);
 });
 onShow(() => {
+  localMixesPageVisible = true;
   resetHomeBack();
   qtTrackPage("pages/home/index");
   // 宽屏托管覆盖层的可见性里有非响应式 qtTopRoute()，回宿主的瞬间强制重估一次
@@ -709,11 +867,20 @@ onShow(() => {
 // 退出仍走 stopForExit 保留队列和进度；回到后台只移动原生任务，不能停播。
 let lastBackAt = 0;
 function resetHomeBack(): void { lastBackAt = 0; }
-onHide(resetHomeBack);
+onHide(() => {
+  localMixesPageVisible = false;
+  if (localMixRefreshTimer != null) {
+    clearTimeout(localMixRefreshTimer);
+    localMixRefreshTimer = null;
+  }
+  shortcutOpen.value = false;
+  resetHomeBack();
+});
 watch((): string => homeBackSettings.mode, resetHomeBack);
 onBackPress((options: OnBackPressOptions): boolean => {
   // 程序化 navigateBack 不拦截
   if (options.from != "backbutton") return false;
+  if (shortcutOpen.value) { shortcutOpen.value = false; resetHomeBack(); return true; }
   if (homeActionSheet.visible.value) {
     resetHomeBack();
     qtActionSheetCancel();
@@ -806,23 +973,30 @@ const wideShelfStyle = computed((): string => "width:" + hdHome.value.innerPx + 
 const wideShelfRowStyle = computed((): string => "width:" + Math.max(hdHome.value.innerPx, (hdHome.value.cardPx + 12) * (loading.value && playlists.value.length == 0 ? 8 : Math.min(10, playlists.value.length))) + "px;");
 const wideSongRows = computed<Song[][]>(() => {
   const rows: Song[][] = [];
+  if (!songsReady.value) return rows;
   const list = songs.value.slice(0, hdHome.value.songColumns * 3);
   for (let i = 0; i < list.length; i += hdHome.value.songColumns) rows.push(list.slice(i, i + hdHome.value.songColumns));
   return rows;
 });
 const wideChartRows = computed<Chart[][]>(() => {
   const rows: Chart[][] = [];
+  if (!chartsReady.value) return rows;
   const list = charts.value.slice(0, hdHome.value.songColumns * 2);
   for (let i = 0; i < list.length; i += hdHome.value.songColumns) rows.push(list.slice(i, i + hdHome.value.songColumns));
   return rows;
 });
+const wideRowHeight = computed((): number => layout.isTv ? Math.max(QT_TV_TOKENS.rowPx, 22 + Math.round(qtFontValuePx(14) * 1.4) + Math.round(qtFontValuePx(12) * 1.4)) : Math.ceil(64 * Math.max(1, fontScale.scale)));
 function wideMusicCellStyle(column: number): string {
-  const minHeight = layout.isTv ? Math.max(QT_TV_TOKENS.rowPx, 22 + Math.round(qtFontValuePx(14) * 1.4) + Math.round(qtFontValuePx(12) * 1.4)) : Math.ceil(64 * Math.max(1, fontScale.scale));
-  return "width:" + hdHome.value.songPx + "px;min-height:" + minHeight + "px;margin-right:" + (column < hdHome.value.songColumns - 1 ? 24 : 0) + "px;";
+  return "width:" + hdHome.value.songPx + "px;min-height:" + wideRowHeight.value + "px;margin-right:" + (column < hdHome.value.songColumns - 1 ? 24 : 0) + "px;";
 }
 function isHomeSongPlaying(song: Song): boolean {
   const cur = player.current;
   return cur != null && cur.id == song.id && cur.platform == song.platform;
+}
+function homeCoverThumb(url: string, sizePx: number): string {
+  if (url.length == 0 || url.indexOf("?") >= 0) return url;
+  if (/^https?:\/\/p\d+\.music\.126\.net\//i.test(url)) return url + "?param=" + sizePx + "y" + sizePx;
+  return url;
 }
 function wideSongRowStyle(song: Song, column: number): string {
   let style = wideMusicCellStyle(column);
@@ -897,9 +1071,20 @@ const formatCount = formatBigCount;
 .home-fail-text { flex: 1; min-width: 0; margin-left: 12rpx; }
 .home-fail-btn { margin-left: 16rpx; padding: 0 20rpx; height: 56rpx; align-items: center; justify-content: center; border-radius: 28rpx; }
 .home-fail-btn-text { font-weight: 600; }
-.home-header { padding: 24rpx 24rpx 20rpx; flex-direction: row; align-items: center; }
+.home-header { flex-shrink: 0; padding: 6px 24rpx 20rpx; flex-direction: row; align-items: center; }
+.shortcut-head { flex-direction: row; align-items: center; justify-content: space-between; padding-left: 24rpx; padding-right: 12rpx; }
+.shortcut-head-wide { padding-left: 16px; padding-right: 8px; }
+.shortcut-title { font-weight: 600; }
+.shortcut-scroll { flex-shrink: 0; }
+.shortcut-row { flex-direction: row; align-items: center; margin-left: 18px; margin-right: 8px; border-bottom-width: 1px; border-bottom-style: solid; }
+.shortcut-link { flex: 1; min-width: 0; min-height: 50px; flex-direction: row; align-items: center; }
+.shortcut-name { flex: 1; margin-left: 10px; }
+.shortcut-switch { margin-left: 8px; }
+.shortcut-handle { margin-left: 8px; }
+.shortcut-footer { flex-direction: row; align-items: center; justify-content: space-between; padding: 8px 16px; }
 .home-search { flex: 1; min-width: 0; height: 88rpx; margin-left: 12rpx; padding: 0 28rpx; flex-direction: row; align-items: center; border-radius: 44rpx; border-width: 1px; border-style: solid; }
 .home-search-text { margin-left: 12rpx; color: #737b8e; font-size: 24rpx; }
+.home-recognize { width: 44px; height: 44px; align-items: center; justify-content: center; margin-right: -12px; }
 .home-bell { position: relative; width: 88rpx; height: 88rpx; margin-left: 4rpx; align-items: center; justify-content: center; border-radius: 44rpx; }
 .home-bell-dot { position: absolute; top: 8rpx; right: 8rpx; min-width: 26rpx; height: 26rpx; padding: 0 6rpx; align-items: center; justify-content: center; background-color: #1f2430; border-radius: 13rpx; }
 .home-bell-dot-text { color: #ffffff; font-size: 16rpx; }

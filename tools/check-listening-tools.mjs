@@ -13,6 +13,7 @@ async function fixture(options = {}) {
     'stores/dislikes': undefined,
     'stores/downloads': undefined,
     'services/platform': undefined,
+    'stores/source-registry': { useSourceRegistryStore: () => ({ ensure: async () => {}, short: () => '本地', color: () => '#333333' }) },
     'services/music-api': { musicApi: { availableQualities: () => ['320'], lyric: async () => null }, isContentFailError: () => false },
     'services/media': { DEFAULT_PLAYLIST_COVER_ASSET: '/static/playlist.png' },
     'services/app-native': { exitApp() {}, supportsHomeBackMode: () => true, isHarmonyOs: () => false },
@@ -91,6 +92,13 @@ await check('history toolbar search retains filtered management and closing rest
     await b.dispatch(b.byClass('history-search')[0]);
     await b.dispatch(b.byClass('lf-input')[0], 'input', { value: ' live author ' });
     assert.ok(b.text().includes('LIVE')); assert.ok(!b.text().includes('Studio'));
+    await b.dispatch(b.byClass('history-report')[0]);
+    assert.equal(b.routes.at(-1).url, '/pages/stats/index');
+    for (const hide of b.lifecycle.hide) await hide();
+    for (const show of b.lifecycle.show) await show();
+    await b.flush();
+    assert.ok(b.text().includes('LIVE')); assert.ok(!b.text().includes('Studio'));
+    assert.equal(b.byClass('scroll')[0], scrollContainer);
     const textOf = node => node.text + node.children.map(textOf).join('');
     await b.dispatch(b.byClass('act-link').find(node => textOf(node) === '管理'));
     await b.dispatch(b.byClass('act-link').find(node => textOf(node) === '全选'));
@@ -105,6 +113,47 @@ await check('history toolbar search retains filtered management and closing rest
     await b.dispatch(b.byClass('history-search')[0]);
     assert.equal(b.byClass('lf-input')[0].props.value, '');
   } finally { await b.close(); }
+});
+
+await check('history filters isolate visible playback, queue actions and single taps', async () => {
+  const fixturePage = await fixture({ width: 1000, height: 700 });
+  try {
+    const { player, action } = fixturePage;
+    const first = song('first'), second = song('second'), older = song('older'), unknown = song('unknown');
+    const local = { ...first, platform: 'local', name: 'local copy' };
+    player.history = [first, local, second, older, unknown];
+    const stats = fixturePage.load('stores/listen-stats.ts').useListenStatsStore();
+    const today = fixturePage.clock.advance(100 * 86400000);
+    stats.songs = [first, local, second, older].map(track => ({ song: track, lastPlayedAt: today - (track === older ? 35 * 86400000 : 0) }));
+    player.queue = [song('kept')]; player.current = player.queue[0]; player.progress = 72;
+    const queueIds = () => Array.from(player.queue, track => track.id);
+    await fixturePage.mount('pages/history/index.uvue');
+    await fixturePage.dispatch(fixturePage.field('全部时间'));
+    action.qtActionSheetPick(1); await fixturePage.flush();
+    assert.equal(fixturePage.byClass('row').length, 3);
+    await fixturePage.dispatch(fixturePage.field('全部来源'));
+    action.qtActionSheetPick(Array.from(action.qtActionSheetState().items.value).indexOf('播客')); await fixturePage.flush();
+    assert.equal(fixturePage.byClass('row').length, 2);
+    assert.ok(!fixturePage.text().includes('清空记录'));
+    await fixturePage.dispatch(fixturePage.button('加入队列'));
+    assert.deepEqual(queueIds(), ['kept', 'first', 'second']);
+    assert.equal(player.current.id, 'kept'); assert.equal(player.progress, 72);
+    await fixturePage.dispatch(fixturePage.button('播放 2 首'));
+    assert.deepEqual(queueIds(), ['first', 'second']); assert.equal(player.current.id, 'first');
+    await fixturePage.dispatch(fixturePage.field('今天'));
+    action.qtActionSheetPick(4); await fixturePage.flush();
+    assert.equal(fixturePage.byClass('row').length, 1);
+    await fixturePage.dispatch(fixturePage.byClass('row')[0]);
+    assert.deepEqual(queueIds(), ['first', 'second', 'unknown']);
+    assert.equal(player.current.id, 'unknown');
+    await fixturePage.dispatch(fixturePage.field('播客'));
+    action.qtActionSheetPick(Array.from(action.qtActionSheetState().items.value).indexOf('本地')); await fixturePage.flush();
+    assert.ok(fixturePage.text().includes('没有匹配的播放记录'));
+    assert.equal(fixturePage.byClass('history-play').length, 0);
+    await fixturePage.dispatch(fixturePage.button('清除筛选'));
+    assert.equal(fixturePage.byClass('row').length, 5);
+    assert.deepEqual(queueIds(), ['first', 'second', 'unknown']);
+  } finally { await fixturePage.close(); }
 });
 
 await check('bookmarks persist, update same-second notes, isolate episodes and keep bounded layouts', async () => {

@@ -12,15 +12,15 @@ const storage = new Map();
 const uni = { getStorageSync:key=>storage.get(key) ?? '', setStorageSync:(key,value)=>storage.set(key,value) };
 const loadSettings = () => runInNewContext(code(read('uni_modules/qt-ui/stores/mini-player.ts')) + '\n({useMiniPlayerSettings,setMiniPlayerMode})', {reactive,uni,logWarn(){}});
 const preferences = loadSettings();
-assert.equal(preferences.useMiniPlayerSettings().mode, 'expandable');
+assert.equal(preferences.useMiniPlayerSettings().mode, 'docked');
 for (const mode of ['expandable','ball','bar','docked']) {
   preferences.setMiniPlayerMode(mode);
   assert.equal(loadSettings().useMiniPlayerSettings().mode, mode, 'restart restores mode');
 }
 preferences.setMiniPlayerMode('invalid');
-assert.equal(preferences.useMiniPlayerSettings().mode, 'expandable');
+assert.equal(preferences.useMiniPlayerSettings().mode, 'docked');
 storage.set('qt-mini-player-mode','obsolete-mode');
-assert.equal(loadSettings().useMiniPlayerSettings().mode,'expandable','invalid saved value falls back safely');
+assert.equal(loadSettings().useMiniPlayerSettings().mode,'docked','invalid saved value falls back safely');
 
 const layout = reactive({windowWidth:390,windowHeight:844,isWide:false,safeBottomPx:20,paneLeft:0,paneTop:0,get paneWidth(){return this.windowWidth;},get paneHeight(){return this.windowHeight;}});
 const settings = preferences.useMiniPlayerSettings();
@@ -140,7 +140,7 @@ sheetVisibility.qtSheetOverlayClose();
 assert.equal(visuals.sheetHidden.value, true, 'the bar returns only after the last sheet closes');
 sheetVisibility.qtSheetOverlayClose(); sheetVisibility.qtSheetOverlayClose();
 assert.equal(sheetVisibility.qtSheetOverlayCount().value, 0, 'stray close calls never underflow the counter');
-assert.match(source, /v-if="hasPlayback && !layout\.isTv && \(settings\.mode != 'docked' \|\| !layout\.isWide\) && sheetHidden"/, 'the template gates music and broadcast on the same mode and overlay count');
+assert.match(source, /v-if="hasPlayback && !layout\.isTv && \(settings\.mode != 'docked' \|\| !layout\.isWide\)"\s+v-show="sheetHidden"/, 'overlays hide the player without rebuilding its media controls on every dismissal');
 assert.match(source, /:style="toggleSizeStyle \+ 'background-color:'/, 'the play/pause key binds its smaller docked size');
 // QtSheet reports visibility centrally; the action sheet and the download page reuse it.
 const sheetSource = read('uni_modules/qt-ui/components/qt-sheet/qt-sheet.uvue');
@@ -193,6 +193,7 @@ for(const hostedRoute of ['', '/pages/search/index']) {
   const frame=runInNewContext(code(frameCode)+'\n({showPlayerBar,showDockTab,reservePlayerBar,workspaceCoversPlayer,hasBottomTab,showBroadcastBar})',{
     ...tvUi,computed,currentRoute,fullWidth,hostedRoute,layout:state,usePlayerStore:()=>framePlayer,useMiniPlayerSettings:()=>settings,
     useBroadcastStore:()=>frameBroadcast,
+    qtSheetOverlayCount:sheetVisibility.qtSheetOverlayCount,
     qtWideToolActive:()=>toolActive.value,qtIsWideToolHost:route=>route==='/pages/home/index',
   });
   for(const wide of [false,true])for(const mode of ['expandable','ball','bar','docked']) {

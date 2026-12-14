@@ -6,13 +6,15 @@
       </view>
       <text class="local-mixes-hint" :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(21, 13) + tvLine(13)">根据本机收听记录</text>
     </view>
-    <scroll-view class="local-mixes-rail" :class="layout.isTv ? 'qt-tv-scroll' : ''" data-qt-tv-id="local-mixes:shelf" direction="horizontal" :show-scrollbar="false" :style="'width:' + railWidth + 'px;height:' + railHeight + 'px;'">
+    <scroll-view class="local-mixes-rail" :class="layout.isTv ? 'qt-tv-scroll' : ''" data-qt-tv-id="local-mixes:shelf" direction="horizontal" :show-scrollbar="false" :style="'width:' + railWidth + 'px;height:' + railHeight + 'px;'" @scroll="onRailScroll" @scrollend="onRailScroll">
       <view class="local-mixes-row" :style="'width:' + railContentWidth + 'px;'">
         <view v-for="(mix, mixIndex) in mixes" :key="mix.key" class="local-mix-card" :data-qt-tv-id="layout.isTv ? 'local-mix:' + mix.key : ''" :style="'width:' + cardWidth + 'px;margin-right:' + cardGap + 'px;'" :hover-class="layout.isWide ? 'local-mix-card-hover' : 'none'" @click="openMix(mixIndex)">
           <view class="local-mix-covers" :class="layout.isWide ? 'local-mix-covers-wide' : ''" :style="'width:' + cardWidth + 'px;height:' + cardWidth + 'px;background-color:' + theme.skin.coverPlaceholder + ';' + mixCoversRadiusStyle">
-            <view v-for="coverIndex in coverSlots" :key="coverIndex" class="local-mix-cover-cell" :style="'width:' + ((coverIndex == 1 || coverIndex == 3) ? lastCellWidth : cellWidth) + 'px;height:' + ((coverIndex < 2) ? cellWidth : lastRowHeight) + 'px;margin-right:' + ((coverIndex == 0 || coverIndex == 2) ? coverGap : 0) + 'px;margin-top:' + ((coverIndex < 2) ? 0 : coverGap) + 'px;'">
-              <image v-if="coverAt(mix, coverIndex) != ''" class="local-mix-cover" :src="coverAt(mix, coverIndex)" mode="aspectFill" @error="onCoverError(mix, coverIndex)" />
-              <QtIcon v-else name="music" :size="layout.isWide ? 16 : 30" :color="theme.skin.iconMuted" />
+            <view v-if="mixIndex < loadedMixCount" class="local-mix-covers-inner" :style="'width:' + cardWidth + 'px;height:' + cardWidth + 'px;'">
+              <view v-for="coverIndex in coverSlots" :key="coverIndex" class="local-mix-cover-cell" :style="'width:' + ((coverIndex == 1 || coverIndex == 3) ? lastCellWidth : cellWidth) + 'px;height:' + ((coverIndex < 2) ? cellWidth : lastRowHeight) + 'px;margin-right:' + ((coverIndex == 0 || coverIndex == 2) ? coverGap : 0) + 'px;margin-top:' + ((coverIndex < 2) ? 0 : coverGap) + 'px;'">
+                <image v-if="coverAt(mix, coverIndex) != ''" class="local-mix-cover" :src="coverAt(mix, coverIndex)" mode="aspectFill" :lazy-load="true" :fade-show="false" @error="onCoverError(mix, coverIndex)" />
+                <QtIcon v-else name="music" :size="layout.isWide ? 16 : 30" :color="theme.skin.iconMuted" />
+              </view>
             </view>
           </view>
           <text class="local-mix-name" :class="layout.isWide ? 'local-mix-name-wide' : ''" :style="('color:' + theme.skin.text + ';') + qtFontDual(28, 14) + (layout.isTv ? tvLine(14) : layout.isWide ? 'line-height:' + 20 * fontScale.scale + 'px;' : 'line-height:' + 38 * fontScale.scale + 'rpx;')" :max-lines="2">{{ mix.title }}</text>
@@ -22,7 +24,7 @@
     </scroll-view>
 
     <view v-if="sheetVisible && selectedMix != null" class="local-mix-mask" :class="[layout.isWide ? 'local-mix-mask-wide' : '', layout.isTv ? 'qt-tv-skip' : '']" :style="qtFixedPaneStyle() + 'background-color:' + theme.skin.scrim + ';'" @click="closeSheet">
-      <view ref="panelRef" class="local-mix-sheet" :class="[layout.isWide ? 'local-mix-sheet-wide' : '', layout.isTv ? 'qt-tv-skip' : '']" :style="sheetStyle" @click.stop>
+      <view ref="panelRef" class="local-mix-sheet" :class="[layout.isWide ? 'local-mix-sheet-wide' : '', layout.isTv ? 'qt-tv-skip' : '', bodyReady ? '' : 'local-mix-sheet-pending']" :style="sheetStyle" @click.stop>
         <view class="local-mix-sheet-head" :class="layout.isWide ? 'local-mix-sheet-head-wide' : ''" :style="'border-bottom-color:' + theme.skin.divider + ';' + (layout.isTv ? 'flex-shrink:0;' : '')">
           <view class="local-mix-sheet-title-wrap">
             <text class="local-mix-sheet-title" :style="('color:' + theme.skin.text + ';') + qtFontDual(31, 17) + tvLine(17)" :max-lines="1">{{ selectedMix.title }}</text>
@@ -31,11 +33,11 @@
           <QtButton v-if="layout.isTv" label="" icon="close" variant="ghost" size="sm" data-qt-tv-id="local-mix:close" style="width:56px;height:56px;padding:0;flex-shrink:0;" @click="closeSheet" />
           <QtIcon v-else name="close" :size="layout.isWide ? 20 : 30" :color="theme.skin.iconMuted" @click="closeSheet" />
         </view>
-        <QtPopupScroll :content-key="selectedMix.key" :tv-id="'local-mix:songs:' + selectedMix.key">
+        <QtPopupScroll :content-key="selectedMix.key" :tv-id="'local-mix:songs:' + selectedMix.key" @ready="onScrollReady">
         <view class="local-mix-song-list">
           <view v-for="(song, songIndex) in selectedMix.songs" :key="song.platform + ':' + song.id" class="local-mix-song-row" :data-qt-tv-id="layout.isTv ? 'local-mix-song:' + selectedMix.key + ':' + song.platform + ':' + song.id : ''" :class="layout.isWide ? 'local-mix-song-row-wide' : ''" :style="'border-bottom-color:' + theme.skin.divider + ';' + qtTvSongRowStyle()" @click="playAt(songIndex)">
             <text class="local-mix-song-index" :class="layout.isWide ? 'local-mix-song-index-wide' : ''" :style="('color:' + theme.skin.textSubtle + ';') + qtFontDual(22, 12) + tvLine(12)">{{ songIndex + 1 }}</text>
-            <image class="local-mix-song-cover" :class="layout.isWide ? 'local-mix-song-cover-wide' : ''" :style="'background-color:' + theme.skin.coverPlaceholder + ';' + mixSongCoverRadiusStyle" :src="song.picUrl" mode="aspectFill" />
+            <image class="local-mix-song-cover" :class="layout.isWide ? 'local-mix-song-cover-wide' : ''" :style="'background-color:' + theme.skin.coverPlaceholder + ';' + mixSongCoverRadiusStyle" :src="mixThumbUrl(song.picUrl, 160)" mode="aspectFill" :lazy-load="true" :fade-show="false" />
             <view class="local-mix-song-info">
               <text class="local-mix-song-name" :style="('color:' + theme.skin.text + ';') + qtFontDual(27, 14) + tvLine(14)" :max-lines="1">{{ song.name }}</text>
               <text class="local-mix-song-singer" :class="layout.isWide ? 'local-mix-song-singer-wide' : ''" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(21, 11) + tvLine(11)" :max-lines="1">{{ song.singer }}</text>
@@ -83,7 +85,9 @@ const player = usePlayerStore();
 const coverSlots = [0, 1, 2, 3];
 const failedCovers = ref<Set<string>>(new Set());
 const sheetVisible = ref(false);
+const bodyReady = ref(false);
 const selectedIndex = ref(-1);
+const loadedMixCount = ref(layout.isWide ? 7 : 5);
 const selectedMix = computed<LocalMix | null>(() => selectedIndex.value >= 0 && selectedIndex.value < props.mixes.length ? props.mixes[selectedIndex.value] : null);
 const panelRef = ref<UniElement | null>(null);
 useQtTvModal(panelRef, (): boolean => sheetVisible.value && selectedMix.value != null, closeSheet);
@@ -119,17 +123,31 @@ const mixCoversRadiusStyle = computed((): string => "border-radius:" + (theme.co
 const mixSongCoverRadiusStyle = computed((): string => "border-radius:" + (theme.coverRadius == "soft" ? (layout.isWide ? "10px;" : "16rpx;") : (layout.isWide ? "6px;" : "10rpx;")));
 
 function tvLine(basePx: number): string { return layout.isTv ? "line-height:" + Math.ceil(qtFontValuePx(basePx) * 1.5) + "px;" : ""; }
+function mixThumbUrl(url: string, sizePx: number): string {
+  if (url.length == 0 || url.indexOf("?") >= 0) return url;
+  if (/^https?:\/\/p\d+\.music\.126\.net\//i.test(url)) return url + "?param=" + sizePx + "y" + sizePx;
+  return url;
+}
+function onRailScroll(event: UniScrollEvent): void {
+  if (loadedMixCount.value >= props.mixes.length) return;
+  const stride = Math.max(1, cardWidth.value + cardGap.value);
+  const left = event != null && event.detail != null && typeof event.detail.scrollLeft == "number" ? event.detail.scrollLeft : 0;
+  const needed = Math.min(props.mixes.length, Math.ceil((left + railWidth.value) / stride) + 2);
+  if (needed > loadedMixCount.value) loadedMixCount.value = needed;
+}
 function coverAt(mix: LocalMix, index: number): string {
   const url = index < mix.coverUrls.length ? mix.coverUrls[index] : "";
-  return failedCovers.value.has(mix.key + ":" + index) ? "" : url;
+  return failedCovers.value.has(mix.key + ":" + index) ? "" : mixThumbUrl(url, 180);
 }
 function onCoverError(mix: LocalMix, index: number): void {
   failedCovers.value.add(mix.key + ":" + index);
 }
 function openMix(index: number): void {
+  if (!sheetVisible.value) bodyReady.value = false;
   selectedIndex.value = index;
   sheetVisible.value = true;
 }
+function onScrollReady(): void { bodyReady.value = true; }
 function closeSheet(): void {
   sheetVisible.value = false;
   selectedIndex.value = -1;
@@ -138,10 +156,13 @@ async function playAt(index: number): Promise<void> {
   const mix = selectedMix.value;
   if (mix == null || index < 0 || index >= mix.songs.length) return;
   closeSheet();
-  try { await player.playReportSongs(mix.songs, index); } catch (_) { qtShowToast({ title: "该合辑暂时无法播放", icon: "none" }); }
+  try { await player.playReportSong(mix.songs[index]); } catch (_) { qtShowToast({ title: "该歌曲暂时无法播放", icon: "none" }); }
 }
 async function playAll(): Promise<void> {
-  await playAt(0);
+  const mix = selectedMix.value;
+  if (mix == null || mix.songs.length == 0) return;
+  closeSheet();
+  try { await player.playReportSongs(mix.songs); } catch (_) { qtShowToast({ title: "该合辑暂时无法播放", icon: "none" }); }
 }
 </script>
 
@@ -164,7 +185,8 @@ async function playAll(): Promise<void> {
    只有封面 + 文字，容器语言交给宿主卡片 */
 .local-mix-card-hover { background-color: rgba(128, 128, 128, 0.10); border-radius: 12px; }
 /* 四张封面拼成一个方形封面：外框圆角裁切，内部 2x2 各自 aspectFill（换行靠 flex-wrap） */
-.local-mix-covers { flex-direction: row; flex-wrap: wrap; align-content: flex-start; border-radius: 16rpx; overflow: hidden; }
+.local-mix-covers { border-radius: 16rpx; overflow: hidden; }
+.local-mix-covers-inner { flex-direction: row; flex-wrap: wrap; align-content: flex-start; }
 .local-mix-covers-wide { border-radius: 10px; }
 .local-mix-cover-cell { align-items: center; justify-content: center; overflow: hidden; }
 .local-mix-cover { width: 100%; height: 100%; }
@@ -179,6 +201,7 @@ async function playAll(): Promise<void> {
   /* 宽度改由 sheetStyle 内联给出（走 qtSheetWidth 契约，窄窗口自动夹紧） */
   border-radius: 0;
 }
+.local-mix-sheet-pending { opacity: 0; }
 .local-mix-sheet-head { flex-direction: row; align-items: center; padding: 26rpx 30rpx 18rpx; border-bottom-width: 1rpx; border-bottom-style: solid; flex-shrink: 0; }
 .local-mix-sheet-head-wide { padding: 16px 20px 12px; border-bottom-width: 1px; }
 .local-mix-sheet-title-wrap { flex: 1; }

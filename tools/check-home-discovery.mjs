@@ -28,7 +28,7 @@ async function setup(options = {}) {
   let finishStart = null;
   const player = reactive({
     current: null, playing: false, radioActive: false,
-    localPlaylists: [], savedPlaylists: [],
+    localPlaylists: [], savedPlaylists: [], history: [],
     playlistDisplayPic: playlist => playlist.picUrl,
     coverOf: song => song.picUrl,
     toggle() { calls.push('toggle'); this.playing = !this.playing; },
@@ -82,7 +82,7 @@ async function navigationAndCovers() {
   try {
     assert.deepEqual(fixture.calls, [], 'mounting discovery must not start playback or recommendations');
     assert.deepEqual(fixture.byClass('discovery-card').map(node => node.props['data-qt-tv-id']), [
-      'favorites', 'daily', 'fm', 'broadcast', 'latest', 'playlists', 'charts', 'podcast', 'recognition', 'local',
+      'favorites', 'local', 'daily', 'fm', 'broadcast', 'latest', 'playlists', 'charts', 'podcast', 'recognition',
     ].map(id => 'home-discovery:' + id));
     assert.equal(fixture.byClass('discovery-cover').length, 4);
     assert.equal(fixture.action('broadcast'), undefined, 'idle radio uses card navigation without a circular media button');
@@ -102,6 +102,54 @@ async function navigationAndCovers() {
     await fixture.dispatch(fixture.card('favorites'));
     assert.equal(fixture.navigation.at(-1), '/pages/collection/index');
     assert.ok(fixture.card('fm') && fixture.card('broadcast') && fixture.card('recognition'));
+  } finally { await fixture.close(); }
+}
+
+async function shortcutPreferences() {
+  const fixture = await setup({ width: 360, height: 640 });
+  try {
+    const { useHomeShortcuts } = fixture.load('uni_modules/qt-ui/composables/home-shortcuts.ts');
+    const preference = useHomeShortcuts();
+    const showCards = async () => { fixture.props.shortcutIds = preference.ids.value; await fixture.flush(); };
+    const firstCard = () => fixture.byClass('discovery-card')[0];
+    await showCards();
+    assert.equal(firstCard(), fixture.card('favorites'));
+    assert.ok(!fixture.card('recognition'));
+    preference.reorder(['history', 'favorites', 'local']); preference.toggle('daily', false);
+    fixture.player.history = [sampleSong]; await showCards();
+    assert.equal(firstCard(), fixture.card('history'));
+    assert.ok(textOf(firstCard()).includes(sampleSong.name));
+    assert.ok(!fixture.card('daily'));
+    assert.deepEqual([...useHomeShortcuts().ids.value], [...preference.ids.value]);
+    await fixture.dispatch(firstCard());
+    assert.equal(fixture.navigation.at(-1), '/pages/history/index');
+    assert.deepEqual(fixture.calls, []);
+    preference.reorder(['charts', 'history', 'favorites', 'local', 'daily', 'fm', 'broadcast', 'podcast', 'latest', 'playlists']);
+    assert.ok(!preference.ids.value.includes('charts'), 'sorting hidden entries does not enable them');
+    preference.toggle('charts', true); fixture.props.showCharts = false; await showCards();
+    assert.equal(firstCard(), fixture.card('history'));
+    preference.reorder(['favorites', 'local', 'history']);
+    const restored = useHomeShortcuts();
+    assert.deepEqual([...restored.ids.value].slice(0, 4), ['charts', 'favorites', 'local', 'history'], 'unavailable source entry keeps its position');
+    restored.toggle('local', false); restored.toggle('local', true);
+    assert.deepEqual([...useHomeShortcuts().ids.value], [...preference.ids.value]);
+    await showCards();
+    fixture.props.showCharts = true; await fixture.flush();
+    assert.equal(firstCard(), fixture.card('charts'));
+    for (const id of [...preference.ids.value]) preference.toggle(id, false);
+    await showCards();
+    assert.equal(fixture.byClass('discovery').length, 0);
+    assert.equal(useHomeShortcuts().ids.value.length, 0);
+    preference.reset(); await showCards();
+    assert.equal(firstCard(), fixture.card('favorites'));
+    assert.deepEqual([...useHomeShortcuts().ids.value], ['favorites', 'local', 'history', 'daily', 'fm', 'broadcast', 'podcast']);
+    fixture.storage.set('qt-home-shortcuts', '["fm","history","favorites"]');
+    const legacy = useHomeShortcuts();
+    assert.deepEqual([...legacy.ids.value], ['fm', 'history', 'favorites']);
+    legacy.reorder(['history', 'fm', 'favorites']);
+    assert.deepEqual([...useHomeShortcuts().ids.value], ['history', 'fm', 'favorites']);
+    fixture.storage.set('qt-home-shortcuts', '["local","local","obsolete"]');
+    assert.deepEqual([...useHomeShortcuts().ids.value], ['local']);
   } finally { await fixture.close(); }
 }
 
@@ -188,6 +236,7 @@ async function densityAndScroll() {
       const cardWidth = parseFloat(fixture.css(fixture.card('daily')).width);
       const cardHeight = parseFloat(fixture.css(fixture.card('daily')).height);
       const viewport = fixture.byClass('discovery-scroll')[0];
+      assert.equal(viewport.props.onScroll, undefined, 'discovery does not subscribe to every scroll frame');
       const viewportWidth = parseFloat(fixture.css(viewport).width);
       assert.ok(cardWidth < viewportWidth);
       if (width < 600) {
@@ -201,7 +250,7 @@ async function densityAndScroll() {
         await fixture.dispatch(arrow);
         const firstOffset = viewport.props['scroll-left'];
         assert.ok(firstOffset > 0);
-        await fixture.dispatch(viewport, 'scroll', { scrollLeft: 0 });
+        await fixture.dispatch(viewport, 'scrollend', { scrollLeft: 0 });
         await fixture.dispatch(arrow);
         assert.equal(viewport.props['scroll-left'], firstOffset, 'manual scrolling followed by the same arrow destination still delivers it');
         fixture.props.sourceKey = 'qq'; await fixture.flush();
@@ -219,6 +268,8 @@ async function densityAndScroll() {
 
 await navigationAndCovers();
 console.log('PASS discovery navigation/capability gates/cover fallback/no autoplay');
+await shortcutPreferences();
+console.log('PASS discovery custom order, legacy preferences, hidden entries, persistence, reset and source gates');
 await favoriteCovers();
 console.log('PASS favorites artwork selection/local playlists/updates/placeholder fallback');
 await playbackActions();

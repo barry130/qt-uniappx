@@ -207,7 +207,17 @@
                  框架（底色/侧栏高亮立即可见），下一拍再挂页面内容。 -->
             <view v-if="hostedRoute.length > 0 && !hostedContentReady" class="qt-page-frame-empty-pane" />
             <slot v-if="(hostedRoute.length == 0 || hostedContentReady) && (!showSettingsSplit || !isSettingsOverview)" />
-            <view v-if="showSettingsSplit && isSettingsOverview" class="qt-page-frame-empty-pane" />
+            <scroll-view v-if="showSettingsSplit && isSettingsOverview" class="qt-page-frame-empty-pane" direction="vertical" :show-scrollbar="false">
+              <view :style="'padding-top:' + (layout.isShort ? 0 : Math.round(layout.paneHeight * 0.18)) + 'px;'">
+                <QtEmpty
+                  :icon="searching ? 'search' : 'settings'" :compact="true"
+                  :title="searching ? '在左侧搜索设置' : '选择一项设置'"
+                  :description="searching ? '试试“音质”“歌词”或“定时关闭”' : '从左侧列表打开设置，详情会显示在这里。'"
+                  :action-text="searching ? '' : '搜索设置'" action-icon="search"
+                  @action="onSettingsSearchOpen(true)"
+                />
+              </view>
+            </scroll-view>
           </view>
         </view>
       </view>
@@ -216,8 +226,8 @@
     <QtBroadcastBar v-if="showBroadcastBar" :above-tab="hasBottomTab" />
     <qt-player-bar v-if="showPlayerBar && !broadcastActive" @queue="queueOpen = true" />
     <qt-playback-queue v-if="queueOpen" @close="queueOpen = false" />
-    <view v-if="showDockTab && reservePlayerBar" class="qt-page-frame-dock" :style="dockSurfaceStyle" />
-    <qt-mini-player v-if="!fullWidth && hostedRoute.length == 0 && !workspaceCoversPlayer" :above-tab="hasBottomTab" />
+    <view v-if="showDockTab && reservePlayerBar && sheetCount == 0" class="qt-page-frame-dock" :style="dockSurfaceStyle" />
+    <qt-mini-player v-if="!fullWidth && hostedRoute.length == 0 && !workspaceCoversPlayer" :above-tab="hasBottomTab" @queue="queueOpen = true" />
     <qt-tab-bar v-if="showDockTab" :current="currentRoute.substring(1)" :dots="railDots" :frame-dock="true" :joined="reservePlayerBar" />
     <!-- 底部居中轻提示：挂在框架层，全站带 pages 的页面一次覆盖（详见 qt-toast-host 注释） -->
     <qt-toast-host />
@@ -294,6 +304,7 @@ import { usePlayerStore } from "@/stores/player";
 import { useBroadcastStore } from "@/stores/broadcast";
 import QtBroadcastBar from "@/uni_modules/qt-ui/components/qt-broadcast-bar/qt-broadcast-bar.uvue";
 import { useMiniPlayerSettings } from "@/uni_modules/qt-ui/stores/mini-player";
+import { qtSheetOverlayCount } from "@/uni_modules/qt-ui/stores/sheet-visibility";
 import { qtMiniDockReservePx, qtMiniDockTopPx } from "@/uni_modules/qt-ui/composables/mini-player-layout";
 import { qtTabBarFloatGapPx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import QtTabBar from "@/uni_modules/qt-ui/components/qt-tab-bar/qt-tab-bar.uvue";
@@ -311,6 +322,7 @@ import QtPlayerBar from "@/uni_modules/qt-ui/components/qt-player-bar/qt-player-
 import QtPlaybackQueue from "@/uni_modules/qt-ui/components/qt-playback-queue/qt-playback-queue.uvue";
 import QtMiniPlayer from "@/uni_modules/qt-ui/components/qt-mini-player/qt-mini-player.uvue";
 import QtSettingsOverview from "@/uni_modules/qt-ui/components/qt-settings-overview/qt-settings-overview.uvue";
+import QtEmpty from "@/uni_modules/qt-ui/components/qt-empty/qt-empty.uvue";
 import QtProfileOverview from "@/uni_modules/qt-ui/components/qt-profile-overview/qt-profile-overview.uvue";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 
@@ -473,6 +485,7 @@ const broadcast = useBroadcastStore();
 const broadcastActive = computed((): boolean => broadcast.state != "idle");
 const showBroadcastBar = computed((): boolean => broadcastActive.value && (layout.isTv || (layout.isWide && miniSettings.mode == "docked")) && !fullWidth.value && hostedRoute.length == 0 && !workspaceCoversPlayer.value);
 const miniSettings = useMiniPlayerSettings();
+const sheetCount = qtSheetOverlayCount();
 const workspaceCoversPlayer = computed((): boolean => hostedRoute.length == 0 && qtWideToolActive() && qtIsWideToolHost(currentRoute.value));
 const hasBottomTab = computed((): boolean => !layout.isWide && hostedRoute.length == 0 && (currentRoute.value == "/pages/home/index" || currentRoute.value == "/pages/profile/index"));
 const showDockTab = computed((): boolean => hasBottomTab.value && miniSettings.mode == "docked" && !workspaceCoversPlayer.value);
@@ -586,7 +599,7 @@ const barStyle = computed((): string => {
   // 标题只露出下半截）。sb 取不到（0）时退化为原来的 44。
   // 内容区高走 qtRpx(88)：与 .qt-page-frame-back 的 88rpx 同源，宽窗口下随整页放大
   // （原来写死 44px，720dp 窗口上标题栏只占 3.4% 高度、看起来极小）。
-  const barBody = qtRpx(88);
+  const barBody = qtRpx(72);
   const dividerRule = headerChips.value.length > 0 && !searching.value ? "border-bottom-width:1px;border-bottom-style:solid;" : "";
   return "height:" + (sb + barBody) + "px;padding-top:" + sb + "px;background-color:" + theme.skin.background + ";border-bottom-color:" + theme.skin.divider + ";" + dividerRule;
 });
@@ -1076,7 +1089,7 @@ const contentStyle = computed((): string => {
  * 而族子页几乎全靠 onShow 对账收藏/缓存/权限/计数状态）。画在框架层则
  * 族内页面一行都不用改，且切换时中栏的位置、宽度、内容完全一致。
  *
- * 总览页首次进入也要占据固定的中栏；右栏暂时留空，进入子页后只替换右栏。
+ * 总览页首次进入也要占据固定的中栏，进入子页后只替换右栏。
  * 这样首次进入与后续子页保持同一套三栏几何，不会先显示整页双列再突然收窄。
  * 「我的」hub 的 slot 不隐藏：页面里还挂着宽屏工具托管层（qt-wide-workspace），
  * 页面自己用 qtSplitActive 把整页总览让给中栏，slot 里只剩托管层与宽屏自隐的 tab bar。
@@ -1187,7 +1200,7 @@ watch([showSplit, paneWidthPx, () => qtWideToolRoute(), () => qtWideWorkspaceRef
  * 由页面自己让位，而页面自己的总览此时已让给中栏），中栏必须自己让出状态栏。
  */
 const snavStyle = computed((): string => {
-  const top = selfHeader.value ? "padding-top:" + (qtStatusBarPx() + 12) + "px;" : "";
+  const top = selfHeader.value ? "padding-top:" + (qtStatusBarPx() + 6) + "px;" : "";
   // 托管层开着时把中栏 visibility 藏掉（不 unmount）：三栏的中栏（qt-profile-overview）
   // 在原生渲染里压不住 qt-wide-workspace 覆盖层，会漏在托管页左边（2026-10-25 真机）。
   // 早期做法是 showProfileSplit 直接 return false（整栏拆掉），但「我的」页开着托管再
@@ -1259,8 +1272,8 @@ const snavStyle = computed((): string => {
 /* 返回键触摸区：88rpx（= 375dp 手机上的 44px，移动端最小舒适点击尺寸 iOS HIG）。
    图标 44rpx 居中放在这里，视觉上比原来 22rpx 明显大一档 */
 .qt-page-frame-back {
-  width: 88rpx;
-  height: 88rpx;
+  width: 84rpx;
+  height: 72rpx;
   align-items: center;
   justify-content: center;
   border-radius: 20rpx;
@@ -1296,8 +1309,8 @@ const snavStyle = computed((): string => {
   flex-shrink: 0;
 }
 .qt-page-frame-action {
-  width: 88rpx;
-  height: 88rpx;
+  width: 84rpx;
+  height: 72rpx;
   align-items: center;
   justify-content: center;
   border-radius: 20rpx;
@@ -1312,7 +1325,7 @@ const snavStyle = computed((): string => {
   min-width: 0;
   flex-direction: row;
   align-items: center;
-  height: 68rpx;
+  height: 60rpx;
   margin-left: 8rpx;
   padding-left: 20rpx;
   padding-right: 8rpx;
@@ -1395,7 +1408,7 @@ const snavStyle = computed((): string => {
    ② scroll-view 默认 flex-direction 是 column，不显式改 row 的话药丸竖着摞、
    只露出第一颗，其余被标题栏裁掉 */
 .qt-page-frame-chip-row {
-  height: 64rpx;
+  height: 60rpx;
   flex-direction: row;
   align-items: center;
 }
@@ -1424,7 +1437,7 @@ const snavStyle = computed((): string => {
 }
 /* scroll-view 的内容行：显式 px 宽由脚本给（chipContentWidth 估算），必须成行 */
 .qt-page-frame-chip-inner {
-  height: 64rpx;
+  height: 60rpx;
   flex-direction: row;
   align-items: center;
 }

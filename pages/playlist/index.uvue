@@ -45,12 +45,14 @@
             @toggle="toggleSelectAll"
             @download="onBatchDownload"
             @collect="openBatchCollect"
+            @enqueue="batch.batchEnqueue(visibleTracks, selectedKeys)"
             @cancel="exitSelect"
           />
           <template v-else>
           <view class="whero-primary" :class="widePrimaryStacked ? 'whero-primary-stacked' : ''">
             <view class="whero-play-slot">
-              <QtButton label="播放全部" icon="play" size="sm" @click="playAll" />
+              <QtButton v-if="visibleTracks.length > 0" :label="filterPlayLabel" icon="play" size="sm" @click="playAll" />
+              <QtButton v-else-if="filtering" label="清除筛选" icon="refresh" variant="outline" size="sm" @click="closeSearch" />
             </view>
             <view v-if="canSavePlaylist" class="whero-save" :class="widePrimaryStacked ? 'whero-save-stacked' : ''"
               :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'"
@@ -58,7 +60,7 @@
               <QtIcon :name="playlistSaved ? 'heart-fill' : 'heart'" :size="20" :color="playlistSaved ? themeStore.skin.accent : themeStore.skin.iconMuted" />
             </view>
           </view>
-          <view class="whero-enqueue"><QtButton label="加入队列" icon="list" size="sm" variant="ghost" @click="enqueueAll" /></view>
+          <view v-if="visibleTracks.length > 0" class="whero-enqueue"><QtButton :label="filterQueueLabel" icon="list" size="sm" variant="ghost" @click="enqueueAll" /></view>
           </template>
         </view>
         </template>
@@ -117,6 +119,10 @@
       <list-item v-if="loading" class="sk-item">
         <QtSkeletonList kind="song" :rows="SKELETON_ROWS" />
       </list-item>
+      <list-item v-if="!loading && (partialPlaylist || playlistFailed)" class="playlist-retry" :class="layout.isWide ? 'playlist-retry-wide' : ''">
+        <text class="playlist-retry-label" :style="'color:' + themeStore.skin.textMuted + ';' + qtFontDual(25, 14)">{{ tracks.length > 0 ? '已加载 ' + tracks.length + ' 首，可能缺少部分歌曲' : '暂时没能加载歌单' }}</text>
+        <QtButton :label="retrying ? '重试中' : '重新加载'" :disabled="retrying || selecting" size="sm" variant="secondary" data-qt-tv-id="playlist:retry" @click="retryPlaylist" />
+      </list-item>
       <!-- 同一个原生 sticky-header 承载列表工具，搜索与排序在滚动后仍可访问。 -->
       <sticky-section>
       <sticky-header>
@@ -134,7 +140,7 @@
           </view>
           <view class="track-toolbar-actions" :class="trackToolbarStacked ? 'track-toolbar-actions-stacked' : ''">
             <QtButton label="排序" icon="sliders" size="sm" variant="ghost" @click="openSortPanel" />
-            <QtButton v-if="detailSplit" :label="selecting ? '完成' : '批量'" icon="check" size="sm" variant="ghost" @click="toggleWideSelect" />
+            <QtButton v-if="detailSplit" :label="selecting ? '完成' : '批量'" :disabled="!selecting && visibleTracks.length == 0" icon="check" size="sm" variant="ghost" @click="toggleWideSelect" />
           </view>
         </view>
         <!-- id="pl-head"：供页面量出「操作条自然位置距列表顶多少」，作为标题栏
@@ -150,9 +156,11 @@
             @toggle="toggleSelectAll"
             @download="onBatchDownload"
             @collect="openBatchCollect"
+            @enqueue="batch.batchEnqueue(visibleTracks, selectedKeys)"
             @cancel="exitSelect"
           />
-          <QtSongListActions v-else :count-text="countText" secondary-label="加入队列" secondary-icon="list" @secondary="enqueueAll" @play="playAll" @select="enterSelect" />
+          <QtSongListActions v-else-if="visibleTracks.length > 0" :count-text="filtering ? '筛选结果' : partialPlaylist ? '已加载' : countText" :play-label="filterPlayLabel" :secondary-label="filterQueueLabel" secondary-icon="list" @secondary="enqueueAll" @play="playAll" @select="enterSelect" />
+          <QtButton v-else-if="filtering" label="清除筛选" icon="refresh" variant="ghost" size="sm" @click="closeSearch" />
         </view>
       </sticky-header>
       <list-item
@@ -197,13 +205,7 @@
         </view>
       </template>
     </QtSheet>
-    <!-- 歌单菜单 -->
-    <QtActionSheet
-      v-model:visible="moreMenuVisible"
-      title="歌单操作"
-      :actions="moreMenuActions"
-      @select="onMoreMenuSelect"
-    />
+    <QtHeaderMenu v-model:visible="moreMenuVisible" :actions="moreMenuActions" @select="onMoreMenuSelect" />
     <QtSortPanel
       v-model:visible="sortSheetVisible"
       :sort-key="sortKey"
@@ -252,7 +254,8 @@ import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import QtSongListActions from "@/uni_modules/qt-ui/components/qt-song-list-actions/qt-song-list-actions.uvue";
 import QtActionSheet from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
 import QtSortPanel from "@/uni_modules/qt-ui/components/qt-sort-panel/qt-sort-panel.uvue";
-import type { SheetAction } from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
+import QtHeaderMenu from "@/uni_modules/qt-ui/components/qt-header-menu/qt-header-menu.uvue";
+import type { HeaderMenuAction } from "@/uni_modules/qt-ui/components/qt-header-menu/qt-header-menu.uvue";
 import QtPlaylistPicker from "@/uni_modules/qt-ui/components/qt-playlist-picker/qt-playlist-picker.uvue";
 import QtBackToTop from "@/uni_modules/qt-ui/components/qt-back-to-top/qt-back-to-top.uvue";
 import QtBatchBar from "@/uni_modules/qt-ui/components/qt-batch-bar/qt-batch-bar.uvue";
@@ -277,6 +280,9 @@ import { logMsgErr } from "@/services/logger";
 const playlist = ref<Playlist | null>(null);
 const tracks = ref<Song[]>([]);
 const loading = ref(true);
+const retrying = ref(false);
+const playlistFailed = ref(false);
+const partialPlaylist = computed((): boolean => playlist.value?.complete === false && type == "playlist" && platform != "local");
 /** 骨架行数：一屏约摸这么多行，只做占位 */
 const SKELETON_ROWS = 6;
 const player = usePlayerStore();
@@ -540,26 +546,19 @@ function onHeaderSearchInput(value: string): void {
   backToTop();
   searchQuery.value = value;
 }
-function onHeaderAction(name: string): void {
-  if (name == "search") { openSearch(); return; }
-  if (name == "more-vert") { openMoreMenu(); return; }
-}
-
-// ==================== 三点弹单项菜单，再进排序面板 ====================
 const moreMenuVisible = ref(false);
-const moreMenuActions = computed((): SheetAction[] => {
-  const actions: SheetAction[] = [{ name: "更改歌曲排序方式" }];
-  if (playlist.value != null && playlist.value.platform == "local") actions.push({ name: "跟随原歌单更新" });
+const moreMenuActions = computed((): HeaderMenuAction[] => {
+  const actions: HeaderMenuAction[] = [{ key: "sort", name: "更改歌曲排序方式", icon: "list" }];
+  if (playlist.value?.platform == "local") actions.push({ key: "follow", name: "跟随原歌单更新", icon: "refresh" });
   return actions;
 });
-function openMoreMenu(): void {
-  if (loading.value) return;
-  moreMenuVisible.value = true;
+function onHeaderAction(name: string): void {
+  moreMenuVisible.value = name == "more-vert" && !moreMenuVisible.value && headerActions.value.length > 0;
+  if (name == "search") openSearch();
 }
-function onMoreMenuSelect(_action: SheetAction, _index: number): void {
-  moreMenuVisible.value = false;
-  if (_index == 1) { openFollow(); return; }
-  sortSheetVisible.value = true;
+function onMoreMenuSelect(key: string): void {
+  if (key == "follow") openFollow();
+  else if (key == "sort") openSortPanel();
 }
 
 const followSheetVisible = ref(false);
@@ -625,6 +624,8 @@ const searchPlaceholder = computed(() =>
 );
 
 /** 操作条左侧计数：过滤态显示「显示 M / N 首」，与 PC 侧文案一致 */
+const filterPlayLabel = computed(() => filtering.value || partialPlaylist.value ? "播放 " + visibleTracks.value.length + " 首" : "播放全部");
+const filterQueueLabel = computed(() => filtering.value || partialPlaylist.value ? "入队 " + visibleTracks.value.length + " 首" : "加入队列");
 const countText = computed(() =>
   filtering.value
     ? "显示 " + visibleTracks.value.length + " / " + tracks.value.length + " 首"
@@ -779,8 +780,19 @@ onShow(() => {
   qtTrackPage("pages/playlist/index");
 });
 
+async function retryPlaylist(): Promise<void> {
+  if (retrying.value || selecting.value || loading.value || (!partialPlaylist.value && !playlistFailed.value)) return;
+  retrying.value = true;
+  try {
+    await loadPlaylist();
+    if (headAlive) measureHeadOffset(0);
+  } finally {
+    retrying.value = false;
+  }
+}
+
 async function loadPlaylist(): Promise<void> {
-  loading.value = true;
+  loading.value = !retrying.value;
   try {
     if (type == "chart") {
       const source = platform as Source;
@@ -837,13 +849,21 @@ async function loadPlaylist(): Promise<void> {
       }
     } else {
       const loaded = await musicApi.playlist(id, platform as Source);
+      if (!headAlive) return;
+      const songs = loaded.tracks ?? [];
+      if (retrying.value && loaded.complete != true && songs.length < tracks.value.length) {
+        qtShowToast({ title: "暂未获取到更多歌曲，已保留原列表", icon: "none" });
+        return;
+      }
       // 酷狗收藏歌单等接口拿不到名字时，用入口页带来的名称兜底
       if (loaded.name.length == 0 && chartName.length > 0) loaded.name = chartName;
       playlist.value = loaded;
-      tracks.value =
-        playlist.value.tracks != null ? playlist.value.tracks : [];
+      tracks.value = songs;
+      playlistFailed.value = false;
     }
   } catch (error) {
+    if (!headAlive) return;
+    playlistFailed.value = type == "playlist" && platform != "local";
     logMsgErr("[QT Music Playlist] load failed", error);
     let msg = "加载失败";
     if (error instanceof Error && error.message.length > 0) msg = error.message;
@@ -1025,6 +1045,9 @@ async function handlePickerConfirm(selectedIds: string[]): Promise<void> {
 .head-actions { flex-direction:row; align-items:center; }
 /* 骨架容器：不能复用 .load-item（那里有 120rpx 上下内边距 + 居中，会把骨架压窄） */
 .sk-item { padding: 0; flex-direction: column; }
+.playlist-retry { flex-direction: row; align-items: center; padding: 12rpx 32rpx; }
+.playlist-retry-wide { padding: 10px 24px; }
+.playlist-retry-label { flex: 1; padding-right: 10px; }
 /* 操作条骨架沿用 .list-head 的外框，只是内容换成灰块；list-item 不支持 margin，padding 归零 */
 .head-skel-item { padding: 0; }
 /* hero 骨架行间距：逐个对齐真实节点的 margin-top（简介 18rpx / 播放量 12rpx） */

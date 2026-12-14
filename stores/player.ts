@@ -4928,8 +4928,7 @@ class PlayerStore {
    * 歌曲保留无 url 状态，由现有 Media3 懒解析链在真正播放时取地址。
    * 该入口只建立播放会话，不直接增加统计次数，统计仍由 ListenSession 在真实推进后结算。
    */
-  async playReportSongs(songs: Song[], startIndex: number = 0): Promise<void> {
-    if (songs.length == 0) return;
+  private restoreReportAudio(songs: Song[], startIndex: number): { playable: Song[]; selectedIndex: number } {
     const localUris = new Map<string, string>();
     try {
       const raw = uni.getStorageSync("qt-local-audio-v1");
@@ -4962,8 +4961,20 @@ class PlayerStore {
       if (selectedIndex < 0 && i >= requested) selectedIndex = playable.length;
       playable.push(song);
     }
-    if (playable.length == 0) return;
     if (selectedIndex < 0) selectedIndex = playable.length - 1;
+    return { playable, selectedIndex };
+  }
+
+  async playReportSong(song: Song): Promise<void> {
+    const { playable } = this.restoreReportAudio([song], 0);
+    if (playable.length == 0) throw new Error("歌曲文件不可用");
+    await this.playSingle(playable[0]);
+  }
+
+  async playReportSongs(songs: Song[], startIndex: number = 0): Promise<void> {
+    if (songs.length == 0) return;
+    const { playable, selectedIndex } = this.restoreReportAudio(songs, startIndex);
+    if (playable.length == 0) return;
     await this.play(playable[selectedIndex], playable, false, false);
   }
 }

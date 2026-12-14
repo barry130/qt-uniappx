@@ -11,6 +11,9 @@ const js = source => stripTypeScriptTypes(source.replace(/^import .*;$/gm, '').r
 const math = runInNewContext(js(read('uni_modules/qt-ui/composables/player-presentation.ts')) + '\n({playerQueueMetrics,playerQueueWindow,playerQueueAnchorScroll})');
 const actions = runInNewContext(js(read('uni_modules/qt-ui/composables/playback-queue.ts')) + '\n({removePlaybackQueueItem,movePlaybackQueueItem,playbackQueueMetrics})', math);
 const { removePlaybackQueueItem: remove, movePlaybackQueueItem: move, playbackQueueMetrics: metrics } = actions;
+const { useQueueTools } = runInNewContext(js(read('services/listening-tools.ts')) + '\n' + js(read('uni_modules/qt-ui/composables/use-queue-tools.ts')) + '\n({useQueueTools})', {
+  ref: Vue.ref, computed: Vue.computed, watch: Vue.watch, setTimeout, clearTimeout,
+});
 const song = id => ({id,platform:'local',name:id,singer:'artist'});
 function store(queue, current = queue[0]) {
   return {
@@ -40,6 +43,40 @@ const invalid = store([song('one')]);
 for (const index of [-1,1,30]) remove(invalid, index);
 move(invalid, 0, -1); move(invalid, 0, 1);
 assert.deepEqual(invalid.effects, []);
+const large = Vue.reactive(store(Array.from({ length: 10000 }, (_, index) => song('track-' + index))));
+large.queue[65].album = 'Winter';
+large.queue[9999].album = 'Winter';
+const jumps = [];
+const finder = useQueueTools(large, index => jumps.push(index));
+finder.searching.value = true;
+finder.query.value = 'ARTIST winter';
+await Vue.nextTick();
+assert.equal(finder.counter.value, '1/2');
+finder.jump(-1);
+assert.equal(finder.counter.value, '2/2');
+finder.jump(1);
+assert.deepEqual(jumps, [65, 9999, 65]);
+finder.query.value = 'missing album';
+await Vue.nextTick();
+assert.equal(finder.counter.value, '无匹配');
+finder.closeSearch();
+assert.equal(large.effects.length, 0);
+const removed = large.queue[65];
+remove(large, 65);
+finder.remember(removed, 65);
+finder.undo();
+finder.undo();
+assert.equal(large.queue.length, 10000);
+assert.equal(large.queue[65], removed);
+assert.equal(large.current, large.queue[0]);
+assert.deepEqual([...large.effects], ['sync', 'persist', 'sync', 'persist']);
+remove(large, 65);
+finder.remember(removed, 65);
+large.queue = [song('replacement')];
+assert.equal(finder.canUndo.value, false);
+finder.undo();
+assert.equal(large.queue.length, 1);
+assert.equal(large.queue[0].id, 'replacement');
 
 for (const [width,height,wide] of [[320,568,false],[393,852,false],[600,360,true],[960,540,true],[1280,800,true],[1920,1080,true]]) {
   for (const scale of [0.8,1,1.3,1.5]) for (const count of [0,1,2,10000]) {
@@ -136,7 +173,7 @@ function playerView({ index = 30, count = 61, width = 375, height = 667, wide = 
   const stride = () => metricsNow().stridePx;
   const maxScroll = () => Math.max(0, Math.ceil(player.queue.length * stride()) - viewportHeight());
   const scope = {
-    ...math, ref: Vue.ref, computed: Vue.computed, player, layout, fontScale, pageAlive: true, pageVisible: Vue.ref(true),
+    ...math, ref: Vue.ref, computed: Vue.computed, useQueueTools, player, layout, fontScale, pageAlive: true, pageVisible: Vue.ref(true),
     samePlaybackSong: (left, right) => left != null && right != null && left.id === right.id && left.platform === right.platform,
     tv: { enabled: false },
     theme: { skin: { text: '#191d26', textMuted: '#737b8e', surfaceMuted: '#eeeeee', danger: '#e05050' } },

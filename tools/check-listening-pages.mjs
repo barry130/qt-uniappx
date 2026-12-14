@@ -259,9 +259,12 @@ await check('broadcast uses the selected mini player without a music queue', asy
       assert.equal(b.byClass('mini-player-inner').length, 1);
       assert.equal(b.byClass('fab-inner').length, 0);
       const sheets = b.load(UI + 'stores/sheet-visibility.ts');
+      const host = b.byClass('mini-player-host')[0];
       sheets.qtSheetOverlayOpen(); await b.flush();
-      assert.equal(b.byClass('mini-player-host').length, 0);
+      assert.equal(host.style.display, 'none');
       sheets.qtSheetOverlayClose(); await b.flush();
+      assert.equal(b.byClass('mini-player-host')[0], host);
+      assert.equal(host.style.display, '');
       settings.setMiniPlayerMode('docked'); await b.flush();
       if (width == 375) {
         assert.equal(b.byClass('mini-action').length, 2);

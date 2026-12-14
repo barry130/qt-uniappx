@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { compile } from '@vue/compiler-dom';
 import * as Vue from 'vue';
+import { lyricCompanionSize } from '../uni_modules/qt-ui/composables/lyric-presentation.ts';
 import { normalizePlayingStyle, normalizePlayingBackground, resolvePlayingBackground, playingBackgroundColor, playingLyricNeighbours, playingWordPulse } from '../uni_modules/qt-ui/composables/playing-style.ts';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const source = read('uni_modules/qt-ui/stores/playing-style.ts');
@@ -75,12 +76,13 @@ const resumeTimers = new Map();
 let timerSequence = 0;
 let mountFocus, disposeFocus;
 const focusScope = Vue.effectScope();
-const focus = focusScope.run(() => runInNewContext(focusScript+'\n({currentWords,wordStyle,rows,currentIndex,lineStyle,subStyle,emit,focusHeight,rowMinHeight,leadingSpace,trailingSpace,focusRef,focusScrollTop,focusTextStyle,focusWordStyle,onFocusScroll,onBrowseStart,onBrowseEnd});', {
+const focus = focusScope.run(() => runInNewContext(focusScript+'\n({currentWords,wordStyle,rows,currentIndex,lineStyle,subStyle,rhythmCompanionStyle,emit,focusHeight,rowMinHeight,leadingSpace,trailingSpace,focusRef,focusScrollTop,focusTextStyle,focusWordStyle,onFocusScroll,onBrowseStart,onBrowseEnd});', {
   defineProps:()=>props,defineEmits:()=>(...args)=>events.push(args),
   computed:Vue.computed,ref:Vue.ref,watch:Vue.watch,nextTick:Vue.nextTick,
   onMounted:callback=>{mountFocus=callback;},onBeforeUnmount:callback=>{disposeFocus=callback;},
   setTimeout:(callback,delay)=>{const id=++timerSequence;resumeTimers.set(id,{callback,delay});return id;},clearTimeout:id=>resumeTimers.delete(id),
   useQtLayout:()=>layout,useFontScaleStore:()=>focusFontScale,qtFontDual:()=>'',playingLyricNeighbours,playingWordPulse,
+  lyricCompanionSize, qtFontValuePx: base => Math.max(20, base * focusFontScale.scale * 1.2),
 }));
 assert.equal(focus.currentWords.value[1].startMs,1000);
 assert.match(focus.wordStyle(0,1000),/translateY\(-5.00px\)/);
@@ -96,7 +98,7 @@ function descendants(node) {
   if (node == null || typeof node !== 'object') return [];
   return [node, ...(Array.isArray(node.children) ? node.children.flatMap(descendants) : [])];
 }
-props.lines = [{time:10,text:'前一句'},{time:20,text:'当前歌词',translation:'translation'},{time:30,text:'下一句'}];
+props.lines = [{time:10,text:'前一句'},{time:20,text:'当前歌词',romanization:'reading',translation:'translation'},{time:30,text:'下一句'}];
 props.activeIndex=1;
 props.position=25;
 props.heightPx=320;
@@ -112,12 +114,43 @@ for (const wide of [false,true]) {
     assert.ok(nodes.every(node => node.props?.onClick == null), 'fixed verses must not bind tap seeking, including individual words');
     const rows=nodes.filter(node => (node.props?.class || '').split(' ').includes(rhythm ? 'fl-row' : 'fl-focus-row'));
     assert.equal(rows.length,rhythm ? 2 : 3);
+    const companions = nodes.filter(node => ['reading', 'translation'].includes(node.children));
+    assert.equal(companions.length, 2);
+    for (const companion of companions) assert.match(companion.props.style, /font-size:[\d.]+r?px;/);
     const firstIndex=rhythm ? 1 : 0;
     rows[0].props.onLongpress({stopPropagation(){}});
     assert.deepEqual(events.at(-1), ['copy',props.lines[firstIndex],firstIndex]);
   }
 }
 assert.ok(events.every(event => event[0] === 'copy'));
+function fontOf(style) {
+  return parseFloat(style.match(/font-size:([\d.]+)r?px;/)[1]);
+}
+for (const wide of [false, true]) {
+  layout.isWide = wide;
+  for (const rhythm of [false, true]) {
+    props.rhythm = rhythm;
+    for (const length of [8, 50, 90]) {
+      props.lines[1].text = '词'.repeat(length);
+      for (const [globalScale, sizeScale, tv] of [[0.85, 0.7, false], [1, 1, false], [1.5, 1.3, false], [0.85, 0.7, true]]) {
+        focusFontScale.scale = globalScale;
+        focusFontScale.tv = tv;
+        props.sizeScale = sizeScale;
+        const main = fontOf(rhythm ? focus.lineStyle(1) : focus.focusTextStyle(1, 'main'));
+        const word = fontOf(rhythm ? focus.wordStyle(0, 1000) : focus.focusWordStyle(1, 0));
+        const reading = fontOf(rhythm ? focus.rhythmCompanionStyle(true) : focus.focusTextStyle(1, 'romanization'));
+        const translation = fontOf(rhythm ? focus.rhythmCompanionStyle(false) : focus.focusTextStyle(1, 'translation'));
+        assert.equal(word, main);
+        assert.ok(reading > 0 && reading <= translation && translation <= main * 0.79);
+        if (tv) assert.ok(reading >= 20);
+      }
+    }
+  }
+}
+props.lines[1].text = '当前歌词';
+focusFontScale.scale = 1;
+focusFontScale.tv = false;
+props.sizeScale = 1;
 const page=read('pages/player/index.uvue');
 const consumers=page.match(/<QtFocusLyrics\b[^>]*>/g);
 assert.equal(consumers.length,2);
@@ -321,9 +354,9 @@ props.position = 5;
 nativeRowHeights = [100,240,180,100];
 await measureFocus();
 assert.equal(focus.focusScrollTop.value, 170, 'centering uses the measured wrapped height instead of a uniform index step');
-const largerTextStyle = focus.focusTextStyle(1,false);
+const largerTextStyle = focus.focusTextStyle(1,'main');
 assert.match(largerTextStyle, /font-size:32px;line-height:48px/);
-assert.match(focus.focusTextStyle(0,false), /font-size:32px;line-height:48px/, 'inactive and current lines have stable equal typography');
+assert.match(focus.focusTextStyle(0,'main'), /font-size:32px;line-height:48px/, 'inactive and current lines have stable equal typography');
 props.activeIndex = 2;
 props.position = 8.05;
 await settleFocus();
@@ -346,7 +379,7 @@ focusFontScale.scale = 1.5;
 props.sizeScale = 1.2;
 nativeRowHeights = [120,500,240,120];
 await measureFocus();
-assert.ok(Math.abs(parseFloat(focus.focusTextStyle(1,false).split('font-size:')[1]) - 57.6) < 0.01, 'global and lyric scale multiply without shrinking long text');
+assert.ok(Math.abs(fontOf(focus.focusTextStyle(1,'main')) - 57.6) < 0.01, 'global and lyric scale multiply without shrinking long text');
 props.activeIndex = 1;
 await settleFocus();
 assert.equal(focus.focusScrollTop.value, 210, 'a verse taller than the viewport starts at its top so its beginning is not skipped');
@@ -365,7 +398,7 @@ layout.paneWidth = 320;
 layout.sizeEpoch++;
 nativeRowHeights = [120,560,260,120];
 await measureFocus();
-assert.match(focus.focusTextStyle(1,false), /font-size:54px;/, 'compact lyrics remain larger than gallery and keep user scaling');
+assert.match(focus.focusTextStyle(1,'main'), /font-size:54px;/, 'compact lyrics remain larger than gallery and keep user scaling');
 assert.equal(focus.focusScrollTop.value, 750);
 props.activeIndex = 0;
 await settleFocus();

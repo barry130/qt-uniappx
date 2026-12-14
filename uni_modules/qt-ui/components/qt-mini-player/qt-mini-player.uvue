@@ -1,6 +1,7 @@
 <template>
   <view
-    v-if="hasPlayback && !layout.isTv && (settings.mode != 'docked' || !layout.isWide) && sheetHidden"
+    v-if="hasPlayback && !layout.isTv && (settings.mode != 'docked' || !layout.isWide)"
+    v-show="sheetHidden"
     class="mini-player-host"
     :style="hostStyle"
   >
@@ -60,7 +61,7 @@
           :line-height-px="miniTitleLinePx"
           :active="pageVisible"
         />
-        <text class="mini-artist" :class="layout.isWide ? 'mini-artist-wide' : ''" :style="miniArtistStyle" :max-lines="1">{{ currentArtist() }}</text>
+        <text class="mini-artist" :style="miniArtistStyle" :max-lines="1">{{ currentArtist() }}</text>
       </view>
       <view v-if="isDocked && !liveMode" class="mini-action mini-action-docked" :style="actionSizeStyle" @click.stop="previousTrack">
         <QtIcon name="skip-back" :size="32" :color="theme.skin.text" />
@@ -81,6 +82,10 @@
         @click.stop="liveMode ? stopBroadcast() : nextTrack()"
       >
         <QtIcon :name="liveMode ? 'close' : 'skip-forward'" :size="layout.isWide ? 18 : (isDocked ? 32 : 24)" :color="theme.skin.text" />
+      </view>
+      <view v-if="isDocked && !liveMode" class="mini-action mini-action-docked" :style="actionSizeStyle" @click.stop="emit('queue')">
+        <QtIcon name="list" :size="32" :color="theme.skin.text" />
+        <text :style="'color:' + theme.skin.textMuted + ';font-size:10px;line-height:12px;'">{{ player.queue.length > 999 ? '999+' : player.queue.length }}</text>
       </view>
       <view
         v-if="!liveMode"
@@ -137,6 +142,7 @@ import { qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { qtMiniDockTopPx, qtMiniDockBarHeightPx } from "@/uni_modules/qt-ui/composables/mini-player-layout";
 import { qtSheetOverlayCount } from "@/uni_modules/qt-ui/stores/sheet-visibility";
 
+const emit = defineEmits<{ queue: [] }>();
 const props = defineProps<{ aboveTab?: boolean }>();
 const settings = useMiniPlayerSettings();
 const isDocked = computed((): boolean => settings.mode == "docked");
@@ -206,7 +212,8 @@ const miniTitleWidthPx = computed((): number => {
   const toggle = isDocked.value ? 38 : layout.isWide ? 34 + 5 : qtRpx(64) + qtRpx(8);
   const next = isDocked.value ? 46 : layout.isWide ? 34 + 5 : qtRpx(64) + qtRpx(8);
   const prev = isDocked.value && !liveMode.value ? 46 : 0;
-  return Math.max(0, renderWidth.value - padL - padR - cover - copyL - copyR - toggle - next - prev);
+  const queueWidth = isDocked.value && !liveMode.value ? 46 : 0;
+  return Math.max(0, renderWidth.value - padL - padR - cover - copyL - copyR - toggle - next - prev - queueWidth);
 });
 const miniArtistStyle = computed((): string => {
   const s = fontScale.scale;
@@ -244,10 +251,10 @@ const pageVisible = ref(true);
 const failedCover = ref("");
 let lastRotation = 0;
 
-const progressRatio = computed((): number => {
+const progressPercent = computed((): number => {
   const duration = player.duration;
   if (duration <= 0) return 0;
-  return Math.max(0, Math.min(1, player.progress / duration));
+  return Math.round(Math.max(0, Math.min(1, player.progress / duration)) * 100);
 });
 const progressRailSizeStyle = computed((): string => {
   const height = isDocked.value ? qtRpx(2) : layout.isWide ? 2 : qtRpx(4);
@@ -259,7 +266,7 @@ const progressTrackStyle = computed((): string => {
   const bottom = isDocked.value ? (joinedDock.value ? 0 : qtRpx(8)) : layout.isWide ? 4 : qtRpx(7);
   return progressRailSizeStyle.value + "left:" + left + "px;right:" + right + "px;bottom:" + bottom + "px;background-color:" + theme.skin.divider + ";";
 });
-const progressStyle = computed((): string => progressRailSizeStyle.value + "width:" + Math.round(progressRatio.value * 100) + "%;background-color:" + theme.skin.accent + ";");
+const progressStyle = computed((): string => progressRailSizeStyle.value + "width:" + progressPercent.value + "%;background-color:" + theme.skin.accent + ";");
 
 const hostStyle = computed((): string => {
   if (isDocked.value) return "left:" + (qtRpx(24) + layout.paneLeft) + "px;top:" + (layout.paneTop + qtMiniDockTopPx(props.aboveTab == true)) + "px;right:auto;bottom:auto;width:" + renderWidth.value + "px;height:" + renderHeight.value + "px;";
@@ -400,6 +407,7 @@ function currentArtist(): string {
     if (broadcast.state == "error") return "连接失败 · 点右侧重试";
     return "正在连接";
   }
+  if (player.preparingPlayback) return "正在准备播放…";
   const current = player.current;
   return current != null ? current.singer : "";
 }
@@ -558,9 +566,7 @@ onUnmounted(() => {
 .mini-cover-wide { width: 42px; height: 42px; border-radius: 21px; }
 .mini-copy { flex: 1; min-width: 0; height: 72rpx; justify-content: center; padding-left: 16rpx; padding-right: 12rpx; overflow: hidden; }
 .mini-copy-wide { height: 42px; padding-left: 10px; padding-right: 6px; }
-/* mini-title 现为 QtMarquee 根 view（字号/行高/字重走组件 props），迷你条无独立标题样式规则。 */
-.mini-artist { font-size: 22rpx; line-height: 30rpx; }
-.mini-artist-wide { font-size: 12px; line-height: 17px; }
+/* mini-title 现为 QtMarquee 根 view，mini-artist 字号/行高由 miniArtistStyle 内联 px 驱动。 */
 .mini-action { width: 64rpx; height: 64rpx; border-radius: 32rpx; justify-content: center; align-items: center; margin-left: 8rpx; }
 .mini-action-wide { width: 34px; height: 34px; border-radius: 17px; margin-left: 5px; }
 .mini-progress-track { position: absolute; left: 84rpx; right: 156rpx; bottom: 7rpx; height: 4rpx; border-radius: 2rpx; overflow: hidden; }

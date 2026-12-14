@@ -10,7 +10,7 @@
     @headerSearchInput="onHeaderSearchInput"
     @headerSearchClose="closeSearch"
   >
-  <view class="page" :class="layout.isWide ? 'page-wide' : ''"
+  <view ref="pageElement" class="page" :class="layout.isWide ? 'page-wide' : ''"
     ><!-- 宽屏左栏：歌手信息 + 操作区（竖屏时隐藏，hero 在列表内顶部）。
           模板与 pages/playlist 完全同构（2026-10-22 用户要求「歌单/专辑/排行榜/歌手详情用一套模板」），
           差异只有：歌手页没有收藏钮（只有歌单详情可以收藏），信息行是「歌手热门歌曲」+ 已加载数量。
@@ -51,6 +51,7 @@
             @toggle="toggleSelectAll"
             @download="onBatchDownload"
             @collect="openBatchCollect"
+            @enqueue="batch.batchEnqueue(renderSongs, selectedKeys)"
             @cancel="exitSelect"
           />
           <template v-else>
@@ -74,7 +75,7 @@
             <view class="whero-tool" :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'" @click="toggleWideSearch">
               <QtIcon name="search" :size="16" :color="themeStore.skin.iconMuted" />
             </view>
-            <view class="whero-tool whero-tool-gap" :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'" @click="openMoreMenu">
+            <view ref="moreButton" class="whero-tool whero-tool-gap" :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'" @click="openWideMenu">
               <QtIcon name="more-vert" :size="16" :color="themeStore.skin.iconMuted" />
             </view>
           </view>
@@ -156,6 +157,7 @@
             @toggle="toggleSelectAll"
             @download="onBatchDownload"
             @collect="openBatchCollect"
+            @enqueue="batch.batchEnqueue(renderSongs, selectedKeys)"
             @cancel="exitSelect"
           />
           <template v-else>
@@ -225,13 +227,7 @@
       :actions="sheetActions"
       @select="onSheetSelect"
     />
-    <!-- 三点菜单：单项「更改歌曲排序方式」，点击后打开排序面板（与歌单页同模板） -->
-    <QtActionSheet
-      v-model:visible="moreMenuVisible"
-      title="歌手操作"
-      :actions="moreMenuActions"
-      @select="onMoreMenuSelect"
-    />
+    <QtHeaderMenu v-model:visible="moreMenuVisible" :actions="moreMenuActions" :wide-position="wideMenuPosition" @select="sortSheetVisible = true" />
     <QtSortPanel
       v-model:visible="sortSheetVisible"
       :sort-key="sortKey"
@@ -277,7 +273,8 @@ import QtSkeletonList from "@/uni_modules/qt-ui/components/qt-skeleton-list/qt-s
 import QtSongRowLite from "@/uni_modules/qt-ui/components/qt-song-row-lite/qt-song-row-lite.uvue";
 import { qtTvSongRowStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-metrics";
 import QtActionSheet from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
-import type { SheetAction } from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
+import QtHeaderMenu from "@/uni_modules/qt-ui/components/qt-header-menu/qt-header-menu.uvue";
+import type { HeaderMenuPosition } from "@/uni_modules/qt-ui/components/qt-header-menu/qt-header-menu.uvue";
 import QtSortPanel from "@/uni_modules/qt-ui/components/qt-sort-panel/qt-sort-panel.uvue";
 import QtPlaylistPicker from "@/uni_modules/qt-ui/components/qt-playlist-picker/qt-playlist-picker.uvue";
 import QtBackToTop from "@/uni_modules/qt-ui/components/qt-back-to-top/qt-back-to-top.uvue";
@@ -496,18 +493,26 @@ function onHeaderSearchInput(value: string): void {
   searchQuery.value = value;
 }
 function onHeaderAction(name: string): void {
+  moreMenuVisible.value = name == "more-vert" && !moreMenuVisible.value && headerActions.value.length > 0;
   if (name == "search") openSearch();
-  else if (name == "more-vert") openMoreMenu();
 }
 
-/** 三点菜单：单项「更改歌曲排序方式」 */
 const moreMenuVisible = ref(false);
-const moreMenuActions = [{ name: "更改歌曲排序方式" }];
-function openMoreMenu(): void {
+const moreMenuActions = [{ key: "sort", name: "更改歌曲排序方式", icon: "list" }];
+const pageElement = ref<UniElement | null>(null);
+const moreButton = ref<UniElement | null>(null);
+const wideMenuPosition = ref<HeaderMenuPosition | null>(null);
+function openWideMenu(): void {
+  if (pageElement.value == null || moreButton.value == null) return;
+  const page = pageElement.value.getBoundingClientRect();
+  const button = moreButton.value.getBoundingClientRect();
+  wideMenuPosition.value = {
+    right: page.right - button.right,
+    top: button.bottom - page.top + 6,
+    bottom: page.bottom - button.top + 6,
+    height: page.height,
+  };
   moreMenuVisible.value = true;
-}
-function onMoreMenuSelect(_action: SheetAction, _index: number): void {
-  sortSheetVisible.value = true;
 }
 
 /** 排序口径照抄歌单页：none 默认（热门序），其余按 localeCompare zh-Hans-CN，同名用标题兜底 */
@@ -531,6 +536,7 @@ const renderSongs = computed(() => {
 function onSortKeySelect(key: string): void {
   if (sortKey.value == key) return;
   sortKey.value = key;
+  if (key == "none") sortDesc.value = false;
   backToTop();
 }
 function onSortDescSelect(desc: boolean): void {
@@ -885,7 +891,7 @@ function rememberAvatar(key: string, url: string): void {
 .scroll { flex:1; min-height:0; min-width:0; }
 /* list-item 不支持 margin，用 padding */
 .hero-item, .load-item { padding: 0; }
-.hero { margin: 12rpx 24rpx 16rpx; padding: 28rpx; border-radius: 28rpx; flex-direction: row; }
+.hero { margin: 6rpx 24rpx 14rpx; padding: 28rpx; border-radius: 28rpx; flex-direction: row; }
 .cover { width:240rpx; height:240rpx; border-radius:120rpx; overflow: hidden; align-items: center; justify-content: center; border-width: 1px; border-style: solid; }
 .cover-img { width:240rpx; height:240rpx; }
 .hero-info { flex:1; margin-left:32rpx; justify-content:center; }
@@ -949,7 +955,7 @@ function rememberAvatar(key: string, url: string): void {
 .whero-tool-gap { margin-left: 10px; }
 
 /* 宽屏左右布局：左栏歌手信息 + 右栏歌曲列表（竖屏保持上下） */
-.page-wide { flex-direction: row; align-items: stretch; padding: 16px 20px 0; }
+.page-wide { flex-direction: row; align-items: stretch; padding: 8px 20px 0; }
 .wide-left { width: 272px; flex-shrink: 0; margin-right: 16px; padding-bottom: 16px; }
 /* 宽屏左栏宽度已改由 wideAsideStyle 内联给出（窄平板横屏会收窄到 220~272 之间），这里只留兜底 */
 .whero { padding: 16px; border-radius: 16px; flex-direction: column; }

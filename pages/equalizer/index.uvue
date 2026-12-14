@@ -17,6 +17,77 @@
           </view>
         </view>
 
+        <!-- 曲风识别总开关 -->
+        <view class="card" :class="layout.isWide ? 'card-wide' : ''" :style="cardStyle">
+          <view class="head-row">
+            <view class="head-info">
+              <text class="head-title" :class="layout.isWide ? 'head-title-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(32, 16)">曲风识别</text>
+              <text class="head-sub" :class="layout.isWide ? 'head-sub-wide' : ''" max-lines="3" :style="('color:' + (styleVerifyError.length > 0 && !styleEnabled ? themeStore.skin.danger : themeStore.skin.textMuted) + ';') + qtFontDual(24, 12)">{{ styleToggleSubText }}</text>
+            </view>
+            <QtSwitch v-if="smManaged" :disabled="styleVerifying" :model-value="styleEnabled" @change="toggleSongStyle" />
+          </view>
+        </view>
+
+        <!-- 按曲风自动匹配预设 -->
+        <view v-if="smManaged" class="card" :class="layout.isWide ? 'card-wide' : ''" :style="cardStyle">
+          <view class="head-row">
+            <view class="head-info">
+              <text class="head-title" :class="layout.isWide ? 'head-title-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(32, 16)">按曲风自动匹配预设</text>
+              <text class="head-sub" :class="layout.isWide ? 'head-sub-wide' : ''" max-lines="2" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(24, 12)">{{ autoStyleEqSubText }}</text>
+            </view>
+            <QtSwitch :disabled="!effectsSupported || !styleEnabled" :model-value="effectsSupported && styleEnabled && autoStyleEq" @change="toggleAutoStyleEq" />
+          </view>
+        </view>
+
+        <!-- 曲风与模型识别 -->
+        <view v-if="smManaged" class="card" :class="layout.isWide ? 'card-wide' : ''" :style="cardStyle">
+          <text class="section-title" :class="layout.isWide ? 'section-title-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(28, 14)">曲风与模型识别</text>
+          <text class="head-sub" :class="layout.isWide ? 'head-sub-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(24, 12)">{{ styleCardSubText }}</text>
+          <view v-if="needsEffnetModel" class="model-box" :class="layout.isWide ? 'model-box-wide' : ''" :style="modelBoxStyle">
+            <text class="model-title" :class="layout.isWide ? 'model-title-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(26, 13)">Discogs-EffNet 音乐曲风模型</text>
+            <text class="model-hint" :class="layout.isWide ? 'model-hint-wide' : ''" max-lines="3" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(22, 12)">{{ effnetHintText }}</text>
+            <view v-if="smStatus.downloading" class="model-progress" :class="layout.isWide ? 'model-progress-wide' : ''" :style="'background-color:' + themeStore.skin.divider + ';'">
+              <view class="model-progress-bar" :class="layout.isWide ? 'model-progress-bar-wide' : ''" :style="'width:' + smPercent + '%;background-color:' + themeStore.skin.accent + ';'"></view>
+            </view>
+            <text v-if="smStatus.downloading" class="model-progress-text" :class="layout.isWide ? 'model-progress-text-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(22, 11)">已下载 {{ smPercent }}%</text>
+          </view>
+          <text v-else-if="smStatus.installed" class="model-hint" :class="layout.isWide ? 'model-hint-wide' : ''" max-lines="2" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(22, 12)">{{ installedModelHintText }}</text>
+          <view class="model-actions" :class="layout.isWide ? 'model-actions-wide' : ''">
+            <QtButton
+              v-if="needsEffnetModel"
+              class="model-action-btn"
+              :class="layout.isWide ? 'model-action-btn-wide' : ''"
+              :label="effnetButtonLabel"
+              variant="primary"
+              size="sm"
+              :wrap="true"
+              :disabled="smStatus.downloading || isAnalyzingCurrent"
+              @click="handleDownloadAndApplyModel"
+            />
+            <QtButton
+              v-if="smManaged && smStatus.downloading"
+              class="model-action-btn"
+              :class="layout.isWide ? 'model-action-btn-wide' : ''"
+              label="取消下载"
+              variant="outline"
+              size="sm"
+              @click="handleCancelModelDownload"
+            />
+            <QtButton
+              v-if="!smStatus.downloading && !(needsEffnetModel && smStatus.installed)"
+              class="model-action-btn"
+              :class="layout.isWide ? 'model-action-btn-wide' : ''"
+              :label="isAnalyzingCurrent ? '识别中…' : '重新识别'"
+              variant="outline"
+              size="sm"
+              :disabled="!styleEnabled || styleVerifying || isAnalyzingCurrent || !currentSongEligible"
+              @click="handleReanalyzeCurrent"
+            />
+          </view>
+          <text v-if="smError.length > 0" class="model-feedback" :class="layout.isWide ? 'model-feedback-wide' : ''" max-lines="2" :style="('color:' + themeStore.skin.danger + ';') + qtFontDual(22, 12)">{{ smError }}</text>
+          <text v-if="smNotice.length > 0" class="model-feedback" :class="layout.isWide ? 'model-feedback-wide' : ''" max-lines="2" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(22, 12)">{{ smNotice }}</text>
+        </view>
+
         <!-- 预设 -->
         <view class="card" :class="layout.isWide ? 'card-wide' : ''" :style="cardStyle">
           <text class="section-title" :class="layout.isWide ? 'section-title-wide' : ''" :style="('color:' + themeStore.skin.text + ';') + qtFontDual(28, 14)">预设</text>
@@ -70,12 +141,51 @@ import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { qtTrackPage } from "@/uni_modules/qt-stat";
 import { audioPlayer, audioCapabilities, PLAYER_CAPABILITIES_CHANGED_EVENT } from "@/services/audio-player.uts";
+import { usePlayerStore } from "@/stores/player";
+import { qtShowToast } from "@/services/toast";
+import type { Song } from "@/types/music";
+import {
+  isAutoStyleEqEnabled,
+  setAutoStyleEqEnabled,
+  applyAutoStyleEqForSong,
+  getSongStyle,
+  hasRecognizedStyle,
+  isSongEligibleForStyle,
+  isSongStyleEnabled,
+  isSongStyleAnalyzing,
+  isSongStyleOfflineSupported,
+  analyzeSongStyleOffline,
+  formatSongStyleBadge,
+  formatSongStyleDetail,
+  eqPresetForStyle,
+  reanalyzeSongStyle,
+  songStyleKeyOf,
+  songStyleEnabled,
+  songStyleVerifying,
+  songStyleVerifyError,
+  songStyleTick,
+  toggleSongStyleEnabled,
+  SONG_STYLE_UPDATED_EVENT,
+  SONG_STYLE_ENABLED_CHANGED_EVENT,
+  EQ_AUTO_STYLE_APPLIED_EVENT,
+} from "@/services/song-style";
+import {
+  STYLE_MODEL_FILES,
+  STYLE_MODEL_STATE_CHANGED_EVENT,
+  styleModelManagedOnPlatform,
+  styleModelStatus,
+  downloadStyleModel,
+  cancelStyleModelDownload,
+  type StyleModelStatus,
+} from "@/services/style-model";
 
 const effectsSupported = ref(audioCapabilities().equalizer);
 const layout = useQtLayout();
 const tv = useQtTv();
 const themeStore = useThemeStore();
+const player = usePlayerStore();
 const cardStyle = computed((): string => "background-color:" + themeStore.skin.surface + ";border-color:" + (themeStore.cardStyle == "outlined" ? themeStore.skin.border : "transparent") + ";");
+const modelBoxStyle = computed((): string => "background-color:" + themeStore.skin.accentSoft + ";border-color:" + themeStore.skin.border + ";");
 const sliderTrackClass = computed((): string => themeStore.dark ? "eq-track-dark" : "eq-track");
 const sliderThumbClass = computed((): string => themeStore.dark ? "eq-thumb-dark" : "eq-thumb");
 const sliderActiveClass = computed((): string => {
@@ -102,17 +212,345 @@ const presetBands: number[][] = [
 ];
 
 const enabled = ref(audioPlayer.eqEnabled);
+const autoStyleEq = ref(isAutoStyleEqEnabled());
+const styleEnabled = computed((): boolean => {
+  songStyleEnabled.value;
+  return isSongStyleEnabled();
+});
+const styleVerifying = computed((): boolean => songStyleVerifying.value);
+const styleVerifyError = computed((): string => songStyleVerifyError.value);
 const bands = ref<number[]>(audioPlayer.eqBands.slice());
 const presetIndex = ref(-1);
+const smManaged = styleModelManagedOnPlatform() && isSongStyleOfflineSupported();
+const smStatus = ref<StyleModelStatus>(styleModelStatus());
+const smError = ref("");
+const smNotice = ref("");
+let pageActive = true;
+let smSubscribed = false;
+
+function currentPlayerSong(): Song | null {
+  const raw = player as any;
+  return raw != null && raw.current != null ? (raw.current as Song) : null;
+}
+
+function isPlayerPlayingNow(): boolean {
+  const raw = player as any;
+  return raw != null && raw.playing === true;
+}
+
+const currentSong = computed((): Song | null => currentPlayerSong());
+const currentStyleKey = computed((): string => songStyleKeyOf(currentSong.value));
+const currentSongEligible = computed((): boolean => isSongEligibleForStyle(currentSong.value));
+const currentStyleRecord = computed(() => {
+  const _tick = songStyleTick.value;
+  const cur = currentSong.value;
+  return _tick >= 0 && cur != null ? getSongStyle(cur) : null;
+});
+const isAnalyzingCurrent = computed((): boolean => {
+  const cur = currentSong.value;
+  return cur != null && isSongStyleAnalyzing(cur);
+});
+const needsEffnetModel = computed((): boolean => {
+  if (!smManaged) return false;
+  if (!smStatus.value.installed || smStatus.value.downloading) return true;
+  const rec = currentStyleRecord.value;
+  return rec != null && rec.modelId != "discogs-effnet";
+});
+const smPercent = computed((): number => {
+  const status = smStatus.value;
+  let totalAll = 0;
+  for (const file of STYLE_MODEL_FILES) totalAll += file.bytes;
+  if (totalAll > 0 && status.fileCount == STYLE_MODEL_FILES.length) {
+    let completed = 0;
+    for (let idx = 0; idx < status.fileIndex && idx < STYLE_MODEL_FILES.length; idx++) {
+      completed += STYLE_MODEL_FILES[idx].bytes;
+    }
+    const curExpected = status.fileIndex >= 0 && status.fileIndex < STYLE_MODEL_FILES.length
+      ? STYLE_MODEL_FILES[status.fileIndex].bytes
+      : status.totalBytes;
+    const curBytes = status.totalBytes > 0
+      ? Math.min(curExpected, Math.round((status.receivedBytes * curExpected) / status.totalBytes))
+      : Math.min(curExpected, status.receivedBytes);
+    return Math.min(100, Math.floor(((completed + curBytes) * 100) / totalAll));
+  }
+  if (status.totalBytes > 0) return Math.min(100, Math.floor((status.receivedBytes * 100) / status.totalBytes));
+  if (status.fileCount > 0) return Math.min(100, Math.floor((status.fileIndex * 100) / status.fileCount));
+  return 0;
+});
+const styleCardSubText = computed((): string => {
+  if (!styleEnabled.value) return "曲风识别已关闭，开启后将在播放时自动离线分析并展示曲风";
+  if (styleVerifying.value || smStatus.value.verifying) return "正在校验并加载 AI 模型，请稍候…";
+  if (!currentSongEligible.value) return "选择普通歌曲或本地歌曲后可识别曲风";
+  if (isAnalyzingCurrent.value) {
+    return isSongStyleOfflineSupported()
+      ? "正在离线分析整首歌曲并识别曲风，请稍候…"
+      : "正在采集播放音频并识别曲风，请稍候…";
+  }
+  const rec = currentStyleRecord.value;
+  if (rec != null) return formatSongStyleDetail(rec);
+  return isSongStyleOfflineSupported()
+    ? "当前歌曲尚未识别，缓存完成后自动整曲识别，也可随时点击下方重新识别"
+    : "当前歌曲尚未识别，稳定播放数秒后自动识别或点击下方重新识别";
+});
+const effnetHintText = computed((): string => {
+  if (smStatus.value.downloading) return "正在下载曲风识别模型，完成后将自动重新识别当前歌曲";
+  if (smStatus.value.installed) return "曲风识别模型已就绪，播放歌曲时自动离线分析";
+  return "需下载约 18MB 离线识别模型，纯本机运行、不上传音频";
+});
+const installedModelHintText = computed((): string => {
+  if (!styleEnabled.value) return "曲风识别模型已安装（功能已关闭，已释放内存会话）";
+  if (styleVerifying.value || smStatus.value.verifying) return "正在校验并加载 AI 模型…";
+  if (smStatus.value.loaded) return "曲风识别模型已安装并加载完毕，播放歌曲时自动离线分析";
+  return "曲风识别模型已安装，加载完成后将自动离线分析";
+});
+const styleToggleSubText = computed((): string => {
+  if (!smManaged) return "当前平台暂不支持本地曲风识别。";
+  if (styleVerifying.value) return "正在校验并加载 AI 模型，请稍候…";
+  if (styleVerifyError.value.length > 0 && !styleEnabled.value) return styleVerifyError.value;
+  if (styleEnabled.value) return "使用本地 AI 模型识别曲风。登录轻听后还可选择轻听服务端（Beta）推荐。关闭可降低 CPU 占用。";
+  return "已关闭，不执行本地 AI 识别，隐藏播放页曲风标识与轻听服务端推荐";
+});
+const effnetButtonLabel = computed((): string => {
+  if (smStatus.value.downloading) return "下载中 " + smPercent.value + "%";
+  if (isAnalyzingCurrent.value) return "识别中…";
+  if (smStatus.value.installed) return "应用并重新识别";
+  return "下载并应用";
+});
+
+const autoStyleEqSubText = computed((): string => {
+  const _tick = songStyleTick.value;
+  if (!effectsSupported.value) return "当前播放方式不支持自动音效切换";
+  if (!styleEnabled.value) return "需先开启曲风识别功能后生效";
+  const cur = _tick >= 0 ? currentPlayerSong() : null;
+  const rec = cur != null ? getSongStyle(cur) : null;
+  if (rec != null) {
+    if (!hasRecognizedStyle(rec)) return "当前曲风证据不足，保留现有音效";
+    const badge = formatSongStyleBadge(rec);
+    const preset = eqPresetForStyle(rec.style);
+    return autoStyleEq.value
+      ? "当前识别：" + badge + "，已自动匹配「" + preset.name + "」"
+      : "当前识别：" + badge + "，开启后自动切至「" + preset.name + "」";
+  }
+  return "根据本地识别的歌曲曲风自动切换五段音效；手动点选预设或调节滑杆时自动退出";
+});
+
 function refreshAudioCapabilities(): void { effectsSupported.value = audioCapabilities().equalizer; }
+
+function styleModelFailureText(message: string): string {
+  if (message == "style-unsupported") return "当前平台暂不支持端侧识别";
+  if (message == "runtime-unavailable") return "本机推理组件未就绪，请更新或重装应用";
+  if (message == "dir-create-failed") return "无法创建模型目录，请检查存储空间";
+  if (message.startsWith("download-failed:")) return "模型下载失败，请检查网络后重试";
+  if (message.startsWith("download-path-missing:") || message.startsWith("file-read-failed:")) return "下载文件读取失败，请重试或查看日志";
+  if (message.startsWith("rename-failed:")) return "模型文件保存失败，请检查存储空间";
+  if (message == "platform-unsupported") return "此平台暂不支持模型下载";
+  return "模型下载失败，请稍后再试";
+}
+
+function refreshStyleModelStatus(): void {
+  smStatus.value = styleModelStatus();
+}
+
+function triggerSongStyleReanalyze(targetSong: Song | null, targetKey: string, fromModelInstall: boolean): void {
+  if (!isSongEligibleForStyle(targetSong) || targetKey.length == 0) {
+    if (fromModelInstall) {
+      smNotice.value = "Discogs-EffNet 已就绪，选择歌曲后可识别曲风";
+      qtShowToast({ title: "音乐曲风模型已就绪", icon: "success" });
+    } else {
+      smError.value = "请先选择普通歌曲或本地歌曲后再识别";
+    }
+    return;
+  }
+  const cur = currentPlayerSong();
+  if (cur == null || songStyleKeyOf(cur) != targetKey) {
+    smNotice.value = fromModelInstall ? "音乐曲风模型已应用，可为当前播放的歌曲重新识别" : "歌曲已切换，请重试";
+    if (fromModelInstall) qtShowToast({ title: "音乐曲风模型已就绪", icon: "success" });
+    return;
+  }
+  if (isSongStyleOfflineSupported()) {
+    const startMsg = fromModelInstall
+      ? "音乐曲风模型已应用，正在后台离线分析整首歌曲…"
+      : "正在后台离线分析整首歌曲…";
+    smError.value = "";
+    smNotice.value = startMsg;
+    qtShowToast({ title: startMsg, icon: "none" });
+    analyzeSongStyleOffline(cur, { force: true, allowDownload: true }).then((result) => {
+      if (!pageActive) return;
+      if (result.ok && result.record != null) {
+        smError.value = "";
+        const doneMsg = hasRecognizedStyle(result.record)
+          ? "整曲识别完成：" + formatSongStyleBadge(result.record)
+          : "整曲分析完成，曲风特征不明显";
+        smNotice.value = doneMsg;
+        qtShowToast({ title: doneMsg, icon: "none" });
+      } else if (result.reason != "cancelled" && result.reason != "preempted") {
+        let errMsg = "曲风识别失败，请稍后重试";
+        if (result.reason == "model-not-ready") {
+          errMsg = "音乐曲风模型未就绪，请先下载模型";
+        } else if (result.reason == "source-unavailable") {
+          errMsg = "无法获取歌曲音频，暂无法识别";
+        } else if (result.reason == "silent-audio") {
+          errMsg = "音频能量过低，暂无法识别";
+        }
+        smNotice.value = "";
+        smError.value = errMsg;
+        qtShowToast({ title: errMsg, icon: "none" });
+      }
+    });
+    return;
+  }
+  if (!isPlayerPlayingNow()) {
+    const msg = fromModelInstall ? "音乐曲风模型已应用，继续播放后点击重新识别" : "请先继续播放，再重新识别";
+    smNotice.value = msg;
+    qtShowToast({ title: msg, icon: "none" });
+    return;
+  }
+  if (typeof audioPlayer.isCastActive == "function" && audioPlayer.isCastActive()) {
+    const msg = fromModelInstall ? "音乐曲风模型已应用，切回本机播放后可重新识别" : "请切回本机播放后再重新识别";
+    smError.value = msg;
+    qtShowToast({ title: msg, icon: "none" });
+    return;
+  }
+  const started = reanalyzeSongStyle(cur);
+  if (started) {
+    const msg = fromModelInstall ? "音乐曲风模型已应用，正在重新识别" : "正在重新识别当前歌曲";
+    smNotice.value = msg;
+    qtShowToast({ title: msg, icon: "none" });
+    return;
+  }
+  const fallbackMsg = fromModelInstall ? "音乐曲风模型已就绪，当前暂无法启动识别" : "当前暂无法启动重新识别";
+  smError.value = fallbackMsg;
+  qtShowToast({ title: fallbackMsg, icon: "none" });
+}
+
+function attachStyleModelDownload(snapSong: Song | null, snapKey: string): void {
+  if (smSubscribed) return;
+  smSubscribed = true;
+  smStatus.value = {
+    installed: false,
+    loaded: false,
+    verifying: false,
+    downloading: true,
+    fileIndex: smStatus.value.fileIndex,
+    fileCount: smStatus.value.fileCount > 0 ? smStatus.value.fileCount : STYLE_MODEL_FILES.length,
+    fileName: smStatus.value.fileName,
+    receivedBytes: smStatus.value.receivedBytes,
+    totalBytes: smStatus.value.totalBytes,
+    error: "",
+  };
+  downloadStyleModel(
+    (fileIndex: number, fileCount: number, fileName: string, receivedBytes: number, totalBytes: number): void => {
+      if (!pageActive) return;
+      smStatus.value = { installed: false, loaded: false, verifying: false, downloading: true, fileIndex, fileCount, fileName, receivedBytes, totalBytes, error: "" };
+    },
+    (ok: boolean, message: string): void => {
+      smSubscribed = false;
+      if (!pageActive) return;
+      refreshStyleModelStatus();
+      if (ok) {
+        triggerSongStyleReanalyze(snapSong, snapKey, true);
+        return;
+      }
+      if (message == "cancelled") {
+        smNotice.value = "已取消下载";
+        qtShowToast({ title: "已取消下载", icon: "none" });
+        return;
+      }
+      const errText = styleModelFailureText(message);
+      smError.value = errText;
+      qtShowToast({ title: errText, icon: "error" });
+    },
+  );
+}
+
+function handleDownloadAndApplyModel(): void {
+  if (!smManaged || smStatus.value.downloading || isAnalyzingCurrent.value) return;
+  smError.value = "";
+  smNotice.value = "";
+  refreshStyleModelStatus();
+  const snapSong = currentPlayerSong();
+  const snapKey = songStyleKeyOf(snapSong);
+  if (smStatus.value.installed) {
+    triggerSongStyleReanalyze(snapSong, snapKey, true);
+    return;
+  }
+  attachStyleModelDownload(snapSong, snapKey);
+}
+
+function handleCancelModelDownload(): void {
+  cancelStyleModelDownload();
+}
+
+function handleReanalyzeCurrent(): void {
+  if (!isSongStyleEnabled()) {
+    qtShowToast({ title: "请先开启曲风识别功能", icon: "none" });
+    return;
+  }
+  smError.value = "";
+  smNotice.value = "";
+  const cur = currentPlayerSong();
+  triggerSongStyleReanalyze(cur, songStyleKeyOf(cur), false);
+}
+
+async function toggleSongStyle(): Promise<void> {
+  if (songStyleVerifying.value) return;
+  const next = !isSongStyleEnabled();
+  smError.value = "";
+  smNotice.value = "";
+  if (next) {
+    qtShowToast({ title: "正在校验并加载 AI 模型…", icon: "none" });
+  }
+  const result = await toggleSongStyleEnabled(next, { installIfMissing: true });
+  refreshStyleModelStatus();
+  if (!next) {
+    qtShowToast({ title: "曲风识别已关闭", icon: "none" });
+    return;
+  }
+  if (result.ok) {
+    qtShowToast({ title: "曲风识别已开启", icon: "none" });
+    if (autoStyleEq.value && enabled.value) {
+      const applied = applyAutoStyleEqForSong(currentPlayerSong());
+      if (applied != null) {
+        bands.value = applied.bands.slice();
+        presetIndex.value = applied.index;
+      }
+    }
+  } else if (result.reason != "cancelled") {
+    const msg = result.message.length > 0 ? result.message : "AI 模型尚未安装或加载完成";
+    smError.value = msg;
+    qtShowToast({ title: msg, icon: "none" });
+  }
+}
+
 function syncEqFromService(): void {
   refreshAudioCapabilities();
+  refreshStyleModelStatus();
+  if (smManaged && smStatus.value.downloading && !smSubscribed) {
+    const cur = currentPlayerSong();
+    attachStyleModelDownload(cur, songStyleKeyOf(cur));
+  }
   enabled.value = audioPlayer.eqEnabled;
+  autoStyleEq.value = isAutoStyleEqEnabled();
   bands.value = audioPlayer.eqBands.slice();
   presetIndex.value = matchPreset(bands.value);
 }
+function handleSongStyleUpdated(): void {
+  smError.value = "";
+  syncEqFromService();
+}
 uni.$on(PLAYER_CAPABILITIES_CHANGED_EVENT, refreshAudioCapabilities);
-function stopCapabilityListener(): void { uni.$off(PLAYER_CAPABILITIES_CHANGED_EVENT, refreshAudioCapabilities); }
+uni.$on(SONG_STYLE_UPDATED_EVENT, handleSongStyleUpdated);
+uni.$on(SONG_STYLE_ENABLED_CHANGED_EVENT, syncEqFromService);
+uni.$on(STYLE_MODEL_STATE_CHANGED_EVENT, refreshStyleModelStatus);
+uni.$on(EQ_AUTO_STYLE_APPLIED_EVENT, syncEqFromService);
+function stopCapabilityListener(): void {
+  pageActive = false;
+  uni.$off(PLAYER_CAPABILITIES_CHANGED_EVENT, refreshAudioCapabilities);
+  uni.$off(SONG_STYLE_UPDATED_EVENT, handleSongStyleUpdated);
+  uni.$off(SONG_STYLE_ENABLED_CHANGED_EVENT, syncEqFromService);
+  uni.$off(STYLE_MODEL_STATE_CHANGED_EVENT, refreshStyleModelStatus);
+  uni.$off(EQ_AUTO_STYLE_APPLIED_EVENT, syncEqFromService);
+}
 onUnload(stopCapabilityListener);
 onUnmounted(stopCapabilityListener);
 onShow(syncEqFromService);
@@ -152,6 +590,10 @@ function commit(): void {
 function applyPreset(idx: number): void {
   refreshAudioCapabilities();
   if (!effectsSupported.value) return;
+  if (autoStyleEq.value) {
+    autoStyleEq.value = false;
+    setAutoStyleEqEnabled(false);
+  }
   const pb = presetBands[idx];
   const next: number[] = [pb[0], pb[1], pb[2], pb[3], pb[4]];
   bands.value = next;
@@ -163,6 +605,10 @@ function applyPreset(idx: number): void {
 function applyBandValue(i: number, raw: number): void {
   refreshAudioCapabilities();
   if (!effectsSupported.value) return;
+  if (autoStyleEq.value) {
+    autoStyleEq.value = false;
+    setAutoStyleEqEnabled(false);
+  }
   const next = bands.value.slice();
   next[i] = Math.max(-12, Math.min(12, Math.round(raw)));
   bands.value = next;
@@ -177,6 +623,10 @@ function onBandChanging(i: number, e: UniSliderChangeEvent): void {
   if (!effectsSupported.value) return;
   const clamped = Math.max(-12, Math.min(12, Math.round(e.detail.value)));
   if (bands.value[i] == clamped) return;
+  if (autoStyleEq.value) {
+    autoStyleEq.value = false;
+    setAutoStyleEqEnabled(false);
+  }
   const next = bands.value.slice();
   next[i] = clamped;
   bands.value = next;
@@ -196,7 +646,41 @@ function toggleEnabled(): void {
   enabled.value = on;
   audioPlayer.setEqualizerEnabled(on);
   // 从关到开时把当前曲线也推一遍，保证会话内参数与 UI 一致
-  if (on) audioPlayer.setEqualizerBands(bands.value);
+  if (on) {
+    if (autoStyleEq.value) {
+      const applied = applyAutoStyleEqForSong(currentPlayerSong());
+      if (applied != null) {
+        bands.value = applied.bands.slice();
+        presetIndex.value = applied.index;
+        return;
+      }
+    }
+    audioPlayer.setEqualizerBands(bands.value);
+  }
+}
+
+function toggleAutoStyleEq(): void {
+  refreshAudioCapabilities();
+  if (!effectsSupported.value) return;
+  if (!isSongStyleEnabled()) {
+    qtShowToast({ title: "请先开启曲风识别功能", icon: "none" });
+    return;
+  }
+  const next = !autoStyleEq.value;
+  autoStyleEq.value = next;
+  setAutoStyleEqEnabled(next);
+  if (next) {
+    if (!enabled.value) {
+      enabled.value = true;
+      audioPlayer.setEqualizerEnabled(true);
+      audioPlayer.setEqualizerBands(bands.value);
+    }
+    const applied = applyAutoStyleEqForSong(currentPlayerSong());
+    if (applied != null) {
+      bands.value = applied.bands.slice();
+      presetIndex.value = applied.index;
+    }
+  }
 }
 </script>
 <style lang="css">
@@ -214,20 +698,20 @@ function toggleEnabled(): void {
 }
 .list {
   flex: 1;
-  padding: 32rpx 32rpx 48rpx;
+  padding: 10rpx 32rpx 48rpx;
 }
 .list-wide {
-  padding: 20px 20px 28px;
+  padding: 8px 20px 28px;
 }
 .card {
-  border-radius: 32rpx;
+  border-radius: 20rpx;
   padding: 36rpx;
   margin-bottom: 28rpx;
   border-width: 1px;
   border-style: solid;
 }
 .card-wide {
-  border-radius: 16px;
+  border-radius: 10px;
   padding: 18px;
   margin-bottom: 14px;
 }
@@ -263,6 +747,83 @@ function toggleEnabled(): void {
   font-size: 14px;
   margin-bottom: 12px;
 }
+.model-box {
+  margin-top: 20rpx;
+  padding: 24rpx;
+  border-radius: 14rpx;
+  border-width: 1px;
+  border-style: solid;
+}
+.model-box-wide {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 8px;
+}
+.model-title {
+  font-size: 26rpx;
+  font-weight: bold;
+}
+.model-title-wide {
+  font-size: 13px;
+}
+.model-hint {
+  margin-top: 8rpx;
+  font-size: 22rpx;
+}
+.model-hint-wide {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.model-progress {
+  height: 10rpx;
+  border-radius: 5rpx;
+  margin-top: 16rpx;
+}
+.model-progress-wide {
+  height: 5px;
+  border-radius: 3px;
+  margin-top: 8px;
+}
+.model-progress-bar {
+  height: 10rpx;
+  border-radius: 5rpx;
+}
+.model-progress-bar-wide {
+  height: 5px;
+  border-radius: 3px;
+}
+.model-progress-text {
+  margin-top: 8rpx;
+  font-size: 22rpx;
+}
+.model-progress-text-wide {
+  margin-top: 4px;
+  font-size: 11px;
+}
+.model-actions {
+  flex-direction: row;
+  flex-wrap: wrap;
+  margin-top: 20rpx;
+}
+.model-actions-wide {
+  margin-top: 10px;
+}
+.model-action-btn {
+  margin-right: 16rpx;
+  margin-bottom: 12rpx;
+}
+.model-action-btn-wide {
+  margin-right: 8px;
+  margin-bottom: 6px;
+}
+.model-feedback {
+  margin-top: 8rpx;
+  font-size: 22rpx;
+}
+.model-feedback-wide {
+  margin-top: 4px;
+  font-size: 12px;
+}
 .chips {
   flex-direction: row;
   flex-wrap: wrap;
@@ -272,12 +833,12 @@ function toggleEnabled(): void {
   opacity: 0.82;
 }
 .chip {
-  border-radius: 28rpx;
+  border-radius: 14rpx;
   padding: 12rpx 28rpx;
   margin: 0 20rpx 20rpx 0;
 }
 .chip-wide {
-  border-radius: 14px;
+  border-radius: 8px;
   padding: 6px 14px;
   margin: 0 10px 10px 0;
 }

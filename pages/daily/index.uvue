@@ -47,11 +47,12 @@
             @toggle="toggleSelectAll"
             @download="onBatchDownload"
             @collect="openBatchCollect"
+            @enqueue="batch.batchEnqueue(visibleSongs, selectedKeys)"
             @cancel="exitSelect"
           />
           <template v-else>
-            <QtButton label="播放全部" icon="play" size="sm" @click="playAll" />
-            <view class="whero-secondary"><QtButton label="加入队列" icon="list" size="sm" variant="ghost" @click="enqueueAll" /></view>
+            <QtButton :label="filterPlayLabel" :disabled="visibleSongs.length == 0" icon="play" size="sm" @click="playAll" />
+            <view class="whero-secondary"><QtButton :label="filterQueueLabel" :disabled="visibleSongs.length == 0" icon="list" size="sm" variant="ghost" @click="enqueueAll" /></view>
           </template>
         </view>
         </template>
@@ -127,9 +128,11 @@
             @toggle="toggleSelectAll"
             @download="onBatchDownload"
             @collect="openBatchCollect"
+            @enqueue="batch.batchEnqueue(visibleSongs, selectedKeys)"
             @cancel="exitSelect"
           />
-          <QtSongListActions v-else :count-text="countText" secondary-label="加入队列" secondary-icon="list" @secondary="enqueueAll" @play="playAll" @select="enterSelect" />
+          <QtSongListActions v-else-if="visibleSongs.length > 0" :count-text="filtering ? '筛选结果' : countText" :play-label="filterPlayLabel" :secondary-label="filterQueueLabel" secondary-icon="list" @secondary="enqueueAll" @play="playAll" @select="enterSelect" />
+          <QtButton v-else-if="filtering" label="清除筛选" icon="refresh" variant="ghost" size="sm" @click="closeSearch" />
         </view>
       </sticky-header>
       <list-item
@@ -169,13 +172,7 @@
     </list-view>
     <QtBackToTop :visible="showBackToTop" @tap="backToTop" />
     <QtActionSheet v-model:visible="sheetVisible" :title="sheetTitle()" :actions="sheetActions" @select="onSheetSelect" />
-    <!-- 三点菜单：单项「更改歌曲排序方式」，点击后打开排序面板 -->
-    <QtActionSheet
-      v-model:visible="moreMenuVisible"
-      title="列表操作"
-      :actions="moreMenuActions"
-      @select="onMoreMenuSelect"
-    />
+    <QtHeaderMenu v-model:visible="moreMenuVisible" :actions="moreMenuActions" @select="openSortPanel" />
     <QtSortPanel
       v-model:visible="sortSheetVisible"
       :sort-key="sortKey"
@@ -222,7 +219,7 @@ import QtSongListActions from "@/uni_modules/qt-ui/components/qt-song-list-actio
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtActionSheet from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
 import QtSortPanel from "@/uni_modules/qt-ui/components/qt-sort-panel/qt-sort-panel.uvue";
-import type { SheetAction } from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
+import QtHeaderMenu from "@/uni_modules/qt-ui/components/qt-header-menu/qt-header-menu.uvue";
 import QtBackToTop from "@/uni_modules/qt-ui/components/qt-back-to-top/qt-back-to-top.uvue";
 import QtEmpty from "@/uni_modules/qt-ui/components/qt-empty/qt-empty.uvue";
 import QtBatchBar from "@/uni_modules/qt-ui/components/qt-batch-bar/qt-batch-bar.uvue";
@@ -456,21 +453,11 @@ function onHeaderSearchInput(value: string): void {
   backToTop();
   searchQuery.value = value;
 }
-function onHeaderAction(name: string): void {
-  if (name == "search") { openSearch(); return; }
-  if (name == "more-vert") { openMoreMenu(); return; }
-}
-
-// ==================== 三点弹单项菜单，再进排序面板（与歌单详情同款） ====================
 const moreMenuVisible = ref(false);
-const moreMenuActions = computed((): SheetAction[] => [{ name: "更改歌曲排序方式" }]);
-function openMoreMenu(): void {
-  if (loading.value || songs.value.length == 0) return;
-  moreMenuVisible.value = true;
-}
-function onMoreMenuSelect(_action: SheetAction, _index: number): void {
-  moreMenuVisible.value = false;
-  sortSheetVisible.value = true;
+const moreMenuActions = [{ key: "sort", name: "更改歌曲排序方式", icon: "list" }];
+function onHeaderAction(name: string): void {
+  moreMenuVisible.value = name == "more-vert" && !moreMenuVisible.value && headerActions.value.length > 0;
+  if (name == "search") openSearch();
 }
 
 const sortSheetVisible = ref(false);
@@ -487,6 +474,8 @@ function onSortDescSelect(desc: boolean): void {
 }
 
 /** 操作条左侧计数：过滤态显示「显示 M / N 首」（与 PC 侧文案一致） */
+const filterPlayLabel = computed(() => filtering.value ? "播放 " + visibleSongs.value.length + " 首" : "播放全部");
+const filterQueueLabel = computed(() => filtering.value ? "入队 " + visibleSongs.value.length + " 首" : "加入队列");
 const countText = computed(() =>
   filtering.value
     ? "显示 " + visibleSongs.value.length + " / " + songs.value.length + " 首"
@@ -710,7 +699,7 @@ onUnmounted(() => {
 .scroll { flex: 1; min-height: 0; min-width: 0; }
 /* list-item 不支持 margin，用 padding */
 .hero-item { padding: 0; }
-.hero { padding: 32rpx 32rpx 40rpx; flex-direction: row; }
+.hero { padding: 14rpx 32rpx 28rpx; flex-direction: row; }
 .cover { width: 240rpx; height: 240rpx; border-radius: 20rpx; }
 .hero-info { flex: 1; margin-left: 32rpx; justify-content: center; }
 .title { font-size: 40rpx; font-weight: 700; }
@@ -738,7 +727,7 @@ onUnmounted(() => {
 
 
 /* 宽屏左右布局：左栏推荐信息 + 右栏歌曲列表（竖屏保持上下），与歌单详情页同构 */
-.page-wide { align-items: stretch; padding: 16px 20px 0; }
+.page-wide { align-items: stretch; padding: 8px 20px 0; }
 .wide-left { flex-shrink: 0; margin-right: 16px; padding-bottom: 16px; }
 /* 左栏与封面尺寸由共享 detail-layout 计算，类中不重复固定宽度。 */
 .whero { padding: 16px; flex-direction: column; }
@@ -767,7 +756,7 @@ onUnmounted(() => {
 .track-toolbar-actions { flex-direction: row; align-items: center; flex-shrink: 0; margin-left: 8px; }
 .track-toolbar-actions-stacked { margin-top: 6px; margin-left: 0; align-self: flex-end; }
 
-.hero-wide { padding-top: 16px; padding-bottom: 24px; padding-left: 24px; padding-right: 24px; }
+.hero-wide { padding-top: 8px; padding-bottom: 24px; padding-left: 24px; padding-right: 24px; }
 .cover-wide { width: 128px; height: 128px; border-radius: 12px; }
 .hero-info-wide { margin-left: 20px; }
 .title-wide { font-size: 22px; }

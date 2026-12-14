@@ -37,9 +37,6 @@
           <text class="whero-title" :style="('color:' + themeStore.skin.text + ';') + qtFontPx(18)" :max-lines="2">{{ resultTitle }}</text>
           <text v-if="resultSummary.length > 0" class="whero-desc" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontPx(13)" :max-lines="2">{{ resultSummary }}</text>
           <!-- 口味切换：与模式正交，切换即重新生成（force） -->
-          <view v-if="!accountMode" class="whero-tastes">
-            <QtOption v-for="(t, ti) in DAILY_TASTE_ORDER" :key="'wt-' + ti" kind="chip" :label="DAILY_TASTE_LABEL[t]" :selected="taste == t" @select="pickTaste(t)" />
-          </view>
           <view class="whero-actions">
             <qt-batch-bar
               v-if="selecting"
@@ -49,17 +46,19 @@
               @toggle="toggleSelectAll"
               @download="onBatchDownload"
               @collect="openBatchCollect"
+              @enqueue="batch.batchEnqueue(visibleSongs, selectedKeys)"
               @cancel="exitSelect"
             />
             <template v-else>
-              <QtButton label="播放全部" icon="play" size="sm" :disabled="songs.length == 0" @click="playAll" />
+              <QtButton :label="filterPlayLabel" icon="play" size="sm" :disabled="visibleSongs.length == 0" @click="playAll" />
               <view class="whero-secondary" :class="wideSecondaryStacked ? 'whero-secondary-stacked' : ''">
                 <QtButton label="换一批" icon="refresh" size="sm" variant="ghost" @click="regenerate" />
-                <QtButton v-if="!accountMode" label="推荐设置" icon="settings" size="sm" variant="ghost" @click="openModeSheet" />
+                <QtButton v-if="!accountMode && !serverMode" label="推荐设置" icon="settings" size="sm" variant="ghost" @click="openModeSheet" />
               </view>
             </template>
           </view>
           <view v-if="laneChips.length > 0" class="whero-lanes">
+            <text class="lane-chip-text" :style="'color:' + themeStore.skin.textMuted + ';' + qtFontPx(11)">入选来源</text>
             <view v-for="(lane, li) in laneChips" :key="'wl-' + li" class="lane-chip" :style="'background-color:' + themeStore.skin.surfaceMuted + ';border-color:' + themeStore.skin.border + ';'">
               <text class="lane-chip-text" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontPx(11)">{{ lane }}</text>
             </view>
@@ -92,17 +91,6 @@
       </list-item>
       <list-item v-if="!detailSplit" class="source-item" :class="layout.isWide ? 'source-item-wide' : ''">
         <QtRecommendationSourceControl kind="daily" :compact="true" />
-        <view v-if="!loading && !accountMode" class="taste-section" :class="layout.isWide ? 'taste-section-wide' : ''">
-          <text class="taste-label" :style="'color:' + themeStore.skin.textMuted + ';' + qtFontDual(23, 12)">推荐口味</text>
-          <view class="taste-controls">
-            <view class="taste-options">
-              <view v-for="(tasteOption, tasteIndex) in DAILY_TASTE_ORDER" :key="'taste-' + tasteIndex" class="taste-option" :class="layout.isWide ? 'taste-option-wide' : ''">
-                <QtOption kind="chip" :label="DAILY_TASTE_LABEL[tasteOption]" :selected="taste == tasteOption" @select="pickTaste(tasteOption)" />
-              </view>
-            </view>
-            <QtButton label="推荐设置" icon="settings" size="sm" variant="ghost" @click="openModeSheet" />
-          </view>
-        </view>
       </list-item>
       <!-- 冷启动风格选择：没有画像时的引导（qt-pc 同款：风格 chips + 按所选生成） -->
       <list-item v-if="!loading && coldStart && styleOptions.length > 0" class="style-item" :class="layout.isWide ? 'style-item-wide' : ''">
@@ -126,6 +114,16 @@
       </list-item>
       <sticky-section>
         <sticky-header>
+        <view v-if="!loading && !accountMode" class="taste-sticky" :class="layout.isWide ? 'taste-sticky-wide' : ''" :style="'background-color:' + themeStore.skin.background + ';'">
+          <view class="taste-controls">
+            <view class="taste-options">
+              <view v-for="(tasteOption, tasteIndex) in DAILY_TASTE_ORDER" :key="'taste-' + tasteIndex" class="taste-option" :class="layout.isWide ? 'taste-option-wide' : ''">
+                <QtOption kind="chip" :label="DAILY_TASTE_LABEL[tasteOption]" :selected="taste == tasteOption" @select="pickTaste(tasteOption)" />
+              </view>
+            </view>
+            <QtButton v-if="!detailSplit && !serverMode" label="推荐设置" icon="settings" size="sm" variant="ghost" @click="openModeSheet" />
+          </view>
+        </view>
         <view v-if="layout.isWide && !loading && songs.length > 0" class="track-toolbar" :class="trackToolbarStacked ? 'track-toolbar-stacked' : ''"
           :style="'background-color:' + themeStore.skin.background + ';border-color:' + themeStore.skin.divider + ';'">
           <view class="track-search" :class="trackToolbarStacked ? 'track-search-stacked' : ''"
@@ -154,9 +152,10 @@
               @toggle="toggleSelectAll"
               @download="onBatchDownload"
               @collect="openBatchCollect"
+              @enqueue="batch.batchEnqueue(visibleSongs, selectedKeys)"
               @cancel="exitSelect"
             />
-            <QtSongListActions v-else :count-text="countText" secondary-label="换一批" secondary-icon="refresh" @secondary="regenerate" @play="playAll" @select="enterSelect" />
+            <QtSongListActions v-else-if="visibleSongs.length > 0" :count-text="filtering ? '筛选结果' : countText" :play-label="filterPlayLabel" secondary-label="换一批" secondary-icon="refresh" @secondary="regenerate" @play="playAll" @select="enterSelect" />
           </view>
         </sticky-header>
         <!-- 推荐行：直接复用歌单详情/每日新歌同一个 qt-song-row-lite（2026-11-14 用户裁定：
@@ -171,7 +170,7 @@
             :selecting="selecting"
             :selected="isSelected(qtSongKey(song))"
             @play="playSong(song)"
-            @more="openSheet"
+            @more="openRecommendationSheet"
             @pick="onPick"
             @select="toggleSelect(qtSongKey(song))"
           />
@@ -191,19 +190,13 @@
         <text class="empty-text" :class="layout.isWide ? 'empty-text-wide' : ''" :style="('color:' + themeStore.skin.textSubtle + ';') + qtFontDual(26, 15)">今天暂时没有推荐，换一批试试</text>
       </list-item>
       <list-item v-if="!loading && songs.length > 0" class="foot-item" :class="layout.isWide ? 'foot-item-wide' : ''">
-        <text class="foot-text" :style="('color:' + themeStore.skin.textSubtle + ';') + qtFontDual(22, 12)">{{ accountMode ? '来自所选账号的官方推荐' : '根据你的收藏和听歌记录推荐' }}</text>
+        <text class="foot-text" :style="('color:' + themeStore.skin.textSubtle + ';') + qtFontDual(22, 12)">{{ accountMode ? '来自所选账号的官方推荐' : serverMode ? '由轻听服务端基于历史收听、收藏与曲风偏好推荐' : '根据你的收藏和听歌记录推荐' }}</text>
       </list-item>
     </list-view>
     </view>
     <QtBackToTop :visible="showBackToTop" @tap="backToTop" />
-    <QtActionSheet v-model:visible="sheetVisible" :title="sheetTitle()" :actions="sheetActions" @select="onSheetSelect" />
-    <!-- 三点菜单：单项「更改歌曲排序方式」，点击后打开排序面板 -->
-    <QtActionSheet
-      v-model:visible="moreMenuVisible"
-      title="列表操作"
-      :actions="moreMenuActions"
-      @select="onMoreMenuSelect"
-    />
+    <QtActionSheet v-model:visible="sheetVisible" :title="sheetTitle()" :subtitle="sheetReason" :actions="sheetActions" @select="onSheetSelect" />
+    <QtHeaderMenu v-model:visible="moreMenuVisible" :actions="moreMenuActions" @select="openSortPanel" />
     <QtSortPanel
       v-model:visible="sortSheetVisible"
       :sort-key="sortKey"
@@ -257,6 +250,7 @@ import QtSongListActions from "@/uni_modules/qt-ui/components/qt-song-list-actio
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
 import QtActionSheet from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
+import QtHeaderMenu from "@/uni_modules/qt-ui/components/qt-header-menu/qt-header-menu.uvue";
 import QtSortPanel from "@/uni_modules/qt-ui/components/qt-sort-panel/qt-sort-panel.uvue";
 import type { SheetAction } from "@/uni_modules/qt-ui/components/qt-action-sheet/qt-action-sheet.uvue";
 import { useTrackSearch } from "@/composables/use-track-search";
@@ -296,8 +290,16 @@ import { SOURCE_POLICY_CHANGED_EVENT } from "@/services/source-policy";
 import { SOURCE_PACKS_CHANGED_EVENT } from "@/services/source-update";
 import { SOURCE_AUTH_CHANGED_EVENT, readSourceMetaAuthIdentity, sourceMetaAuthCurrent } from "@/services/source-auth";
 import type { SourceMetaAuthIdentity } from "@/services/source-auth";
-import { readRecommendationChoice, recommendationChoiceRevision, recommendationChoiceCurrent, RECOMMENDATION_SOURCE_CHANGED_EVENT } from "@/stores/recommendation-source";
+import {
+  readRecommendationChoice,
+  recommendationChoiceRevision,
+  recommendationChoiceCurrent,
+  resolveRecommendationOrigin,
+  RECOMMENDATION_SOURCE_CHANGED_EVENT,
+} from "@/stores/recommendation-source";
 import type { RecommendationChoice } from "@/stores/recommendation-source";
+import { canShowServerRecommend } from "@/services/server-recommend";
+import { SONG_STYLE_ENABLED_CHANGED_EVENT } from "@/services/song-style";
 import { prepareAccountRecommendationContext, accountRecommendationContextCurrent, accountRecommendationErrorMessage } from "@/services/account-recommendation";
 import type { AccountRecommendationContext } from "@/services/account-recommendation";
 import QtRecommendationSourceControl from "@/uni_modules/qt-ui/components/qt-recommendation-source-control/qt-recommendation-source-control.uvue";
@@ -334,6 +336,13 @@ const SKELETON_ROWS = 8;
 
 // ==================== 结果状态 ====================
 const result = ref<DailyRecommendResult | null>(null);
+const sheetReason = ref("");
+function openRecommendationSheet(song: Song): void {
+  const entry = result.value?.items.find((item) => item.song === song);
+  const reason = entry?.reason?.trim() ?? "";
+  sheetReason.value = reason.length > 0 ? "推荐理由 · " + reason : "";
+  openSheet(song);
+}
 const loading = ref(true);
 const progressText = ref("");
 const errorText = ref("");
@@ -343,6 +352,11 @@ const recommendationEpoch = ref(0);
 const accountMode = computed((): boolean => {
   recommendationEpoch.value;
   return readRecommendationChoice("daily").origin == "account";
+});
+const serverMode = computed((): boolean => {
+  recommendationEpoch.value;
+  const currentChoice = readRecommendationChoice("daily");
+  return resolveRecommendationOrigin(currentChoice.origin, canShowServerRecommend()) == "server";
 });
 let displayContext: AccountRecommendationContext | null = null;
 let displayIdentity: SourceMetaAuthIdentity | null = null;
@@ -402,9 +416,11 @@ function onHeaderSearchInput(value: string): void {
   backToTop();
   searchQuery.value = value;
 }
+const moreMenuVisible = ref(false);
+const moreMenuActions = [{ key: "sort", name: "更改歌曲排序方式", icon: "list" }];
 function onHeaderAction(name: string): void {
-  if (name == "search") { openSearch(); return; }
-  if (name == "more-vert") { openMoreMenu(); return; }
+  moreMenuVisible.value = name == "more-vert" && !moreMenuVisible.value && headerActions.value.length > 0;
+  if (name == "search") openSearch();
 }
 
 /** 标题栏右侧动作：搜索 + 三点（数据没加载完不渲染，同每日新歌口径） */
@@ -444,23 +460,12 @@ function tvSongOccurrenceId(song: Song, index: number): string {
 }
 
 /** 操作条计数：过滤态显示「显示 M / N 首」 */
+const filterPlayLabel = computed(() => filtering.value ? "播放 " + visibleSongs.value.length + " 首" : "播放全部");
 const countText = computed(() =>
   filtering.value
     ? "显示 " + visibleSongs.value.length + " / " + songs.value.length + " 首"
     : "共 " + songs.value.length + " 首"
 );
-
-// ==================== 三点弹单项菜单，再进排序面板（与歌单详情同款） ====================
-const moreMenuVisible = ref(false);
-const moreMenuActions = computed((): SheetAction[] => [{ name: "更改歌曲排序方式" }]);
-function openMoreMenu(): void {
-  if (loading.value || songs.value.length == 0) return;
-  moreMenuVisible.value = true;
-}
-function onMoreMenuSelect(_action: SheetAction, _index: number): void {
-  moreMenuVisible.value = false;
-  sortSheetVisible.value = true;
-}
 
 const sortSheetVisible = ref(false);
 function onSortKeySelect(key: string): void {
@@ -494,7 +499,7 @@ const resultProfileText = computed((): string => {
 });
 const coldStart = computed((): boolean => {
   const r = result.value;
-  return !accountMode.value && r != null && r.coldStart === true;
+  return !accountMode.value && !serverMode.value && r != null && r.coldStart === true;
 });
 const styleOptions = computed<string[]>((): string[] => {
   const r = result.value;
@@ -542,8 +547,11 @@ async function preparePageContext(choice: RecommendationChoice): Promise<Account
   return choice.origin == "account" ? await prepareAccountRecommendationContext(choice.sourceId, "daily") : null;
 }
 function pageError(error: any, choice: RecommendationChoice): string {
-  return choice.origin == "account" ? "读取失败：" + accountRecommendationErrorMessage(error)
-    : "生成失败：" + (error instanceof Error ? error.message : String(error));
+  if (choice.origin == "account") return "读取失败：" + accountRecommendationErrorMessage(error);
+  if (resolveRecommendationOrigin(choice.origin, canShowServerRecommend()) == "server") {
+    return "服务端推荐获取失败：" + (error instanceof Error ? error.message : String(error));
+  }
+  return "生成失败：" + (error instanceof Error ? error.message : String(error));
 }
 async function generate(force: boolean, tasteOverride: DailyTaste | null): Promise<void> {
   if (running || !alive) return;
@@ -575,7 +583,7 @@ async function generate(force: boolean, tasteOverride: DailyTaste | null): Promi
     });
     if (!pageResultCurrent(seq, choice, revision, context)) return;
     result.value = r;
-    if (tasteOverride != null && choice.origin == "app") taste.value = tasteOverride;
+    if (tasteOverride != null && choice.origin != "account") taste.value = tasteOverride;
     exitSelect();
     if (r.notice != null && r.notice.length > 0) qtShowToast(r.notice);
   } catch (error) {
@@ -659,6 +667,14 @@ function onSourceAuthChanged(): void {
   if (displayContext == null && displayIdentity != null && sourceMetaAuthCurrent(displayIdentity)) return;
   onSourcePolicyChanged();
 }
+function onSongStyleEnabledChanged(): void {
+  if (!alive) return;
+  if (readRecommendationChoice("daily").origin == "server") {
+    onSourcePolicyChanged();
+  } else {
+    recommendationEpoch.value++;
+  }
+}
 /** 用户明确刷新官方日推；不做应用算法补歌或重排。 */
 function regenerate(): void {
   if (loading.value) return;
@@ -667,7 +683,7 @@ function regenerate(): void {
 function pickTaste(next: DailyTaste): void {
   if (accountMode.value || loading.value || next == taste.value) return;
   saveTaste(next);
-  void generate(true, next);
+  void generate(!serverMode.value, next);
 }
 async function applyStyleSeeds(): Promise<void> {
   if (!alive || accountMode.value) return;
@@ -706,11 +722,11 @@ const modeSelectedIndex = computed((): number => {
   return m == "rule" ? 0 : -1;
 });
 function openModeSheet(): void {
-  if (!alive || accountMode.value) return;
+  if (!alive || accountMode.value || serverMode.value) return;
   modeSheetVisible.value = true;
 }
 async function onModeSelect(_action: SheetAction, index: number): Promise<void> {
-  if (!alive || accountMode.value) return;
+  if (!alive || accountMode.value || serverMode.value) return;
   const order: AiEngineMode[] = isQtAdmin() ? ["rule", "local", "server"] : ["rule", "local"];
   if (index < 0 || index >= order.length) return;
   const choice = readRecommendationChoice("daily");
@@ -731,11 +747,22 @@ async function onModeSelect(_action: SheetAction, index: number): Promise<void> 
 function playAll(): void {
   // 播放当前可见集合（受搜索/排序影响），与歌单详情口径一致
   if (visibleSongs.value.length == 0) return;
-  player.play(visibleSongs.value[0], visibleSongs.value);
+  const recommendationId =
+    result.value != null && result.value.recommendationId != null
+      ? result.value.recommendationId
+      : null;
+  player.play(visibleSongs.value[0], visibleSongs.value, false, false, false, true, 0, {
+    playSource: "daily_recommend",
+    recommendationId,
+  });
 }
 /** 行点击播放：选择态由 qt-song-row-lite 自己走 @select，这里只负责普通态播放 */
 function playSong(song: Song): void {
-  player.playSingle(song);
+  const recommendationId =
+    result.value != null && result.value.recommendationId != null
+      ? result.value.recommendationId
+      : null;
+  player.playSingle(song, { playSource: "daily_recommend", recommendationId });
 }
 const {
   selecting,
@@ -844,6 +871,8 @@ onMounted((): void => {
   uni.$on(SOURCE_PACKS_CHANGED_EVENT, onSourcePolicyChanged);
   uni.$on(SOURCE_AUTH_CHANGED_EVENT, onSourceAuthChanged);
   uni.$on(RECOMMENDATION_SOURCE_CHANGED_EVENT, onRecommendationSourceChanged);
+  uni.$on(SONG_STYLE_ENABLED_CHANGED_EVENT, onSongStyleEnabledChanged);
+  uni.$on("qt-session-changed", onSongStyleEnabledChanged);
   void load(false);
 });
 function disposeRecommendationPage(): void {
@@ -852,6 +881,8 @@ function disposeRecommendationPage(): void {
   uni.$off(SOURCE_PACKS_CHANGED_EVENT, onSourcePolicyChanged);
   uni.$off(SOURCE_AUTH_CHANGED_EVENT, onSourceAuthChanged);
   uni.$off(RECOMMENDATION_SOURCE_CHANGED_EVENT, onRecommendationSourceChanged);
+  uni.$off(SONG_STYLE_ENABLED_CHANGED_EVENT, onSongStyleEnabledChanged);
+  uni.$off("qt-session-changed", onSongStyleEnabledChanged);
   loadSeq++;
   alive = false;
   running = false;
@@ -864,13 +895,13 @@ onUnmounted(disposeRecommendationPage);
 </script>
 <style>
 .page { flex: 1; min-height: 0; }
-.page-wide { align-items: stretch; padding: 16px 20px 0; }
+.page-wide { align-items: stretch; padding: 8px 20px 0; }
 .page-body { flex: 1; min-width: 0; min-height: 0; }
-.source-header { flex-shrink: 0; margin-bottom: 16px; }
+.source-header { flex-shrink: 0; margin-bottom: 10px; }
 .wide-left { flex-shrink: 0; margin-right: 16px; padding-bottom: 16px; }
 .whero { padding: 16px; flex-direction: column; }
-.source-item { padding: 4rpx 32rpx 28rpx; }
-.source-item-wide { padding: 0 0 20px; }
+.source-item { padding: 4rpx 32rpx 12rpx; }
+.source-item-wide { padding: 0 0 10px; }
 .whero-cover { border-radius: 12px; overflow: hidden; align-items: center; justify-content: center; flex-shrink: 0; }
 .wsk-l1 { margin-top: 14px; }
 .wsk-l2 { margin-top: 10px; }
@@ -879,16 +910,15 @@ onUnmounted(disposeRecommendationPage);
 .whero-meta { margin-top: 20px; line-height: 1.4; }
 .whero-title { margin-top: 8px; font-size: 18px; font-weight: 600; line-height: 1.35; }
 .whero-desc { margin-top: 8px; font-size: 13px; line-height: 1.5; }
-.whero-lanes { margin-top: 8px; flex-direction: row; flex-wrap: wrap; }
+.whero-lanes { margin-top: 8px; flex-direction: row; flex-wrap: wrap; align-items: center; }
 .lane-chip { margin: 3px; padding: 2px 8px; border-width: 1px; border-style: solid; border-radius: 10px; }
 .lane-chip-text { color: #737b8e; }
 .whero-profile { margin-top: 6px; }
-.whero-tastes { margin-top: 10px; flex-direction: row; flex-wrap: wrap; }
 .whero-actions { margin-top: 16px; flex-direction: column; align-self: stretch; }
 
 .scroll { flex: 1; min-width: 0; min-height: 0; }
 .hero-item { padding: 0; }
-.hero { padding: 24rpx 32rpx 28rpx; flex-direction: row; align-items: center; }
+.hero { padding: 8rpx 32rpx 18rpx; flex-direction: row; align-items: center; }
 .cover { width: 184rpx; height: 184rpx; border-radius: 20rpx; flex-shrink: 0; overflow: hidden; align-items: center; justify-content: center; }
 .cover-image { width: 100%; height: 100%; }
 .hero-info { flex: 1; min-width: 0; margin-left: 28rpx; justify-content: center; }
@@ -898,9 +928,8 @@ onUnmounted(disposeRecommendationPage);
 .hsk-l3 { margin-top: 10rpx; }
 .title { font-weight: 600; line-height: 1.35; }
 .desc { margin-top: 10rpx; line-height: 1.5; }
-.taste-section { margin-top: 24rpx; }
-.taste-section-wide { margin-top: 16px; }
-.taste-label { margin-bottom: 8rpx; line-height: 1.4; }
+.taste-sticky { padding: 6rpx 32rpx 8rpx; }
+.taste-sticky-wide { padding: 4px 0 8px; }
 .taste-controls { flex-direction: row; flex-wrap: wrap; align-items: center; }
 .taste-options { flex-direction: row; flex-wrap: wrap; align-items: center; }
 .taste-option { margin-right: 8rpx; margin-top: 4rpx; margin-bottom: 4rpx; }

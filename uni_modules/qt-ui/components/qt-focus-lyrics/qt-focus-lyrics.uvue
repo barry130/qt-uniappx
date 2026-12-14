@@ -3,12 +3,12 @@
     <view v-if="lines.length > 0" class="fl-focus-spacer" :style="'height:' + leadingSpace + 'px;'" />
     <view v-for="(line, index) in lines" :key="index + ':' + line.time + ':' + line.text" class="fl-focus-row" :style="'min-height:' + rowMinHeight + 'px;'" @longpress.stop="emit('copy', line, index)">
       <view class="fl-focus-copy">
-        <text v-if="line.text.trim().length > 0 && line.words != null && line.words.length > 0" class="fl-focus-text" :style="focusTextStyle(index, false)">
+        <text v-if="line.text.trim().length > 0 && line.words != null && line.words.length > 0" class="fl-focus-text" :style="focusTextStyle(index, 'main')">
           <text v-for="(word, wordIndex) in line.words" :key="wordIndex" :style="focusWordStyle(index, word.startMs)">{{ word.text }}</text>
         </text>
-        <text v-else class="fl-focus-text" :style="focusTextStyle(index, false)">{{ line.text.trim().length > 0 ? line.text : '···' }}</text>
-        <text v-if="line.romanization" class="fl-focus-text fl-focus-sub" :style="focusTextStyle(index, true)">{{ line.romanization }}</text>
-        <text v-if="line.translation" class="fl-focus-text fl-focus-sub" :style="focusTextStyle(index, true)">{{ line.translation }}</text>
+        <text v-else class="fl-focus-text" :style="focusTextStyle(index, 'main')">{{ line.text.trim().length > 0 ? line.text : '···' }}</text>
+        <text v-if="line.romanization" class="fl-focus-text fl-focus-sub" :style="focusTextStyle(index, 'romanization')">{{ line.romanization }}</text>
+        <text v-if="line.translation" class="fl-focus-text fl-focus-sub" :style="focusTextStyle(index, 'translation')">{{ line.translation }}</text>
       </view>
     </view>
     <view v-if="lines.length > 0" class="fl-focus-spacer" :style="'height:' + trailingSpace + 'px;'" />
@@ -21,8 +21,8 @@
           <text v-for="(word, index) in currentWords" :key="index" :style="wordStyle(word.startMs, word.durationMs)" class="fl-word">{{ word.text.replace(/ /g, '\u00a0') }}</text>
         </view>
         <text v-else class="fl-text" :class="alignStart ? 'fl-text-start' : ''" :style="lineStyle(row.index)">{{ row.line.text.trim().length > 0 ? row.line.text : '···' }}</text>
-        <text v-if="row.index == currentIndex && row.line.romanization" class="fl-sub" :class="alignStart ? 'fl-text-start' : ''" :style="subStyle">{{ row.line.romanization }}</text>
-        <text v-if="row.index == currentIndex && row.line.translation" class="fl-sub" :class="alignStart ? 'fl-text-start' : ''" :style="subStyle">{{ row.line.translation }}</text>
+        <text v-if="row.index == currentIndex && row.line.romanization" class="fl-sub" :class="alignStart ? 'fl-text-start' : ''" :style="rhythmCompanionStyle(true)">{{ row.line.romanization }}</text>
+        <text v-if="row.index == currentIndex && row.line.translation" class="fl-sub" :class="alignStart ? 'fl-text-start' : ''" :style="rhythmCompanionStyle(false)">{{ row.line.translation }}</text>
       </view>
       <text v-if="rows.length == 0" class="fl-text" :style="subStyle">{{ loading ? '正在加载歌词' : '纯音乐，请欣赏' }}</text>
     </view>
@@ -32,7 +32,8 @@
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
 import type { LyricLine, LyricWord } from "@/types/music";
 import { useQtLayout } from "../../composables/use-qt-layout";
-import { qtFontDual, useFontScaleStore } from "@/uni_modules/qt-ui/stores/font-scale";
+import { qtFontDual, qtFontValuePx, useFontScaleStore } from "@/uni_modules/qt-ui/stores/font-scale";
+import { lyricCompanionSize } from "../../composables/lyric-presentation";
 import { playingLyricNeighbours, playingWordPulse } from "../../composables/playing-style";
 const props = defineProps<{ lines: LyricLine[]; activeIndex: number; position: number; rhythm: boolean; ink: string; muted: string; heightPx: number; loading: boolean; alignStart?: boolean; sizeScale?: number; active?: boolean }>();
 const emit = defineEmits<{ copy: [line: LyricLine, index: number] }>();
@@ -66,23 +67,33 @@ const rows = computed(() => playingLyricNeighbours(props.lines, props.activeInde
 const currentSize = computed((): number => {
   const text = props.lines[currentIndex.value]?.text ?? "";
   const density = !props.rhythm ? 1 : text.length > 80 ? 0.68 : text.length > 40 ? 0.84 : 1;
-  return (layout.isWide ? (props.rhythm ? 36 : 32) : (props.rhythm ? 52 : 60)) * density * fontScale.scale * resolvedSizeScale.value;
+  const wideBase = props.rhythm ? 36 : 32;
+  if (fontScale.tv) return Math.max(26, qtFontValuePx(wideBase * density * resolvedSizeScale.value));
+  const base = layout.isWide ? wideBase : (props.rhythm ? 52 : 60);
+  return base * density * fontScale.scale * resolvedSizeScale.value;
 });
 const subStyle = computed((): string => "color:" + props.muted + ";" + qtFontDual(Math.round(24 * resolvedSizeScale.value), Math.round(14 * resolvedSizeScale.value)));
+const rhythmFont = computed((): string => "font-size:" + Math.round(currentSize.value) + (layout.isWide || fontScale.tv ? "px;" : "rpx;") + fontFamilyPart());
+function rhythmCompanionStyle(romanization: boolean): string {
+  const minimum = fontScale.tv ? 20 : (layout.isWide ? 12 : 24);
+  const size = lyricCompanionSize(Math.round(currentSize.value), romanization ? 0.46 : 0.5, minimum);
+  return "color:" + props.muted + ";font-weight:400;font-size:" + size + (layout.isWide || fontScale.tv ? "px;" : "rpx;") + fontFamilyPart();
+}
 function fontFamilyPart(): string {
   const family = fontScale.fontFamily;
   return family != null && family.length > 0 ? "font-family:" + family + ";" : "";
 }
 function lineStyle(index: number): string {
   return index == currentIndex.value
-    ? "color:" + props.ink + ";font-weight:600;font-size:" + Math.round(currentSize.value) + (layout.isWide ? "px;" : "rpx;") + fontFamilyPart()
-    : "color:" + props.muted + ";opacity:0.42;font-weight:600;" + qtFontDual(Math.round(40 * resolvedSizeScale.value), Math.round(21 * resolvedSizeScale.value));
+    ? "color:" + props.ink + ";font-weight:700;" + rhythmFont.value
+    : "color:" + props.muted + ";opacity:0.38;font-weight:400;" + qtFontDual(Math.round(40 * resolvedSizeScale.value), Math.round(21 * resolvedSizeScale.value));
 }
 function wordStyle(startMs: number, durationMs: number): string {
   const line = props.lines[currentIndex.value];
   const elapsed = props.activeIndex < 0 || line == null ? -1 : (props.position - line.time) * 1000;
   const pulse = props.rhythm ? playingWordPulse(elapsed, startMs, durationMs) : 0;
-  return "font-size:" + Math.round(currentSize.value) + (layout.isWide ? "px;" : "rpx;") + fontFamilyPart()
+  return rhythmFont.value
+    + "opacity:" + (elapsed >= startMs ? "1;" : "0.45;")
     + "color:" + (elapsed >= startMs ? props.ink : props.muted) + ";transform:translateY(" + (-pulse * 5).toFixed(2) + "px);";
 }
 const focusHeight = computed((): number => Math.max(0, props.heightPx));
@@ -112,18 +123,23 @@ let measureGeneration = 0;
 let measureTimer = 0;
 let measuring = false;
 
-function focusTextStyle(index: number, secondary: boolean): string {
+function focusTextStyle(index: number, role: string): string {
   const current = index == currentIndex.value;
-  const unit = layout.isWide ? 1 : Math.max(1, layout.windowWidth) / 750;
-  const base = secondary ? (layout.isWide ? 14 : 24) : (layout.isWide ? 32 : 60);
-  const size = base * unit * fontScale.scale * resolvedSizeScale.value;
-  return "font-size:" + size + "px;line-height:" + (size * 1.5) + "px;color:"
-    + (current && !secondary ? props.ink : props.muted) + ";font-weight:" + (secondary ? 400 : 600) + ";text-align:left;" + fontFamilyPart();
+  const secondary = role != "main";
+  const unit = layout.isWide || fontScale.tv ? 1 : Math.max(1, layout.windowWidth) / 750;
+  const main = currentSize.value * unit;
+  const size = secondary ? lyricCompanionSize(main, role == "romanization" ? 0.46 : 0.5, fontScale.tv ? 20 : 12) : main;
+  const opacity = current ? (secondary ? "0.78" : "1") : (secondary ? "0.36" : "0.40");
+  const weight = secondary ? 400 : (current ? 700 : 400);
+  return "font-size:" + size + "px;line-height:" + (size * 1.5) + "px;opacity:" + opacity + ";color:"
+    + (current && !secondary ? props.ink : props.muted) + ";font-weight:" + weight + ";text-align:left;" + fontFamilyPart();
 }
 function focusWordStyle(index: number, startMs: number): string {
   const line = props.lines[index];
   const elapsed = index != props.activeIndex || line == null ? -1 : (props.position - line.time) * 1000;
-  return focusTextStyle(index, false) + "color:" + (elapsed >= startMs ? props.ink : props.muted) + ";";
+  const lit = elapsed >= startMs;
+  const opacity = index == props.activeIndex ? (lit ? "1" : "0.45") : "1";
+  return focusTextStyle(index, "main") + "opacity:" + opacity + ";color:" + (lit ? props.ink : props.muted) + ";";
 }
 function cancelMeasure(): void {
   measureGeneration++;
@@ -255,7 +271,7 @@ onBeforeUnmount((): void => {
 .fl-row { padding: 22rpx 0; flex-shrink: 0; }
 .fl-row-wide { padding: 20px 0; }
 .fl-text { text-align: center; line-height: 1.5; }
-.fl-sub { text-align: center; line-height: 1.5; margin-top: 8px; }
+.fl-sub { text-align: center; line-height: 1.5; margin-top: 4px; }
 .fl-words { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: center; }
 .fl-word { font-weight: 600; line-height: 1.5; }
 .fl-text-start { text-align: left; }

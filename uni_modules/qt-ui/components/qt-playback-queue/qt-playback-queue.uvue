@@ -2,23 +2,34 @@
   <view v-if="queueVisible" class="qpq-mask qt-tv-skip" :class="layout.isWide ? 'qpq-mask-wide' : ''" :style="maskStyle" @click="close">
     <view ref="panelElement" class="qpq-panel qt-tv-skip" :class="layout.isWide ? 'qpq-panel-wide' : ''" :style="panelStyle" @click.stop>
       <view class="qpq-header" :class="layout.isWide ? 'qpq-header-wide' : ''" :style="headerStyle">
+        <template v-if="searching">
+          <QtListFilter class="qpq-find" v-model="query" placeholder="查找歌名、歌手或专辑" :autofocus="true" :closable="true" @close="tools.closeSearch" />
+          <text class="qpq-count" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(22, 12)">{{ counter }}</text>
+          <QtButton label="" icon="arrow-up" variant="ghost" size="sm" @click="tools.jump(-1)" />
+          <QtButton label="" icon="arrow-down" variant="ghost" size="sm" @click="tools.jump(1)" />
+        </template>
+        <template v-else>
         <text class="qpq-heading" :style="'color:' + theme.skin.text + ';' + qtFontDual(32, 17)">播放列表</text>
-        <text class="qpq-count" :class="layout.isWide ? 'qpq-count-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12)">{{ player.queue.length }} 首</text>
+        <text v-if="!canUndo" class="qpq-count qpq-count-pill" :class="layout.isWide ? 'qpq-count-wide' : ''" :style="'color:' + theme.skin.textMuted + ';background-color:' + theme.skin.surfaceMuted + ';' + qtFontDual(22, 12)">{{ player.queue.length }} 首</text>
         <view class="qpq-spacer" />
-        <view v-if="player.currentIndex() >= 0" id="qpq-locate" class="qpq-action" :class="[actionClass, layout.isTv ? 'qpq-header-action-tv' : '']" :style="headerActionStyle" @click.stop="locateCurrent"><QtIcon name="music" :size="layout.isTv ? 24 : layout.isWide ? 18 : 30" :color="theme.skin.iconMuted" /><text v-if="layout.isTv" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12)">定位</text></view>
+        <QtButton v-if="canUndo" label="撤销移除" variant="ghost" size="sm" @click="tools.undo" />
+        <view v-else-if="!layout.isTv && player.queue.length > 0" id="qpq-search" class="qpq-action" :class="actionClass" :style="headerActionStyle" @click.stop="searching = true"><QtIcon name="search" :size="layout.isWide ? 18 : 30" :color="theme.skin.iconMuted" /></view>
+        <view v-if="player.currentIndex() >= 0" id="qpq-locate" class="qpq-action" :class="[actionClass, layout.isTv ? 'qpq-header-action-tv' : '']" :style="headerActionStyle" @click.stop="locateCurrent"><QtIcon name="locate-fixed" :size="layout.isTv ? 24 : layout.isWide ? 18 : 30" :color="theme.skin.iconMuted" /><text v-if="layout.isTv" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12)">定位</text></view>
         <view id="qpq-clear" class="qpq-action" :class="[actionClass, layout.isTv ? 'qpq-header-action-tv' : '']" :style="headerActionStyle" @click.stop="clearQueue"><QtIcon name="trash" :size="layout.isTv ? 24 : layout.isWide ? 18 : 30" :color="theme.skin.iconMuted" /><text v-if="layout.isTv" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12)">清空</text></view>
         <view id="qpq-close" class="qpq-action" :class="[actionClass, layout.isTv ? 'qpq-header-action-tv' : '']" :style="headerActionStyle" @click.stop="close"><QtIcon name="close" :size="layout.isTv ? 24 : layout.isWide ? 20 : 32" :color="theme.skin.iconMuted" /><text v-if="layout.isTv" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 12)">关闭</text></view>
+        </template>
       </view>
       <scroll-view v-if="player.queue.length > 0" class="qpq-list" :direction="windowRange.maxScrollPx > 1 ? 'vertical' : 'none'" :show-scrollbar="windowRange.maxScrollPx > 1" :style="listStyle" :scroll-top="scrollTop" :scroll-with-animation="false" @scroll="onScroll" @touchstart="cancelScroll">
         <view class="qpq-virtual" :style="'height:' + windowRange.contentHeightPx + 'px;'">
           <view v-for="row in rows" :key="row.id" :id="row.id" class="qpq-row" :class="layout.isWide ? 'qpq-row-wide' : ''" :style="rowStyle(row.index)" @click="playAt(row.index)">
-            <view class="qpq-index" :class="layout.isWide ? 'qpq-index-wide' : ''">
-              <QtIcon v-if="row.index == player.currentIndex()" :name="player.playing ? 'volume' : 'pause'" :size="layout.isWide ? 17 : 28" :color="theme.skin.accent" />
-              <text v-else :style="'color:' + theme.skin.textSubtle + ';' + qtFontDual(23, 12)">{{ row.index + 1 }}</text>
+            <view class="qpq-index" :class="layout.isWide ? 'qpq-index-wide' : ''" :style="indexStyle">
+              <QtIcon v-if="matchIndex == row.index" name="search" :size="layout.isWide ? 17 : 28" :color="theme.skin.accent" />
+              <QtIcon v-else-if="row.index == player.currentIndex()" :name="player.playing ? 'volume' : 'pause'" :size="layout.isWide ? 17 : 28" :color="theme.skin.accent" />
+              <text v-else class="qpq-index-num" :style="'color:' + theme.skin.textSubtle + ';' + qtFontDual(23, 12)" :max-lines="1">{{ row.index + 1 }}</text>
             </view>
-            <view class="qpq-copy">
-              <text class="qpq-song" :style="'color:' + (row.index == player.currentIndex() ? theme.skin.accent : theme.skin.text) + ';' + qtFontDual(28, 15)" :max-lines="1">{{ row.song.name }}</text>
-              <text class="qpq-singer" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(22, 12)" :max-lines="1">{{ row.song.singer }}</text>
+            <view class="qpq-copy" :class="layout.isWide ? 'qpq-copy-wide' : ''">
+              <text class="qpq-song" :class="row.index == player.currentIndex() ? 'qpq-song-active' : ''" :style="'color:' + (row.index == player.currentIndex() ? theme.skin.accent : theme.skin.text) + ';' + qtFontDual(28, 15)" :max-lines="1">{{ row.song.name }}</text>
+              <text class="qpq-singer" :class="layout.isWide ? 'qpq-singer-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(22, 12)" :max-lines="1">{{ row.song.singer }}</text>
             </view>
             <view v-if="layout.isTv" :id="row.id + '-up'" class="qpq-action qpq-move-up" :class="[actionClass, row.index == 0 ? 'qt-tv-skip qpq-action-disabled' : '']" :style="actionStyle" @click.stop="moveAt(row.index, -1)"><QtIcon name="arrow-up" :size="actionIconPx" :color="row.index > 0 ? theme.skin.iconMuted : theme.skin.border" /></view>
             <view v-if="layout.isTv" :id="row.id + '-down'" class="qpq-action qpq-move-down" :class="[actionClass, row.index == player.queue.length - 1 ? 'qt-tv-skip qpq-action-disabled' : '']" :style="actionStyle" @click.stop="moveAt(row.index, 1)"><QtIcon name="arrow-down" :size="actionIconPx" :color="row.index < player.queue.length - 1 ? theme.skin.iconMuted : theme.skin.border" /></view>
@@ -47,8 +58,12 @@ import { registerPlaybackQueueClose, unregisterPlaybackQueueClose } from "@/uni_
 import { useQtTvModal } from "@/uni_modules/qt-ui/composables/use-qt-tv-modal";
 import { qtTvRefreshFocus, qtTvFocus } from "@/uni_modules/qt-ui/composables/use-qt-tv";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
+import { qtSheetOverlayOpen, qtSheetOverlayClose } from "@/uni_modules/qt-ui/stores/sheet-visibility";
 import { qtFontDual, fontScale } from "@/uni_modules/qt-ui/stores/font-scale";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+import QtListFilter from "@/uni_modules/qt-ui/components/qt-list-filter/qt-list-filter.uvue";
+import { useQueueTools } from "@/uni_modules/qt-ui/composables/use-queue-tools";
 import QtQueueSave from "@/uni_modules/qt-ui/components/qt-queue-save/qt-queue-save.uvue";
 import { deduplicatePlaybackQueue } from "@/uni_modules/qt-ui/composables/playback-queue";
 
@@ -72,8 +87,20 @@ const maskStyle = computed((): string => "background-color:" + theme.skin.scrim 
 const panelStyle = computed((): string => "width:" + (layout.isWide ? qtSheetWidth("drawer") : layout.paneWidth) + "px;background-color:" + theme.skin.sheetSurface + ";border-color:" + theme.skin.border + ";height:" + metrics.value.panelHeightPx + "px;max-height:" + metrics.value.panelHeightPx + "px;");
 const headerStyle = computed((): string => "height:" + metrics.value.headerPx + "px;border-bottom-color:" + theme.skin.divider + ";");
 const listStyle = computed((): string => "height:" + metrics.value.viewportPx + "px;");
+const indexStyle = computed((): string => {
+  const digits = String(Math.max(1, player.queue.length)).length;
+  const scale = Math.max(1, fontScale.scale);
+  if (layout.isWide) {
+    const base = digits <= 2 ? 32 : digits == 3 ? 42 : 52;
+    return "width:" + Math.ceil(base * scale) + "px;";
+  }
+  const base = digits <= 2 ? 56 : digits == 3 ? 72 : 88;
+  return "width:" + Math.ceil(base * scale) + "rpx;";
+});
 const scrollValue = ref(0);
 const scrollTop = ref(0);
+const tools = useQueueTools(player, (index: number) => setScroll(index * metrics.value.stridePx));
+const { searching, query, counter, canUndo, matchIndex } = tools;
 let scrollGeneration = 0;
 const windowRange = computed(() => playerQueueWindow(player.queue.length, metrics.value.stridePx, metrics.value.viewportPx, scrollValue.value, 5));
 type QueueEntry = { id: string; song: Song };
@@ -81,16 +108,17 @@ type QueueRow = { index: number; id: string; song: Song };
 let entrySequence = 0;
 const entries = ref<QueueEntry[]>([]);
 function syncEntries(): void {
-  const previous = entries.value;
-  const used: boolean[] = previous.map((): boolean => false);
+  const previous = new Map<Song, QueueEntry[]>();
+  for (let index = entries.value.length - 1; index >= 0; index--) {
+    const entry = entries.value[index];
+    const occurrences = previous.get(entry.song) ?? [];
+    occurrences.push(entry);
+    previous.set(entry.song, occurrences);
+  }
   const next: QueueEntry[] = [];
-  for (let i = 0; i < player.queue.length; i++) {
-    const song = player.queue[i];
-    let found = -1;
-    for (let j = 0; j < previous.length; j++) {
-      if (!used[j] && previous[j].song === song) { found = j; break; }
-    }
-    if (found >= 0) { used[found] = true; next.push(previous[found]); }
+  for (const song of player.queue) {
+    const found = previous.get(song)?.pop();
+    if (found != null) next.push(found);
     else { entrySequence++; next.push({ id: 'qpq-entry-' + entrySequence, song }); }
   }
   entries.value = next;
@@ -105,7 +133,10 @@ const rows = computed((): QueueRow[] => {
   return list;
 });
 function rowStyle(index: number): string {
-  return "top:" + (index * metrics.value.stridePx) + "px;height:" + metrics.value.stridePx + "px;background-color:" + (index == player.currentIndex() ? theme.skin.surfaceMuted : theme.skin.sheetSurface) + ";";
+  const active = index == player.currentIndex();
+  const bg = active ? (theme.skin.accentSoft || theme.skin.surfaceMuted) : theme.skin.sheetSurface;
+  const divider = index < player.queue.length - 1 ? "border-bottom-width:1px;border-bottom-style:solid;border-bottom-color:" + theme.skin.divider + ";" : "";
+  return "top:" + (index * metrics.value.stridePx) + "px;height:" + metrics.value.stridePx + "px;background-color:" + bg + ";" + divider;
 }
 function onScroll(event: any): void {
   const value = event.detail != null ? Number(event.detail.scrollTop ?? 0) : 0;
@@ -158,8 +189,13 @@ function moveAt(index: number, offset: number): void {
 }
 function removeAt(index: number): void {
   if (index < 0 || index >= player.queue.length) return;
+  const removed = player.queue[index];
   const next = entries.value.slice(); next.splice(index, 1); entries.value = next;
   removePlaybackQueueItem(player, index);
+  if (!layout.isTv) {
+    tools.closeSearch();
+    tools.remember(removed, index);
+  }
   restoreEntry(Math.min(index, entries.value.length - 1));
 }
 async function rowActions(row: QueueRow): Promise<void> {
@@ -199,8 +235,18 @@ function close(): void {
   unregisterPlaybackQueueClose(close);
   emit("close");
 }
-onMounted(() => { registerPlaybackQueueClose(close); revealCurrent(); });
-onUnmounted(() => { cancelScroll(); queueVisible.value = false; unregisterPlaybackQueueClose(close); });
+onMounted(() => {
+  qtSheetOverlayOpen();
+  registerPlaybackQueueClose(close);
+  revealCurrent();
+});
+onUnmounted(() => {
+  qtSheetOverlayClose();
+  tools.forget();
+  cancelScroll();
+  queueVisible.value = false;
+  unregisterPlaybackQueueClose(close);
+});
 </script>
 <style>
 .qpq-mask { position: absolute; left: 0; right: 0; top: 0; bottom: 0; justify-content: flex-end; z-index: 1400; }
@@ -211,17 +257,23 @@ onUnmounted(() => { cancelScroll(); queueVisible.value = false; unregisterPlayba
 .qpq-header-wide { padding: 0 16px; }
 .qpq-heading { font-weight: 600; }
 .qpq-count { margin-left: 12rpx; }
-.qpq-count-wide { margin-left: 8px; }
+.qpq-count-pill { padding: 4rpx 14rpx; border-radius: 999rpx; }
+.qpq-count-wide { margin-left: 8px; padding: 2px 8px; border-radius: 999px; }
 .qpq-spacer { flex: 1; }
+.qpq-find { flex: 1; min-width: 0; margin-top: 0; margin-bottom: 0; }
 .qpq-list { flex-grow: 0; flex-shrink: 0; flex-basis: auto; min-height: 0; }
 .qpq-virtual { position: relative; width: 100%; flex-shrink: 0; }
-.qpq-row { position: absolute; left: 0; right: 0; flex-direction: row; align-items: center; padding: 0 16rpx; }
-.qpq-row-wide { padding: 0 10px; }
-.qpq-index { width: 48rpx; align-items: center; justify-content: center; flex-shrink: 0; margin-right: 10rpx; }
-.qpq-index-wide { width: 26px; margin-right: 6px; }
-.qpq-copy { flex: 1; min-width: 0; }
+.qpq-row { position: absolute; left: 0; right: 0; box-sizing: border-box; flex-direction: row; align-items: center; padding: 0 18rpx 0 24rpx; }
+.qpq-row-wide { padding: 0 12px 0 16px; }
+.qpq-index { width: 56rpx; align-items: center; justify-content: center; flex-shrink: 0; margin-right: 12rpx; }
+.qpq-index-wide { width: 32px; margin-right: 8px; }
+.qpq-index-num { white-space: nowrap; text-align: center; }
+.qpq-copy { flex: 1; min-width: 0; margin-right: 8rpx; }
+.qpq-copy-wide { margin-right: 6px; }
 .qpq-song { line-height: 1.35; text-overflow: ellipsis; }
-.qpq-singer { line-height: 1.35; margin-top: 4px; text-overflow: ellipsis; }
+.qpq-song-active { font-weight: 600; }
+.qpq-singer { line-height: 1.35; margin-top: 4rpx; text-overflow: ellipsis; }
+.qpq-singer-wide { margin-top: 2px; }
 .qpq-action { width: 64rpx; height: 64rpx; align-items: center; justify-content: center; flex-shrink: 0; }
 .qpq-action-wide { width: 34px; height: 36px; }
 .qpq-action-tv { width: 56px; height: 56px; }

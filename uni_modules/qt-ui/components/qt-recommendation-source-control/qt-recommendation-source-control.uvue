@@ -3,8 +3,17 @@
   <view class="recommendation-source-control">
     <text v-if="!compact" class="recommendation-source-title" :class="layout.isWide ? 'recommendation-source-title-wide' : ''" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(24, 13)">推荐来源</text>
     <view class="recommendation-source-row">
-      <view class="recommendation-source-picker" :class="[layout.isWide ? 'recommendation-source-picker-wide' : '', compact ? 'recommendation-source-picker-compact' : '', compact && layout.isWide ? 'recommendation-source-picker-compact-wide' : '', layout.isTv ? 'recommendation-source-picker-tv' : '']">
-        <QtOption kind="field" size="sm" :fit-content="true" :label="sourceLabel" :truncate-label="true" @select="open" />
+      <view class="recommendation-source-picker" :class="[layout.isWide ? 'recommendation-source-picker-wide' : '', compact ? 'recommendation-source-picker-compact' : '', compact && layout.isWide ? 'recommendation-source-picker-compact-wide' : '', layout.isTv ? 'recommendation-source-picker-tv' : '', choice.origin == 'server' ? 'recommendation-source-picker-server' : '']">
+        <QtOption kind="field" size="sm" :fit-content="true" :compact="true" :label="sourceLabel" :truncate-label="true" @select="open">
+          <template #trailing>
+            <view v-if="choice.origin == 'server'" class="recommendation-source-beta" :class="layout.isWide ? 'recommendation-source-beta-wide' : ''" :style="'background-color:' + theme.skin.accentSoft + ';'">
+              <text class="recommendation-source-beta-text" :style="'color:' + theme.skin.accent + ';' + qtFontDual(18, 10)">Beta</text>
+            </view>
+            <view v-if="kind == 'fm' && choice.origin == 'server'" class="recommendation-source-beta" :class="layout.isWide ? 'recommendation-source-beta-wide' : ''" :style="'background-color:' + (layout.isTv ? theme.skin.surfaceMuted : theme.skin.surface) + ';'">
+              <text class="recommendation-source-beta-text" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(18, 10)">仅限登录</text>
+            </view>
+          </template>
+        </QtOption>
       </view>
       <view class="recommendation-source-management" :class="layout.isWide ? 'recommendation-source-management-wide' : ''">
         <QtButton label="管理" icon="settings" variant="ghost" size="sm" label-weight="normal" @click="openSourceManagement" />
@@ -31,10 +40,13 @@ import {
   writeRecommendationChoice,
   recommendationChoiceRevision,
   recommendationChoiceCurrent,
+  resolveRecommendationOrigin,
   RECOMMENDATION_SOURCE_CHANGED_EVENT,
 } from "@/stores/recommendation-source";
 import type { RecommendationKind, RecommendationChoice } from "@/stores/recommendation-source";
 import { readSourceAuthEntries, readSourceAuthTogglesFor, SOURCE_AUTH_CHANGED_EVENT } from "@/services/source-auth";
+import { canShowServerRecommend } from "@/services/server-recommend";
+import { SONG_STYLE_ENABLED_CHANGED_EVENT } from "@/services/song-style";
 import { SOURCE_PACKS_CHANGED_EVENT } from "@/services/source-update";
 import { SOURCE_POLICY_CHANGED_EVENT } from "@/services/source-policy";
 import { platformLabel } from "@/services/platform";
@@ -65,21 +77,27 @@ function accountLabel(sourceId: string): string {
   }
   return "未登录";
 }
-const choice = computed(() => {
+const choice = computed((): RecommendationChoice => {
   environmentRevision.value;
-  return readRecommendationChoice(feature());
+  const stored = readRecommendationChoice(feature());
+  const effectiveOrigin = resolveRecommendationOrigin(stored.origin, canShowServerRecommend());
+  if (effectiveOrigin == "app") return { origin: "app", sourceId: "" };
+  if (effectiveOrigin == "server") return { origin: "server", sourceId: "" };
+  return stored;
 });
 const sourceLabel = computed((): string => {
   const selected = choice.value;
-  return selected.origin == "app" ? "应用算法" : platformLabel(selected.sourceId);
+  if (selected.origin == "app") return "应用算法";
+  if (selected.origin == "server") return "轻听服务端";
+  return platformLabel(selected.sourceId);
 });
 const sourceAccount = computed((): string => {
   const selected = choice.value;
-  return selected.origin == "app" ? "" : "账号：" + accountLabel(selected.sourceId);
+  return selected.origin == "account" ? "账号：" + accountLabel(selected.sourceId) : "";
 });
 const sourceWarning = computed((): string => {
   const selected = choice.value;
-  if (selected.origin == "app") return "";
+  if (selected.origin != "account") return "";
   if (!registry.supportsAccountRecommendation(selected.sourceId, feature())) return "当前数据包不支持此账号推荐，请更新音源包或更改来源";
   if (accountLabel(selected.sourceId) == "未登录") return "先登录这个音源的账号；未登录不会回退到公共推荐";
   if (!readSourceAuthTogglesFor(selected.sourceId).useMeta) return "账号的数据授权已关闭，可在音源平台管理中开启";
@@ -90,6 +108,7 @@ const sourceHint = computed((): string => {
   const selected = choice.value;
   if (props.compact) return "";
   if (selected.origin == "app") return feature() == "fm" ? "按应用画像持续选歌，保留原有私人 FM" : "按应用画像和推荐设置生成";
+  if (selected.origin == "server") return "由轻听服务端按历史与口味推荐";
   return feature() == "fm" ? "官方账号供给；下一首只在本机切歌，不提交账号反馈" : "直接读取官方账号日推，不经过应用算法重排";
 });
 
@@ -124,6 +143,8 @@ async function open(): Promise<void> {
   await registry.ensure();
   if (!alive || !pageShown || seq != openSeq || kind != feature()) return;
   const selected = readRecommendationChoice(kind);
+  const allowServer = canShowServerRecommend();
+  const effectiveOrigin = resolveRecommendationOrigin(selected.origin, allowServer);
   const revision = recommendationChoiceRevision(kind);
   const generation = registry.generation;
   const environment = environmentRevision.value;
@@ -135,8 +156,17 @@ async function open(): Promise<void> {
     ids.push(all[i]);
     names.push(platformLabel(all[i]) + " · " + accountLabel(all[i]));
   }
+  const serverIndex = allowServer ? ids.length + 1 : -1;
+  if (allowServer) names.push(kind == "fm" ? "轻听服务端 Beta · 仅限登录" : "轻听服务端 Beta");
   const accountIndex = ids.indexOf(selected.sourceId);
-  const selectedIndex = selected.origin == "app" ? 0 : accountIndex < 0 ? -1 : accountIndex + 1;
+  const selectedIndex =
+    effectiveOrigin == "app"
+      ? 0
+      : effectiveOrigin == "server"
+        ? serverIndex
+        : accountIndex < 0
+          ? -1
+          : accountIndex + 1;
   const pending = qtShowActionSheet({
     title: kind == "fm" ? "私人 FM 推荐来源" : "每日推荐来源",
     itemList: names,
@@ -148,8 +178,14 @@ async function open(): Promise<void> {
   if (!alive || !pageShown || seq != openSeq || kind != feature() || qtActionSheetState().requestId.value != request) return;
   ownedSheetRequest = 0;
   if (index < 0 || environment != environmentRevision.value || generation != registry.generation || !recommendationChoiceCurrent(kind, selected, revision)) return;
-  if (index > ids.length) return;
-  const next: RecommendationChoice = index == 0 ? { origin: "app", sourceId: "" } : { origin: "account", sourceId: ids[index - 1] };
+  const maxIndex = allowServer ? ids.length + 1 : ids.length;
+  if (index > maxIndex || (index == serverIndex && !canShowServerRecommend())) return;
+  const next: RecommendationChoice =
+    index == 0
+      ? { origin: "app", sourceId: "" }
+      : allowServer && index == serverIndex
+        ? { origin: "server", sourceId: "" }
+        : { origin: "account", sourceId: ids[index - 1] };
   if (next.origin == selected.origin && next.sourceId == selected.sourceId) return;
   try {
     writeRecommendationChoice(kind, next);
@@ -167,8 +203,13 @@ function dispose(): void {
   uni.$off(SOURCE_PACKS_CHANGED_EVENT, refresh);
   uni.$off(SOURCE_POLICY_CHANGED_EVENT, refresh);
   uni.$off(RECOMMENDATION_SOURCE_CHANGED_EVENT, refresh);
+  uni.$off(SONG_STYLE_ENABLED_CHANGED_EVENT, refresh);
+  uni.$off("qt-session-changed", refresh);
 }
-onShow((): void => { pageShown = true; });
+onShow((): void => {
+  pageShown = true;
+  environmentRevision.value++;
+});
 onHide((): void => {
   pageShown = false;
   openSeq++;
@@ -181,6 +222,8 @@ onMounted(() => {
   uni.$on(SOURCE_PACKS_CHANGED_EVENT, refresh);
   uni.$on(SOURCE_POLICY_CHANGED_EVENT, refresh);
   uni.$on(RECOMMENDATION_SOURCE_CHANGED_EVENT, refresh);
+  uni.$on(SONG_STYLE_ENABLED_CHANGED_EVENT, refresh);
+  uni.$on("qt-session-changed", refresh);
   void registry.ensure();
 });
 onBeforeUnmount(dispose);
@@ -192,11 +235,15 @@ onUnload(dispose);
 .recommendation-source-title { margin-bottom: 12rpx; line-height: 1.4; }
 .recommendation-source-title-wide { margin-bottom: 8px; }
 .recommendation-source-row { flex-direction: row; align-items: center; justify-content: flex-start; }
-.recommendation-source-picker { max-width: 320rpx; flex-shrink: 1; min-width: 0; }
-.recommendation-source-picker-wide { max-width: 176px; }
-.recommendation-source-picker-compact { max-width: 248rpx; }
-.recommendation-source-picker-compact-wide { max-width: 160px; }
-.recommendation-source-picker-tv { max-width: 224px; }
+.recommendation-source-picker { max-width: 360rpx; flex-shrink: 1; min-width: 0; }
+.recommendation-source-picker-wide { max-width: 208px; }
+.recommendation-source-picker-compact { max-width: 296rpx; }
+.recommendation-source-picker-compact-wide { max-width: 188px; }
+.recommendation-source-picker-tv { max-width: 256px; }
+.recommendation-source-picker-server { max-width: 256px; }
+.recommendation-source-beta { margin-left: 10rpx; padding: 2rpx 8rpx; border-radius: 6rpx; flex-shrink: 0; }
+.recommendation-source-beta-wide { margin-left: 6px; padding: 1px 5px; border-radius: 4px; }
+.recommendation-source-beta-text { font-weight: 600; line-height: 1.2; }
 .recommendation-source-management { flex-shrink: 0; margin-left: 8rpx; }
 .recommendation-source-management-wide { margin-left: 8px; }
 .recommendation-source-notes { margin-top: 12rpx; }

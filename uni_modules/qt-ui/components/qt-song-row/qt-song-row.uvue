@@ -70,6 +70,19 @@ import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { platformShort } from "@/services/platform";
 import { qtShowActionSheet } from "@/services/action-sheet";
+import {
+  getSongStyle,
+  hasRecognizedStyle,
+  isSongEligibleForStyle,
+  isSongStyleEnabled,
+  isSongStyleAnalyzing,
+  isSongStyleOfflineSupported,
+  analyzeSongStyleOffline,
+  formatSongStyleBadge,
+  songStyleEnabled,
+  songStyleTick,
+} from "@/services/song-style";
+import { styleModelReadyForAnalysis, ensureStyleModelAtStartup } from "@/services/style-model";
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtCheckbox from "@/uni_modules/qt-ui/components/qt-checkbox/qt-checkbox.uvue";
 import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
@@ -85,7 +98,7 @@ const props = defineProps<{
   /** 宿主处于多选态：屏蔽长按/三点菜单，避免与勾选操作冲突 */
   selecting?: boolean;
 }>();
-const emit = defineEmits<{ play: [] }>();
+const emit = defineEmits<{ play: []; removeHistory: [] }>();
 // 宿主已用 play 事件处理 selecting；不新增 select，不让 checkbox 冒泡双触发。
 function onCheckChange(_checked: boolean): void { emit("play"); }
 
@@ -120,12 +133,22 @@ const disliked = computed(() => dislikes.isDisliked(props.song));
  * 底部向上溢出被屏幕裁掉（2026-10-25 首页音源切换同款事故）。宿主实例挂在
  * qt-page-frame 根，absolute 即满屏。逐项颜色经 options.colors 保留高亮红。
  */
-const sheetActions = computed((): { names: string[]; colors: (string | null)[]; title: string } => {
+const sheetActions = computed((): { ids: string[]; names: string[]; colors: (string | null)[]; title: string } => {
+  const _tick = songStyleTick.value;
+  const _styleEnabled = songStyleEnabled.value;
   // 歌曲按钮看 hasSongRule（不含歌手规则——歌手规则命中的歌，取歌按钮
   // 必须独立可单独解除）；歌手按钮恒占一位（串空时置灰），保持 index 稳定
   const songBanned = dislikes.hasSongRule(props.song);
   const hasSinger = props.song.singer != null && props.song.singer.length > 0;
   const singerBanned = hasSinger && dislikes.hasSingerRule(props.song.singer != null ? props.song.singer : "");
+  const ids: string[] = [
+    "play-next",
+    "like",
+    "add-queue",
+    "download",
+    "share",
+    "artist",
+  ];
   const names: string[] = [
     "下一首播放",
     liked.value ? "取消收藏" : "收藏到我喜欢",
@@ -133,8 +156,6 @@ const sheetActions = computed((): { names: string[]; colors: (string | null)[]; 
     downloaded.value ? "已在下载列表" : "下载到本地",
     "分享",
     "查看歌手",
-    songBanned ? "取消屏蔽这首歌" : "屏蔽这首歌",
-    singerBanned ? "取消屏蔽该歌手" : "屏蔽该歌手",
   ];
   const colors: (string | null)[] = [
     null,
@@ -143,14 +164,37 @@ const sheetActions = computed((): { names: string[]; colors: (string | null)[]; 
     null,
     null,
     null,
+  ];
+  if (_styleEnabled && isSongStyleEnabled() && isSongEligibleForStyle(props.song) && isSongStyleOfflineSupported()) {
+    const analyzing = isSongStyleAnalyzing(props.song);
+    const styleRec = _tick >= 0 ? getSongStyle(props.song) : null;
+    ids.push("style-analyze");
+    if (analyzing) {
+      names.push("曲风识别中…");
+    } else if (styleRec != null && hasRecognizedStyle(styleRec)) {
+      names.push("重新识别曲风（" + formatSongStyleBadge(styleRec) + "）");
+    } else if (styleRec != null) {
+      names.push("重新识别曲风");
+    } else {
+      names.push("识别曲风");
+    }
+    colors.push(null);
+  }
+  ids.push("ban-song", "ban-singer");
+  names.push(
+    songBanned ? "取消屏蔽这首歌" : "屏蔽这首歌",
+    singerBanned ? "取消屏蔽该歌手" : "屏蔽该歌手",
+  );
+  colors.push(
     songBanned ? themeStore.skin.accent : null,
     singerBanned ? themeStore.skin.accent : null,
-  ];
+  );
   if (props.inHistory) {
+    ids.push("remove-history");
     names.push("从最近播放移除");
     colors.push(null);
   }
-  return { names: names, colors: colors, title: props.song.name + " - " + (props.song.singer != null ? props.song.singer : "") };
+  return { ids: ids, names: names, colors: colors, title: props.song.name + " - " + (props.song.singer != null ? props.song.singer : "") };
 });
 
 function shortName(platform: string): string {
@@ -167,12 +211,13 @@ function toggleLike(): void {
 }
 function openSheet(): void {
   const sheet = sheetActions.value;
+  const ids = sheet.ids.slice();
   qtShowActionSheet({
     title: sheet.title,
     itemList: sheet.names,
     colors: sheet.colors,
   }).then((index: number) => {
-    if (index >= 0) onSheetSelect(index);
+    if (index >= 0 && index < ids.length) onSheetSelect(ids[index]);
   });
 }
 /** 多选态下长按不弹菜单：宿主点行是勾选，弹菜单会打断批量操作 */
@@ -180,20 +225,52 @@ function onLongPress(): void {
   if (props.selecting) return;
   openSheet();
 }
-function onSheetSelect(index: number): void {
-  if (index == 0) {
+function triggerOfflineStyle(song: Song): void {
+  if (!isSongStyleEnabled()) return;
+  if (isSongStyleAnalyzing(song)) {
+    qtShowToast({ title: "正在识别这首歌的曲风，请稍候", icon: "none" });
+    return;
+  }
+  if (!styleModelReadyForAnalysis()) {
+    ensureStyleModelAtStartup();
+    qtShowToast({ title: "曲风模型正在后台下载，完成后可识别", icon: "none" });
+    return;
+  }
+  qtShowToast({ title: "正在后台识别整首曲风…", icon: "none" });
+  analyzeSongStyleOffline(song, { force: true, allowDownload: true }).then((result) => {
+    if (result.ok && result.record != null) {
+      const title = hasRecognizedStyle(result.record)
+        ? "曲风识别完成：" + formatSongStyleBadge(result.record)
+        : "整曲分析完成，曲风特征不明显";
+      qtShowToast({ title, icon: "none" });
+    } else if (result.reason != "cancelled" && result.reason != "preempted") {
+      let msg = "曲风识别失败，请稍后重试";
+      if (result.reason == "model-not-ready") {
+        ensureStyleModelAtStartup();
+        msg = "曲风模型正在后台下载，完成后可识别";
+      } else if (result.reason == "source-unavailable") {
+        msg = "无法获取歌曲音频，暂无法识别";
+      } else if (result.reason == "silent-audio") {
+        msg = "音频能量过低，暂无法识别";
+      }
+      qtShowToast({ title: msg, icon: "none" });
+    }
+  });
+}
+function onSheetSelect(actionId: string): void {
+  if (actionId == "play-next") {
     player.playNext(props.song);
-  } else if (index == 1) {
+  } else if (actionId == "like") {
     toggleLike();
-  } else if (index == 2) {
+  } else if (actionId == "add-queue") {
     player.addToQueue(props.song);
-  } else if (index == 3) {
+  } else if (actionId == "download") {
     if (!downloads.has(props.song)) {
       downloads.download(props.song);
     }
-  } else if (index == 4) {
+  } else if (actionId == "share") {
     shareSong(props.song);
-  } else if (index == 5) {
+  } else if (actionId == "artist") {
     uni.navigateTo({
       url:
         "/pages/artist/index?name=" +
@@ -201,7 +278,9 @@ function onSheetSelect(index: number): void {
         "&platform=" +
         props.song.platform,
     });
-  } else if (index == 6) {
+  } else if (actionId == "style-analyze") {
+    triggerOfflineStyle(props.song);
+  } else if (actionId == "ban-song") {
     const songBanned = dislikes.hasSongRule(props.song);
     if (songBanned) {
       dislikes.unbanSong(props.song);
@@ -211,7 +290,7 @@ function onSheetSelect(index: number): void {
     } else {
       qtShowToast({ title: "这首歌无法按歌名屏蔽", icon: "none" });
     }
-  } else if (index == 7) {
+  } else if (actionId == "ban-singer") {
     const singer = props.song.singer != null ? props.song.singer : "";
     if (singer.length == 0) return;
     if (dislikes.hasSingerRule(singer)) {
@@ -221,9 +300,8 @@ function onSheetSelect(index: number): void {
       dislikes.banSinger(singer);
       qtShowToast({ title: "已屏蔽该歌手", icon: "none" });
     }
-  } else if (index == 8) {
-    player.removeHistory(props.song);
-    qtShowToast({ title: "已从最近播放移除", icon: "none" });
+  } else if (actionId == "remove-history") {
+    emit("removeHistory");
   }
 }
 function shareSong(song: Song): void {

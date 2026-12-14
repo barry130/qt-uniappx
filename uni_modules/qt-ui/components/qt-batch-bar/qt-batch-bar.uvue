@@ -1,16 +1,14 @@
 <template>
-  <!-- column 档（宽屏详情页左栏封面块专用）：竖排两行 —— 全选行 + 下载/收藏/取消三等分。
-       对齐 qt-pc 的 embedded BatchBar：批量操作属于页头封面块，列表顶不另占行；
-       操作要么全收进左栏、要么全留在列表顶，不混搭（m01246）。自然高度，宿主不必定高。 -->
   <view v-if="column" class="qt-batch-bar-col">
     <view class="qt-batch-bar-col-head" data-qt-tv-id="batch-toggle" :style="layout.isTv ? 'height:56px;' : ''" @click="onToggle">
       <QtCheckbox :class="layout.isTv ? 'qt-tv-skip' : ''" :checked="allSelected" size="md" @change="onToggle" />
       <text class="qt-batch-bar-col-label" :style="colLabelStyle" :max-lines="1">{{ label }}</text>
     </view>
+    <QtButton class="qt-batch-bar-col-queue" style="padding:0 6px;" label="加入队列" size="sm" variant="secondary" :disabled="!enabled" data-qt-tv-id="batch-enqueue" @click="onEnqueue" />
     <view class="qt-batch-bar-col-btns">
-      <QtButton class="qt-batch-bar-col-btn" label="下载" size="sm" variant="secondary" :disabled="!enabled" data-qt-tv-id="batch-download" @click="onDownload" />
-      <QtButton class="qt-batch-bar-col-btn qt-batch-bar-col-gap" label="收藏" size="sm" variant="secondary" :disabled="!enabled" data-qt-tv-id="batch-collect" @click="onCollect" />
-      <QtButton class="qt-batch-bar-col-btn qt-batch-bar-col-gap" label="取消" size="sm" variant="ghost" data-qt-tv-id="batch-cancel" @click="onCancel" />
+      <QtButton class="qt-batch-bar-col-btn" style="padding:0;" label="下载" size="sm" variant="secondary" :disabled="!enabled" data-qt-tv-id="batch-download" @click="onDownload" />
+      <QtButton class="qt-batch-bar-col-btn qt-batch-bar-col-gap" style="padding:0;" label="收藏" size="sm" variant="secondary" :disabled="!enabled" data-qt-tv-id="batch-collect" @click="onCollect" />
+      <QtButton class="qt-batch-bar-col-btn qt-batch-bar-col-gap" style="padding:0;" label="取消" size="sm" variant="ghost" data-qt-tv-id="batch-cancel" @click="onCancel" />
     </view>
   </view>
   <view v-else class="qt-batch-bar" :class="sizeClass" :style="layout.isTv ? 'height:76px;' : ''">
@@ -29,9 +27,10 @@
       @click="onToggle"
       >{{ label }}</text
     >
-    <QtButton class="qt-batch-bar-btn" :class="gapClass" label="下载" size="sm" variant="secondary" :disabled="!enabled" data-qt-tv-id="batch-download" @click="onDownload" />
-    <QtButton class="qt-batch-bar-btn" :class="gapClass" label="收藏" size="sm" variant="secondary" :disabled="!enabled" data-qt-tv-id="batch-collect" @click="onCollect" />
-    <QtButton class="qt-batch-bar-btn" :class="gapClass" label="取消" size="sm" variant="ghost" data-qt-tv-id="batch-cancel" @click="onCancel" />
+    <QtButton class="qt-batch-bar-btn" :class="gapClass" :style="actionStyle" label="下载" size="sm" variant="secondary" :disabled="!enabled" data-qt-tv-id="batch-download" @click="onDownload" />
+    <QtButton class="qt-batch-bar-btn" :class="gapClass" :style="actionStyle" label="收藏" size="sm" variant="secondary" :disabled="!enabled" data-qt-tv-id="batch-collect" @click="onCollect" />
+    <QtButton class="qt-batch-bar-btn" :class="gapClass" :style="actionStyle" label="加入队列" size="sm" variant="secondary" :disabled="!enabled" data-qt-tv-id="batch-enqueue" @click="onEnqueue" />
+    <QtButton class="qt-batch-bar-btn" :class="gapClass" :style="actionStyle" label="取消" size="sm" variant="ghost" data-qt-tv-id="batch-cancel" @click="onCancel" />
   </view>
 </template>
 
@@ -41,10 +40,10 @@ import QtCheckbox from "@/uni_modules/qt-ui/components/qt-checkbox/qt-checkbox.u
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
-import { qtFontDual, qtFontPx, qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale";
+import { fontScale, qtFontDual, qtFontPx, qtFontValuePx } from "@/uni_modules/qt-ui/stores/font-scale";
 
 /**
- * 列表批量管理条（批量下载 / 批量收藏 / 全选 / 退出选择）。
+ * 列表批量管理条（批量下载 / 批量收藏 / 加入播放队列 / 全选 / 退出选择）。
  * 对应 PC 的 `qt-pc/src/components/discovery/BatchBar.tsx`，交互逐条对齐：
  * 整批都已在目标歌单里时，再点一次那行歌单就是**批量取消收藏**
  * （没有独立按钮，与单曲红心「点一下加、再点一下取消」一致）。
@@ -57,7 +56,7 @@ import { qtFontDual, qtFontPx, qtFontValuePx } from "@/uni_modules/qt-ui/stores/
  *   `md` = 96rpx / 60px、`lg` = 132rpx / 76px（与 `.list-head` 同值）。
  *   根节点是 `flex:1`，靠它填满宿主行的剩余宽度；放进纵向容器会被 flex-grow
  *   沿竖直方向撑开（flex-basis 为 0，height 会被忽略），这是刻意的取舍。
- * - **column 档（宽屏详情页左栏封面块专用）**：竖排两行 —— 全选行 + 下载/收藏/
+ * - **column 档（宽屏详情页左栏封面块专用）**：全选行、入队行和下载/收藏/
  *   取消三等分行，自然高度、宿主不必定高。宽屏的歌单详情 / 每日推荐把全部操作
  *   （播放全部 / 加入队列 / 批量入口 / 选择态批量条）都收进左栏封面块，列表顶
  *   不再有任何操作条 —— 对齐 qt-pc 的 embedded BatchBar（批量属于页头封面块，
@@ -67,7 +66,7 @@ import { qtFontDual, qtFontPx, qtFontValuePx } from "@/uni_modules/qt-ui/stores/
  *   否则「全选」会把筛选外看不见的歌一起勾上。
  *
  * ## 为什么中间那格是 flex:1
- * 右侧三个按钮必须钉在右边。文案长短一变（「全选」→「已选 12 首」）就会把
+ * 右侧按钮必须钉在右边。文案长短一变（「全选」→「已选 12 首」）就会把
  * 按钮推来推去，页头宽度一变整个标题跟着抖（用户 m09470）—— 所以文案占
  * 剩余空间（flex:1），按钮由 `margin-left` 固定间距，右侧永不动。
  */
@@ -78,13 +77,14 @@ const props = defineProps<{
   total: number;
   /** md：列表页头档（96rpx/60px）；lg：详情页 hero 档（132rpx/76px） */
   size?: "md" | "lg";
-  /** bar：横向管理条（默认，窄屏吸顶操作条用）；column：竖排两行（宽屏左栏封面块用） */
+  /** bar：横向管理条（默认，窄屏吸顶操作条用）；column：竖排（宽屏左栏封面块用） */
   layout?: "bar" | "column";
 }>();
 const emit = defineEmits<{
   (e: "toggle"): void;
   (e: "download"): void;
   (e: "collect"): void;
+  (e: "enqueue"): void;
   (e: "cancel"): void;
 }>();
 
@@ -100,11 +100,16 @@ const sizeClass = computed((): string => {
 });
 const checkClass = computed((): string => (wide.value ? "qt-batch-bar-check-wide" : ""));
 const gapClass = computed((): string => (wide.value ? "qt-batch-bar-gap-wide" : "qt-batch-bar-gap"));
+const shortLabels = computed((): boolean => layout.isTv || fontScale.scale > 1.15);
+const actionStyle = computed((): string => wide.value ? "padding:0 8px;" : shortLabels.value ? "padding:0 8rpx;" : "padding:0 12rpx;");
 
-/** 数量为 0 时「下载 / 收藏」没有作用对象，淡出且不响应（取消始终可用） */
+/** 数量为 0 时批量操作淡出且不响应（取消始终可用） */
 const enabled = computed((): boolean => props.count > 0);
 const allSelected = computed((): boolean => props.count > 0 && props.total > 0 && props.count == props.total);
-const label = computed((): string => (props.count > 0 ? "已选 " + props.count + " 首" : "全选"));
+const label = computed((): string => {
+  if (props.count == 0) return "全选";
+  return "已选 " + props.count + (shortLabels.value && props.count >= 100 ? "" : " 首");
+});
 
 const countStyle = computed((): string => {
   const fs = size.value == "lg" ? 28 : 26;
@@ -127,6 +132,10 @@ function onDownload(): void {
 function onCollect(): void {
   if (!enabled.value) return;
   emit("collect");
+}
+function onEnqueue(): void {
+  if (!enabled.value) return;
+  emit("enqueue");
 }
 function onCancel(): void {
   emit("cancel");
@@ -158,13 +167,14 @@ function onCancel(): void {
 }
 
 .qt-batch-bar-btn { flex-shrink: 0; }
-.qt-batch-bar-gap { margin-left: 12rpx; }
+.qt-batch-bar-gap { margin-left: 8rpx; }
 .qt-batch-bar-gap-wide { margin-left: 8px; }
 
-/* column 档（宽屏详情页左栏封面块）：竖排两行、自然高度，宿主不用定高 */
+/* column 档（宽屏详情页左栏封面块）：自然高度，宿主不用定高 */
 .qt-batch-bar-col { flex-direction: column; align-self: stretch; }
 .qt-batch-bar-col-head { height: 40px; flex-direction: row; align-items: center; }
 .qt-batch-bar-col-label { margin-left: 10px; font-size: 14px; }
+.qt-batch-bar-col-queue { margin-top: 8px; align-self: stretch; }
 .qt-batch-bar-col-btns { margin-top: 10px; flex-direction: row; align-self: stretch; }
 .qt-batch-bar-col-btn { flex: 1; }
 .qt-batch-bar-col-gap { margin-left: 8px; }

@@ -5,17 +5,17 @@ import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import { compile } from '@vue/compiler-dom';
 import * as Vue from 'vue';
-import { lyricFocusAt, lyricTextFocusStyle } from '../uni_modules/qt-ui/composables/lyric-presentation.ts';
+import { lyricCompanionSize, lyricFocusAt, lyricTextFocusStyle } from '../uni_modules/qt-ui/composables/lyric-presentation.ts';
 const source = readFileSync(new URL('../pages/player/index.uvue', import.meta.url), 'utf8');
 const names = ['lyricLineMetrics', 'computeLyricOpacity', 'lineOpacityStyle', 'lyricScrollValue',
   'lyricTargetFromScrollTop', 'setLyricScrollTop', 'onLyricUserScroll', 'measureLyricCenter', 'measureLyricLineHeights',
   'lyricBlurPx', 'lrcStyle', 'lrcRomaStyle', 'lrcTrStyle', 'isKaraokeLine', 'karaokeWordStyle',
   'karaokeLitStyle', 'karaokeFillStyle', 'karaokeText', 'hasRoma', 'hasTr', 'subtitlePrimaryText', 'format', 'onLyricScrollTouchStart'];
 const fonts = source.match(/^const (?:WIDE_LYRIC_FONT|PORTRAIT_LYRIC_FONT) = .+;$/gm);
-const karaokeFont = source.match(/const karaokeFontSize = computed\([^]*?\n\}\);/);
+const lyricFonts = source.match(/const lyricFonts = computed\([^]*?\n\}\);/);
 assert.equal(fonts?.length, 2);
-assert.ok(karaokeFont);
-const code = stripTypeScriptTypes(fonts.join('\n') + '\n' + karaokeFont[0] + '\n' + names.map(name => {
+assert.ok(lyricFonts);
+const code = stripTypeScriptTypes(fonts.join('\n') + '\n' + lyricFonts[0] + '\n' + names.map(name => {
   const match = source.match(new RegExp('function ' + name + '\\([^]*?\\n\\}'));
   assert.ok(match, name);
   return match[0];
@@ -30,6 +30,7 @@ function setup(wide = false) {
   const context = vm.createContext({
     qtPerformance:{reduceMotion:false,expensiveEffects:true}, Date: { now: () => now }, Math, Number, lyricFocusAt, lyricTextFocusStyle,
     computed: fn => ({ get value() { return fn(); } }), fontScale: { scale: 1 },
+    lyricCompanionSize, qtFontValuePx: base => Math.max(20, base * context.fontScale.scale * 1.2),
     // 用户歌词字号倍率（stores/lyric-size.ts）：播放页三个渲染口径都读它，
     // 默认 1 才能保证与历史字号完全一致（下面的五档 fontScale 用例就是这个前提）
     lyricSize: { scale: 1 },
@@ -37,16 +38,16 @@ function setup(wide = false) {
     theme: { skin: { mediaText: '#ffffff', mediaControl: '#202020' } },
     playingStyle: { style: "classic" }, galleryLyrics: box(false), immersiveLyrics: box(false),
     showLyric: box(true), portraitLyricStyle: box('height:600px;'), lyricPadStyle: box('300px;'),
-    lyricScrollAnimated: box(false), activeLyric: box(3), karaokeWordIndex: box(1), karaokeFillPct: box(50),
+    lyricScrollAnimated: box(true), activeLyric: box(3), karaokeWordIndex: box(1), karaokeFillPct: box(50),
     touchFromLyricScroll: false, toggleLyric() {}, onLyricBackgroundTap() {}, copyLyric() {}, onLyricLineTap() {}, qtFontDual: () => '',
     layout: { isWide: wide }, lyricUnit: 0.5, pageAlive: true, pageVisible: box(true), lyricLoadGeneration: 0, lyricLinesKey: box('fixture'),
     tv: { enabled: false }, tvLyricBrowsing: box(false),
-    podcastCues: box([]), subtitleDisplayMode: box('bilingual'), subtitleBrowsing: box(false),
+    podcastCues: box([]), playingPodcast: box(false), subtitleDisplayMode: box('bilingual'), subtitleBrowsing: box(false),
     lyricLines: box(Array.from({ length: 20 }, (_, i) => ({ text: 'line ' + i, time: i * 3 }))),
     lyricViewportHeightPx: box(600), lyricPadPx: box(300), lyricPadRpx: box(600),
     lyricLineHeightsPx: box(Array(20).fill(50)), lyricLineOpacity: box([]), lyricLineBlur: box([]),
     lyricActualScrollTop: 0, lyricOpacityTimer: null, lyricOpacityLastAt: 0,
-    lyricProgrammaticUntil: 0, lyricLastTarget: 0, lyricScrollTop: box(0),
+    lyricProgrammaticUntil: 0, lyricLastTarget: 0, lyricScrollTop: box(0), lyricCenterSeq: 0, lyricScrollPending: false,
     lyricTouchAt: 0, lyricUserScrollAt: 0, lyricTimesVisible: box(false), lyricTargetIndex: box(-1),
     lyricTimesTimer: null, lyricVisible: box(true), lyricSeekable: box(true), lyricCenterRetry: 0, lyricCenterTimer: null,
     LYRIC_CENTER_MAX_RETRY: 4, qtRpx: () => 0.5, qtDiag() {},
@@ -120,6 +121,23 @@ layout.c.measureLyricCenter();
 layout.flushTicks();
 assert.equal(layout.updates(), 1);
 console.log('✓ 留白布局提交后才定位，离开页面后不再测量');
+
+const delayed = setup();
+const centerQueries = [];
+delayed.c.uni.createSelectorQuery = () => ({
+  select() { return this; }, boundingClientRect(callback) { centerQueries.push(callback); return this; }, exec() {},
+});
+delayed.c.measureLyricCenter();
+delayed.c.measureLyricCenter();
+centerQueries[1]({ height: 240 });
+centerQueries[0]({ height: 600 });
+delayed.flushTicks();
+assert.equal(delayed.c.lyricPadPx.value, 120, 'the old portrait measurement cannot replace the new landscape viewport');
+assert.equal(delayed.updates(), 1);
+delayed.c.setLyricScrollTop(0);
+delayed.c.setLyricScrollTop(825);
+delayed.flushTicks();
+assert.equal(delayed.c.lyricScrollTop.value, 825, 'a delayed resend must not overwrite a newer scroll command');
 console.log('歌词视口回归检查通过（6 组）');
 
 const hidden = setup();
@@ -242,26 +260,45 @@ for (const wide of [false, true]) {
   }
   // 用户自选歌词字号（stores/lyric-size.ts，2026-11-14）：主行 / 逐字 / 译文 / 罗马音
   // 四个渲染口径必须同乘一个倍率，且与全局 fontScale 相乘而不是互相覆盖。
-  for (const size of [0.7, 1, 1.2, 1.3]) {
-    for (const fontScale of [1, 1.5]) {
-      v.c.lyricSize.scale = size;
-      v.c.fontScale.scale = fontScale;
-      rows = classNodes(v.render(), 'lyric-line');
-      const mainBase = wide ? 27 * 0.7 : 44;
-      const main = Math.round(mainBase * fontScale * size) + (wide ? 'px' : 'rpx');
-      assert.equal(paint(classNodes(rows[4], 'lrc')[0])['font-size'], main,
-        'user lyric size multiplies with the global font scale on main lines');
-      for (const word of classNodes(rows[3], 'lrc-karaoke-word')) {
-        assert.equal(paint(word)['font-size'], main, 'karaoke words share the main line size calculation');
+  for (const gallery of [false, true]) {
+    v.c.galleryLyrics.value = gallery;
+    for (const size of [0.7, 1, 1.2, 1.3]) {
+      for (const fontScale of [0.85, 1, 1.15, 1.5]) {
+        v.c.lyricSize.scale = size;
+        v.c.fontScale.scale = fontScale;
+        rows = classNodes(v.render(), 'lyric-line');
+        const mainBase = wide ? (gallery ? 24 : 27 * 0.7) : 44;
+        const main = Math.round(mainBase * fontScale * size);
+        const unit = wide ? 'px' : 'rpx';
+        assert.equal(paint(classNodes(rows[4], 'lrc')[0])['font-size'], main + unit);
+        for (const word of classNodes(rows[3], 'lrc-karaoke-word')) {
+          assert.equal(paint(word)['font-size'], main + unit, 'karaoke words share the main line size calculation');
+        }
+        for (const row of [rows[3], rows[4]]) {
+          const translation = paint(classNodes(row, 'lrc-tr')[0])['font-size'];
+          const romanization = paint(classNodes(row, 'lrc-roma')[0])['font-size'];
+          assert.equal(translation.replace(/[\d.]/g, ''), unit);
+          assert.equal(romanization.replace(/[\d.]/g, ''), unit);
+          assert.ok(parseFloat(translation) <= main * 0.79 && parseFloat(romanization) <= parseFloat(translation));
+          assert.ok(parseFloat(romanization) >= main * 0.64);
+          if (size === 1 && fontScale === 1) {
+            assert.ok(Math.abs(parseFloat(translation) - main * 0.7) < 0.1);
+            assert.ok(Math.abs(parseFloat(romanization) - main * 0.65) < 0.1);
+          }
+        }
       }
-      const subBase = wide ? 27 - 12 : 44 - 12;
-      const sub = Math.round(subBase * (wide ? 0.7 : 1) * fontScale * size) + (wide ? 'px' : 'rpx');
-      assert.equal(paint(classNodes(rows[3], 'lrc-tr')[0])['font-size'], sub,
-        'translation follows the same user size factor');
-      assert.equal(paint(classNodes(rows[3], 'lrc-roma')[0])['font-size'], sub,
-        'romanization follows the same user size factor');
     }
+    v.c.fontScale.tv = true;
+    v.c.lyricSize.scale = 0.7;
+    v.c.fontScale.scale = 0.85;
+    rows = classNodes(v.render(), 'lyric-line');
+    const tvMain = paint(classNodes(rows[3], 'lrc-karaoke-word')[0])['font-size'];
+    const tvSub = paint(classNodes(rows[3], 'lrc-tr')[0])['font-size'];
+    assert.match(tvMain, /^\d+px$/);
+    assert.ok(parseFloat(tvSub) >= 20 && parseFloat(tvSub) < parseFloat(tvMain));
+    v.c.fontScale.tv = false;
   }
+  v.c.galleryLyrics.value = false;
   v.c.lyricSize.scale = 1;
   v.c.fontScale.scale = 1;
   v.advance(80);
@@ -293,8 +330,11 @@ assert.equal(progressTemplates?.length, 2);
 const controlRender = template => new Function('Vue', compile(template, { mode: 'function', isCustomElement: () => true }).code)(Vue);
 const renderSizeControls = controlRender(sizeControls);
 const renderProgress = progressTemplates.map(controlRender);
-const gestureNames = ['cancelTvSeek', 'applyLyricSize', 'nudgeLyricSize', 'resetLyricSize', 'updateLyricScroll',
-  'resumeSubtitleFollowing', 'hideLyricTimes',
+const followTemplates = source.match(/<view v-if="showLyricNavigation"[^]*?<\/view>/g);
+assert.equal(followTemplates?.length, 2);
+const renderFollow = followTemplates.map(controlRender);
+const gestureNames = ['cancelTvSeek', 'applyLyricSize', 'nudgeLyricSize', 'resetLyricSize', 'updateLyricScroll', 'applyLyricLines',
+  'resumeSubtitleFollowing', 'hideLyricTimes', 'refreshLyricGeometry', 'playLyricTarget', 'seekToLine',
   'applyLyricPreview', 'previewBySeconds', 'progPct', 'progFromClientX', 'progTrackWidth',
   'progTrackLeft', 'progThumbLeft', 'onProgTouchStart', 'onProgTouchMove', 'onProgTouchEnd', 'onProgTouchCancel'];
 const gestureCode = stripTypeScriptTypes(gestureNames.map(name => {
@@ -320,6 +360,7 @@ function sizeSeekFixture(wide) {
     player: { duration: 223, progress: 148.4, seek(seconds) { this.progress = seconds; seeks.push(seconds); } },
     dragging: { value: false }, dragValue: { value: 148.4 }, lyricPreviewAt: 0, touchFromProg: false,
     lyricMeasureSeq: 0, lyricMeasureRetry: 0, lyricMeasureTimer: null, LYRIC_MEASURE_MAX_RETRY: 4,
+    loadedKey: 'fixture', endTvLyricBrowsing() {},
     lyricScrollPending: false, lyricOffsetSec: () => 0, stepKaraoke() {}, resetKaraoke() { karaokeResets.push(c.lyricSize.scale); },
     stopDiscSpin() {}, syncDiscSpin() {}, refreshProgFallback() {},
     measureProgTrack() { c.progWidth.value = 223; },
@@ -342,7 +383,7 @@ function sizeSeekFixture(wide) {
         // Deliberately independent, synthetic host geometry: increasing the font can wrap rows.
         const height = c.lyricSize.scale === 0.7 ? 52.25 : c.lyricSize.scale === 0.8 ? 56.25
           : c.lyricSize.scale === 0.9 ? 58.25 : c.lyricSize.scale === 1 ? 60.25 : 88.25;
-        measurements.push({ deliver: () => this.callback(Array.from({ length: 37 }, () => ({ height }))) });
+        measurements.push({ deliver: heights => this.callback(Array.from({ length: 37 }, (_, index) => ({ height: heights?.[index] ?? height }))) });
       },
     }),
   };
@@ -356,7 +397,9 @@ function sizeSeekFixture(wide) {
   c.activeLyric.value = 27;
   c.lyricScrollTop.value = 1436.875;
   v.event(1436.875);
-  vm.runInContext(gestureCode + '\n' + stripTypeScriptTypes(geometryWiring[0]), c);
+  const navigation = source.match(/const showLyricNavigation = [^]*?(?=function playLyricTarget)/)[0];
+  Object.assign(c, { format: seconds => String(seconds), wideLyricToolsStyle:'', compactLyricToolsStyle:'' });
+  vm.runInContext(gestureCode + '\n' + stripTypeScriptTypes(geometryWiring[0] + '\n' + navigation.replaceAll('const ', 'var ')), c);
   const ctx = new Proxy(c, { get(target, key) {
     const value = target[key];
     return value != null && typeof value === 'object' && 'value' in value ? value.value : value;
@@ -364,6 +407,7 @@ function sizeSeekFixture(wide) {
   return {
     ...v, measurements, seeks, karaokeResets,
     buttons: () => classNodes(renderSizeControls(ctx, []), 'offset-step'),
+    navigation: () => renderFollow[wide ? 0 : 1](ctx, []),
     progress: () => renderProgress[wide ? 0 : 1](ctx, []),
     async settleScroll() {
       // Drain the query/centering flush and the existing same-value 1px resend tick.
@@ -377,6 +421,76 @@ function sizeSeekFixture(wide) {
     dispose() { stops.forEach(stop => stop()); },
   };
 }
+for (const wide of [false, true]) {
+  const fixture = sizeSeekFixture(wide);
+  try {
+    const context = fixture.c;
+    context.activeLyric.value = 0;
+    context.lyricActualScrollTop = 0;
+    context.lyricScrollTop.value = 0;
+    const bilingual = context.lyricLines.value.map(line => ({ ...line, romanization: 'luo ma yin' }));
+    context.applyLyricLines(bilingual);
+    assert.equal(context.activeLyric.value, 27, 'first paint uses current playback time, even if paused');
+    await Vue.nextTick();
+    const heights = Array.from({ length: 37 }, (_, index) => index % 2 === 0 ? 64 : 104);
+    while (fixture.measurements.length) fixture.measurements.shift().deliver(heights);
+    await fixture.settleScroll();
+    assert.equal(fixture.render().props['scroll-top'], 2300, '14 short rows, 13 tall rows and half of the active row');
+    assert.equal(fixture.render().props['scroll-with-animation'], false, 'do not animate from the first row');
+    context.player.progress = 152;
+    context.updateLyricScroll(false);
+    assert.equal(fixture.render().props['scroll-with-animation'], true, 'normal line changes stay smooth');
+    await fixture.settleScroll();
+    context.player.progress = 0;
+    context.updateLyricScroll(false);
+    assert.equal(fixture.render().props['scroll-with-animation'], false);
+    await fixture.settleScroll();
+    assert.equal(fixture.render().props['scroll-top'], 32);
+    context.player.progress = 200;
+    context.updateLyricScroll(false);
+    assert.equal(fixture.render().props['scroll-with-animation'], false, 'late playback sync jumps across screens immediately');
+    await fixture.settleScroll();
+    assert.equal(fixture.render().props['scroll-top'], 3056);
+    fixture.advance(1200);
+    fixture.render().props.onTouchstart();
+    fixture.event(500);
+    context.player.progress = 0;
+    context.updateLyricScroll(true);
+    assert.equal(context.lyricTimesVisible.value, true);
+    assert.equal(context.lyricScrollTop.value, 3056, 'remeasure does not interrupt manual browsing');
+    fixture.advance(4000);
+    fixture.flushTimers();
+    await Vue.nextTick();
+    assert.equal(context.lyricTimesVisible.value, false);
+    assert.equal(context.lyricScrollTop.value, 32, 'resume immediately even without a playback tick');
+    assert.equal(fixture.render().props['scroll-with-animation'], false);
+    await fixture.settleScroll();
+    fixture.advance(1200);
+    fixture.render().props.onTouchstart();
+    fixture.event(1010);
+    const follow = fixture.navigation().children[0];
+    assert.equal(follow.props.label, '回到当前行');
+    context.player.progress = 200;
+    follow.props.onClick();
+    await fixture.settleScroll();
+    assert.equal(context.lyricTimesVisible.value, false);
+    assert.equal(context.lyricScrollTop.value, 3056);
+    assert.equal(fixture.seeks.length, 0);
+    fixture.event(1200);
+    assert.equal(context.lyricTimesVisible.value, false, 'inertial scroll cannot resume browsing');
+    fixture.advance(1200);
+    fixture.render().props.onTouchstart();
+    fixture.event(1020);
+    context.lyricOffsetSec = () => 1.5;
+    const target = context.lyricLines.value[context.lyricTargetIndex.value].time + 1.5;
+    const jump = fixture.navigation().children[1];
+    assert.equal(jump.props.label, '跳至 ' + target);
+    jump.props.onClick();
+    jump.props.onClick();
+    assert.deepEqual(fixture.seeks, [target]);
+  } finally { fixture.dispose(); }
+}
+console.log('✓ 宽窄双行歌词首帧、跨屏跳播、进度晚到直接居中，正常跟随保留动画');
 for (const wide of [false, true]) {
   const v = sizeSeekFixture(wide);
   try {

@@ -34,7 +34,9 @@ export function controlFixture({ kind = 'daily' } = {}) {
     useQtLayout: () => ({ isWide: false }), useThemeStore: () => ({ skin: { iconMuted: '#666' } }),
     readSourceAuthEntries: () => env.state.loggedIn ? ['wyy', 'kg'].map(source => ({ source, account: { user: { id: env.state.accountId, nickname: env.state.nickname } } })) : [],
     readSourceAuthTogglesFor: () => ({ useMeta: env.state.useMeta, usePlay: env.state.usePlay }),
-    SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed', SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: 'qt-source-policy-changed',
+    canShowServerRecommend: () => false,
+    canUseServerRecommend: () => false,
+    SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed', SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: 'qt-source-policy-changed', SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
     qtActionSheetState: sheet.qtActionSheetState, qtActionSheetCancel: sheet.qtActionSheetCancel,
     qtShowActionSheet: options => { shown.push(plain(options)); return sheet.qtShowActionSheet(options); },
     qtShowToast: options => toasts.push(options),
@@ -60,12 +62,13 @@ async function dailyPageFixture() {
     'load', 'generate', 'result', 'loading', 'errorText', 'progressText', 'songs', 'disposeRecommendationPage',
   ], {
     ...host.timers, ...core.choice, ...core.service, ...core.auth, ref, computed, watch: noop, uni: core.uni,
-    SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: core.policy.SOURCE_POLICY_CHANGED_EVENT,
+    SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: core.policy.SOURCE_POLICY_CHANGED_EVENT, SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
     onMounted: fn => hooks.mounted.push(fn), onBeforeUnmount: fn => hooks.dispose.push(fn), onUnmounted: fn => hooks.dispose.push(fn), onUnload: fn => hooks.dispose.push(fn),
     usePlayerStore: () => ({ history: [], likedSongs: [], localPlaylists: [], savedPlaylists: [], pickerPlaylists: () => [], play: noop, playSingle: noop }),
     useThemeStore: () => ({ skin: {} }), useQtLayout: () => layout, qtContentWidth: () => 360,
     detailLayoutMetrics: () => ({ split: false, asideWidthPx: 0, listWidthPx: 360, coverSizePx: 112 }), qtRpx: value => value / 2,
     fontScale: { scale: 1 }, qtFontPx: () => '', qtFontDual: () => '', platformShort: source => source, platformColor: () => '#000', isQtAdmin: () => false,
+    canShowServerRecommend: () => false, canUseServerRecommend: () => false, setActivePlayAttribution: noop,
     useSongSheet: () => ({ sheetVisible: ref(false), sheetActions: ref([]), openSheet: noop, onSheetSelect: noop, sheetTitle: ref('') }),
     useTrackSearch: get => ({ query: ref(''), visible: computed(get), filtering: ref(false), onInput: noop, clear: noop }),
     useBatchSelect: () => ({ selecting: ref(false), count: ref(0), enter: noop, exit: noop, isSelected: () => false, toggle: noop, toggleAll: noop, keys: ref([]) }),
@@ -200,7 +203,7 @@ export async function runSourceControlChecks() {
     assert.equal(b.calls.length, 0); b.dispose();
   });
   await check('SC-15 QtOption business trigger and the existing global sheet, not a copied sheet shell (supplementary)', () => {
-    const source = readProduction(CONTROL), template = source.match(/<template>([\s\S]*?)<\/template>/)[1];
+    const source = readProduction(CONTROL), template = source.slice(source.indexOf('<template>'), source.indexOf('<script'));
     assert.match(template, /<QtOption\b[^>]*@select="open"/); assert.doesNotMatch(source, /<QtSheet\b|<qt-sheet\b|<QtActionSheetHost\b|<qt-action-sheet-host\b/);
     assert.match(template, /<QtButton\b[^>]*label="管理"[^>]*@click="openSourceManagement"/);
     assert.match(source, /from "@\/services\/action-sheet"/);

@@ -11,8 +11,8 @@ export const QT_MINI_PLAYER_MODES: { id: QtMiniPlayerMode; name: string; descrip
 const STORAGE_KEY = "qt-mini-player-mode";
 
 export function qtNormalizeMiniPlayerMode(value: string): QtMiniPlayerMode {
-  if (value == "ball" || value == "bar" || value == "docked") return value;
-  return "expandable";
+  if (value == "ball" || value == "bar" || value == "expandable") return value;
+  return "docked";
 }
 
 // UI preference, shared by every page instance; restore before the first render.
@@ -20,7 +20,7 @@ function readMode(): QtMiniPlayerMode {
   try {
     return qtNormalizeMiniPlayerMode(uni.getStorageSync(STORAGE_KEY) as string);
   } catch (_) {
-    return "expandable";
+    return "docked";
   }
 }
 const state = reactive({ mode: readMode() });

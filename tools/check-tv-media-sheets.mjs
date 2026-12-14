@@ -343,7 +343,7 @@ async function sourceCase() {
     if (name === 'sourceRegistry') return registryData;
     if (name === 'getSourceQualities') return { mode:'platform', qualities:[], aliases:{} };
   } });
-  const b = await mediaFixture({ width:480, height:360, initialStorage:{ 'source.platformPolicy.v1':JSON.stringify({ version:1, enabled:['wyy','qq'], order:['qq','wyy'] }) },
+  const b = await mediaFixture({ width:480, height:360, initialStorage:{ 'source.platformPolicy.v1':JSON.stringify({ version:1, enabled:['wyy','qq'], order:['qq','wyy'], known:['wyy','qq','kg'] }) },
     boundaryOverrides:{ 'uni_modules/qt-app-native':native.sdk, 'uni_modules/qt-js-engine':native.sdk } });
   try {
     installCompilerBoundary(b);
@@ -385,8 +385,10 @@ async function sourceCase() {
     assert.equal(b.byClass('qo-selected').length, 0, 'invalid IDs mean no selected source or quality');
     await b.remote('back'); assert.deepEqual(events, [['visible', false]], 'Back closes only the highest source Sheet and emits no source/quality command');
     events.length = 0; props.local = true; props.fileText = 'FLAC 44.1kHz'; await b.flush(); await b.clock.runTimers(32);
-    assert.ok(b.option('本地文件')); assert.equal(b.option('包侧QQ音乐').props.onClick != null, true);
-    await b.dispatch(b.option('包侧QQ音乐')); assert.deepEqual(events, [], 'local-file capability still disables source switching');
+    assert.ok(b.option('本地文件'));
+    assert.equal(b.byClass('qo').length, 1, 'local files expose only the file option without online sources or qualities');
+    await b.dispatch(b.option('本地文件')); assert.deepEqual(events, [['visible', false]], 'selecting the file only closes the sheet');
+    events.length = 0;
     props.local = false; props.podcast = true; await b.flush(); await b.clock.runTimers(32);
     assert.equal(b.byClass('pso-list').length, 1); assert.ok(b.option('播客音频'));
     tvFonts(b, ['pso-note']);
@@ -459,12 +461,14 @@ defineProps<{ mixes: LocalMix[]; cardWidth: number; contentWidth: number }>();
     assert.equal(walk(panel).filter(node => node.tag === 'scroll-view').length, 1, 'song rows have a single native document below the fixed heading');
     b.fonts.fontScale.setTier('normal'); await b.flush(); assert.equal(b.css(row).height,'76px','same-mounted standard TV font returns to the shared76px row');
     b.fonts.fontScale.setTier('huge'); await b.flush();
+    player.queue = [{ ...songs[9], url:localItems[8].uri }];
     await b.focus(row); await b.remote('menu'); await b.remote('ok',1); assert.equal(player.playbackRevision(),before);
     await b.remote('ok'); assert.equal(player.playbackRevision(),before+1,'one public native song activation requests real report playback once'); assert.equal(player.current.id,'mix-2'); assert.equal(player.current.url,'content://owned-audio/mix-2');
-    assert.deepEqual(plain(player.queue.map(song=>song.id)),['mix-1','mix-2','mix-3','mix-4','mix-5'],'real report player skips missing local URI but retains original remaining order');
+    assert.deepEqual(plain(player.queue.map(song=>song.id)),['mix-9','mix-2'],'one song appends to the existing queue without adding other mix entries');
     const pushed=b.nativeCalls.filter(call=>call.name==='audioSetPlaylist').at(-1); assert.ok(pushed, 'real timeline native calls=' + b.nativeCalls.map(call=>call.name).join(',') + '; public errors=' + JSON.stringify(plain(b.toastCalls))); assert.equal(pushed.args[1],1,'native timeline start index follows the exact selected song after original URI restoration/filtering');
     assert.equal(plain(pushed.args[0])[1].uri,'content://owned-audio/mix-2'); assert.equal(b.byClass('local-mix-sheet').length,0,'original song activation closes the drawer');
     await b.focus(b.byClass('local-mix-card')[0]); await b.remote('ok'); await b.focus(b.byClass('local-mix-play-all')[0]); await b.remote('ok'); assert.equal(player.current.id,'mix-1','original play-all starts at the first actually playable URI'); assert.equal(player.playbackRevision(),before+2);
+    assert.deepEqual(plain(player.queue.map(song=>song.id)),['mix-1','mix-2','mix-3','mix-4','mix-5'],'play all replaces the queue and skips missing local files');
     await b.focus(b.byClass('local-mix-card')[0]); await b.remote('ok'); await b.remote('back'); assert.equal(b.byClass('local-mix-sheet').length,0); assert.equal(player.playbackRevision(),before+2,'Back closes the drawer without activating a song'); assert.equal(b.tv.qtTvHasModal(),false);
     await b.focus(b.byClass('local-mix-card')[0]); await b.remote('ok'); b.tv.qtSetTvMode('touch'); b.setWindow({windowWidth:390,windowHeight:844}); await b.clock.runTimers(1000);
     assert.equal(b.css(b.byClass('local-mix-mask')[0])['flex-direction'],undefined,'same-mounted phone restores original bottom drawer placement'); assert.equal(b.css(b.byClass('local-mix-song-row')[0]).height,undefined,'phone drops the TV inline height and restores the original116rpx row class'); assert.equal(hasClass(b.byClass('local-mix-song-row')[0],'local-mix-song-row-wide'),false); assert.equal(hasClass(b.byClass('local-mix-song-list')[0],'qt-tv-scroll'),false);
