@@ -257,6 +257,7 @@ public final class QtIOSAudio: NSObject {
     private func load(_ selected: Int, _ start: Double, _ autoPlay: Bool, naturalEnd: Bool) {
         guard !remoteOwned, selected >= 0, selected < items.count else { return }
         retireItem()
+        QtIOSAudioDSP.shared.markAnalysisDiscontinuity()
         index = selected
         loadedID = items[selected].mediaId
         pendingPosition = start
@@ -474,14 +475,14 @@ public final class QtIOSAudio: NSObject {
 
     private func syncDspTap() {
         guard !remoteOwned, ready, let item = player.currentItem else { return }
-        if QtIOSAudioDSP.shared.isAnyEffectActive() {
+        if QtIOSAudioDSP.shared.isTapNeeded() {
             guard !dspInstalled else { return }
             dspInstalled = true
             let requestEpoch = epoch
             QtIOSAudioDSP.install(item, { [weak self, weak item] in
                 guard let self = self, let item = item else { return false }
                 return !self.remoteOwned && self.epoch == requestEpoch && self.player.currentItem === item
-                    && self.dspInstalled && QtIOSAudioDSP.shared.isAnyEffectActive()
+                    && self.dspInstalled && QtIOSAudioDSP.shared.isTapNeeded()
             }, { [weak self] supported in
                 self?.dspSupported = supported
                 if !supported { self?.dspInstalled = false }
@@ -589,6 +590,7 @@ public final class QtIOSAudio: NSObject {
             intending = false
             interrupted = false
             cancelStallWatchdog()
+            QtIOSAudioDSP.shared.markAnalysisDiscontinuity()
             player.pause()
             publishPlaying(false)
             publishNowPlaying()
@@ -606,6 +608,7 @@ public final class QtIOSAudio: NSObject {
         intending = false
         interrupted = false
         cancelStallWatchdog()
+        QtIOSAudioDSP.shared.markAnalysisDiscontinuity()
         retireItem()
         cancelPending()
         pendingPosition = 0
@@ -631,6 +634,7 @@ public final class QtIOSAudio: NSObject {
             }
             pendingPosition = duration() > 0 ? min(target, duration()) : target
             guard player.currentItem != nil, ready else { return }
+            QtIOSAudioDSP.shared.markAnalysisDiscontinuity()
             let requestEpoch = epoch
             player.seek(to: CMTime(seconds: pendingPosition, preferredTimescale: 600),
                         toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
@@ -819,6 +823,14 @@ public final class QtIOSAudio: NSObject {
             let start = self.position()
             let autoPlay = self.intending
             self.load(max(0, self.index), start, autoPlay, naturalEnd: false)
+        })
+        systemObservers.append(center.addObserver(
+            forName: Notification.Name("qt.playback.style.tap"), object: nil, queue: .main
+        ) { [weak self] note in
+            guard let active = note.userInfo?["active"] as? Bool,
+                  let sessionID = note.userInfo?["sessionID"] as? NSNumber else { return }
+            QtIOSAudioDSP.shared.setAnalysisActive(active, sessionID: sessionID.uint64Value)
+            self?.syncDspTap()
         })
     }
 
@@ -1088,6 +1100,27 @@ public final class QtIOSAudio: NSObject {
     }
 
     public func cacheSize() -> String { mainValue { String(cache.values.reduce(Int64(0)) { $0 + $1.bytes }) } }
+
+    public func cachedTrackPath(_ mediaID: String) -> String {
+        guard !mediaID.isEmpty else { return "" }
+        return mainValue {
+            var bestKey = ""
+            var bestTouched = -1.0
+            for (key, entry) in cache {
+                if key != mediaID && entry.mediaId != mediaID && identityForURI(key) != mediaID { continue }
+                guard safeCacheFile(entry.file), entry.bytes > 0 else { continue }
+                let url = cacheDirectory.appendingPathComponent(entry.file)
+                guard let attrs = try? files.attributesOfItem(atPath: url.path),
+                      let size = attrs[.size] as? NSNumber, size.int64Value == entry.bytes else { continue }
+                if entry.touched >= bestTouched {
+                    bestTouched = entry.touched
+                    bestKey = key
+                }
+            }
+            guard !bestKey.isEmpty, let entry = cache[bestKey] else { return "" }
+            return cacheDirectory.appendingPathComponent(entry.file).path
+        }
+    }
 
     private func removeCached(_ mediaID: String) -> Bool {
         guard let entry = cache[mediaID] else { return true }

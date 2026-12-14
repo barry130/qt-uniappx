@@ -22,6 +22,7 @@ function storage(initial = "") {
 }
 class UTSJSONObject {
   constructor(value = {}) { Object.assign(this, value); }
+  set(key, value) { this[key] = value; }
   get(key) { return this[key] ?? null; }
   getString(key) { return this.get(key); }
   getNumber(key) { return this.get(key); }
@@ -55,6 +56,43 @@ await check("default/all-off, ordering, absent IDs and new platforms keep distin
   assert.deepEqual(plain(api.orderedSourceIds(["wyy", "new"])), []);
   assert.equal(api.sourceEnabled("local"), true);
   assert.equal(api.sourceEnabled("podcast"), true);
+});
+await check("legacy preferences enable a first-seen platform once and retain manual disabled choices after reload", () => {
+  const { api, read: saved } = storage(JSON.stringify({
+    version: 1, enabled: ["qq", "absent"], order: ["kw", "qq", "wyy", "absent"],
+  }));
+  const catalog = ["wyy", "qq", "kw", "bodian"];
+  assert.equal(api.reconcileSourcePolicyCatalog(catalog), true);
+  assert.deepEqual(plain(api.sourcePolicySnapshot().enabled), ["qq", "absent", "bodian"]);
+  assert.equal(api.sourceEnabled("wyy"), false);
+  assert.equal(api.reconcileSourcePolicyCatalog(catalog), false);
+  api.toggleSource("bodian", catalog);
+  const restored = storage(saved()).api;
+  assert.equal(restored.reconcileSourcePolicyCatalog(["qq", "bodian"]), false);
+  assert.equal(restored.sourceEnabled("bodian"), false);
+  assert.equal(restored.sourceEnabled("wyy"), false);
+  assert.ok(restored.sourcePolicySnapshot().known.includes("absent"));
+});
+await check("new platform defaults keep untouched, all-off, broken, unsupported and unwritable policies distinct", () => {
+  const untouched = storage();
+  assert.equal(untouched.api.reconcileSourcePolicyCatalog(["qq", "bodian"]), false);
+  assert.equal(untouched.api.sourceEnabled("bodian"), true);
+  const allOff = storage('{"version":1,"enabled":[],"order":["qq"]}');
+  assert.equal(allOff.api.reconcileSourcePolicyCatalog(["qq", "bodian"]), true);
+  assert.deepEqual(plain(allOff.api.sourcePolicySnapshot().enabled), []);
+  const broken = storage("{bad");
+  assert.equal(broken.api.reconcileSourcePolicyCatalog(["bodian"]), false);
+  assert.equal(broken.read(), "{bad");
+  const disabled = '{"version":1,"enabled":["qq"],"order":["qq"]}';
+  const unwritable = storage(disabled);
+  unwritable.uni.fail = true;
+  assert.equal(unwritable.api.reconcileSourcePolicyCatalog(["qq", "bodian"]), false);
+  assert.equal(unwritable.api.sourceEnabled("bodian"), false);
+  assert.equal(unwritable.read(), disabled);
+  const unsupported = storage(disabled);
+  unsupported.api.setSourcePolicyCapability(false);
+  assert.equal(unsupported.api.reconcileSourcePolicyCatalog(["qq", "bodian"]), false);
+  assert.equal(unsupported.read(), disabled);
 });
 await check("storage failure cannot change live settings; snapshots cannot mutate them", () => {
   const { api, uni, read: saved } = storage();
@@ -98,10 +136,18 @@ function engine(legacy = false) {
       state.context.__qtEntries = state.legacy ? {} : { setSourcePolicy() {} };
       cb({ ok: true, error: "" });
     },
-    loadPlayBundle() { throw Error("no playback package in fixture"); },
+    loadPlayBundle(_text, cb) { cb({ ok:true, error:"" }); },
     invoke(name, args, _timeout, cb) {
       state.calls.push({ name, args: JSON.parse(args) });
       if (name === "bundleInfo") return finish(cb, { name: "meta-bundle", hostApiVersion: 1, sourcePolicyVersion: state.legacy ? 0 : 1 });
+      if (name === "installPlayPack") return finish(cb, { ok:true });
+      if (name === "charts") {
+        const request = () => state.context.__qtHost.request("https://fixture.invalid/charts").then(
+          () => finish(cb, { list:[] }), error => cb({ ok:false, error:error.message, value:"" }));
+        if (state.deferCharts) { state.deferCharts = false; state.resumeCharts = request; }
+        else request();
+        return;
+      }
       if (name === "setSourcePolicy") {
         if (state.holdPolicy) {
           state.holdPolicy = false; state.held = cb; return;
@@ -124,14 +170,37 @@ function engine(legacy = false) {
     "@/uni_modules/qt-js-engine": native,
     "@/services/logger": Object.fromEntries(["logErr", "logErrV", "logInfo", "logWarn", "logWarnV"].map(key => [key, () => {}])),
     "@/services/source-bundle-fs": {
-      activePack: () => null, activeMetaPack: () => ({ id: "meta-fixture", kind: "meta", versionCode: 1 }),
+      activePack: () => state.play ?? null, activeMetaPack: () => ({ id: "meta-fixture", kind: "meta", versionCode: 1, updatedAt: 1 }),
       ensureLocalStateRestored: async () => {},
-      readPackArtifact: async () => '/*__QT_PACK__{"kind":"meta","id":"meta-fixture","versionCode":1}*/\n//fixture',
+      readPackArtifact: async (id, file) => file === 'chain.json' ? '' : '/*__QT_PACK__{"kind":"meta","id":"meta-fixture","versionCode":1}*/\n//fixture',
       ARTIFACT_CHAIN: "chain.json", ARTIFACT_PLAY: "play-bundle.js", ARTIFACT_META: "meta-bundle.js", PACK_KIND_META: "meta",
     },
   };
   return { ...prefs, state, svc: module("services/source-engine.uts", imports, prefs.uni), finish };
 }
+await check("home read interrupted by play-pack policy reapplication retries once only for unchanged settings", async () => {
+  for (const changed of [false, true]) {
+    const { api, svc, state, finish } = engine();
+    await svc.ensureDataEngine();
+    state.deferCharts = true;
+    const result = svc.invokeSource('charts', '[{"source":"kw"}]');
+    await drain();
+    state.play = { id:'play-fixture', versionCode:1, updatedAt:1 };
+    state.holdPolicy = true;
+    const ready = svc.ensurePlayPackLoaded();
+    await drain(); await drain();
+    assert.equal(typeof state.held, 'function');
+    await state.resumeCharts(); await drain();
+    assert.equal(state.requests.length, 0);
+    if (changed) api.saveSourcePolicy({ version:1, enabled:[], order:[] });
+    finish(state.held, { ok:true, playSupported:true });
+    assert.equal(await ready, true);
+    if (changed) await assert.rejects(result);
+    else await result;
+    assert.equal(state.requests.length, changed ? 0 : 1);
+    assert.equal(state.calls.filter(call => call.name === 'charts').length, changed ? 1 : 2);
+  }
+});
 await check("engine applies saved preferences before auth replay and blocks disabled data requests", async () => {
   const { api, svc, state } = engine();
   api.saveSourcePolicy({ version: 1, enabled: ["kw"], order: ["kw"] });
@@ -207,7 +276,7 @@ await check("Android address memo rejects stale cross-thread writes without stop
     exports: {}, console: { log() {} }, ConcurrentHashMap: ConcurrentMap, AtomicInteger: Atomic,
     CountDownLatch: Latch, ReentrantLock: class { lock() {} unlock() {} }, IOException: Error, Uri: { parse: value => value },
     RESOLVE_SCHEME: "qt-resolve", RESOLVE_TIMEOUT_SECONDS: 15, TimeUnit: { SECONDS: 1 },
-    nativeMediaUri: value => value, gCacheKeyByMid: new ConcurrentMap(), cbResolveRequest: null,
+    nativeMediaUri: value => value, gCacheKeyByMid: new ConcurrentMap(), gCacheScanMissedMid: new ConcurrentMap(), cbResolveRequest: null,
     gPreloadGeneration: new Atomic(),
     QtPlaybackPolicy: {
       applyResolvedUrl: (dataSpec, url, referer) => {
@@ -245,8 +314,10 @@ await check("Android address memo rejects stale cross-thread writes without stop
     },
   };
   const resolver = new api.QtResolveResolver();
+  context.gCacheScanMissedMid.put("kw:1", "1");
   api.gResolveReferers.put("kw:1", "https://ref.invalid/");
   const first = resolver.resolveDataSpec(spec);
+  assert.equal(context.gCacheScanMissedMid.has("kw:1"), false, "resolving the cache key invalidates an earlier scan miss");
   assert.equal(first.url, "https://fixture.invalid/1");
   assert.equal(first.headers.Referer, "https://ref.invalid/");
   assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/1");

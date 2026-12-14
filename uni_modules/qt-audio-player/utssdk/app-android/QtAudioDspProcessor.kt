@@ -421,6 +421,11 @@ class QtAudioDspProcessor : BaseAudioProcessor() {
         }
 
         @JvmStatic
+        fun setEqualizerBands(b0: Number, b1: Number, b2: Number, b3: Number, b4: Number) {
+            setEqualizerBands(b0.toDouble(), b1.toDouble(), b2.toDouble(), b3.toDouble(), b4.toDouble())
+        }
+
+        @JvmStatic
         fun setEnhanceEnabled(on: Boolean) {
             updateConfig { prev ->
                 if (prev.enhanceEnabled == on) null else prev.copy(enhanceEnabled = on)
@@ -448,6 +453,11 @@ class QtAudioDspProcessor : BaseAudioProcessor() {
             updateConfig { prev ->
                 if (abs(prev.replayGainDb - safe) < 0.005) null else prev.copy(replayGainDb = safe)
             }
+        }
+
+        @JvmStatic
+        fun setReplayGainDb(db: Number) {
+            setReplayGainDb(db.toDouble())
         }
 
         @JvmStatic

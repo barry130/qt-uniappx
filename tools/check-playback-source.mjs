@@ -122,11 +122,12 @@ await check("package aliases resolve the same actual metadata; the metadata cach
 
 function registryHost(host = serviceHost()) {
   const browse = { current: "package_a", setSource(id) { this.current = id; } };
-  const state = { order: ["new_service", "package_b", "package_a"], fetch: () => Promise.reject(Error("old package")) };
+  const state = { order: ["new_service", "package_b", "package_a"], catalogs: [], fetch: () => Promise.reject(Error("old package")) };
   const context = { ...host.context, musicApi: host.api, reactive: Vue.reactive,
     ensureDataEngine: async () => true, sourceMetaRevision: () => "fixture-meta", sourceMetaCurrent: revision => revision === "fixture-meta",
     SOURCE_PACKS_CHANGED_EVENT: "pack-change", SOURCE_POLICY_CHANGED_EVENT: "policy-change", SOURCE_AUTH_CHANGED_EVENT: "auth-change",
     orderedSourceIds: ids => state.order.filter(id => ids.includes(id) && host.enabled.has(id)),
+    reconcileSourcePolicyCatalog: ids => { state.catalogs.push(Array.from(ids)); return false; },
     clearQualityProfiles: () => host.profiles.clear(),
     fetchSourceQualityProfile: (...args) => state.fetch(...args),
     storeQualityProfile: (id, value) => host.profiles.set(id, value),
@@ -214,6 +215,7 @@ await check("both columns centre their heading and option labels inside the colu
 });
 await check("source sheet uses enabled package names/order, reacts to new platforms and reveals the selection", async () => {
   const host = registryHost(); await host.registry.ensure(); await drain();
+  assert.deepEqual(host.state.catalogs, [packageData.sources.map(source => source.id)], "registry reconciles the complete package catalog before rendering enabled sources");
   const sheet = sheetHost(host.registry); await sheet.flush();
   assert.deepEqual(optionNodes(sheet.sheet).slice(0, 3).map(node => node.props.label), ["新加入的服务", "数据包乙音乐", "数据包甲音乐"]);
   assert.equal(optionNodes(sheet.sheet).find(node => node.props.selected).props.label, "数据包乙音乐");
@@ -561,7 +563,11 @@ await check("returning from a fallback source keeps the original song available 
 
 await check("native timeline receives a paused intent directly, without a transient resume", async () => {
   const source = read("stores/player.ts"), calls = [];
+  const attribution = evaluate(between(read("services/server-recommend.ts"), "let activePlayAttribution:", "\ntype TrackedPlaySession"),
+    ["getActivePlayAttribution", "setActivePlayAttribution", "resolvePlayAttributionForPlayback"], {});
+  attribution.setActivePlayAttribution("fm", "paused-fm-request");
   const { PlayerStore } = evaluate(between(source, "class PlayerStore {", "\nconst player = reactive(new PlayerStore())"), ["PlayerStore"], {
+    ...attribution,
     useDislikesStore: () => ({ filterQueue: value => value, hasRules: () => false }),
     audioPlayer: { pause: () => calls.push("pause"), setPlaylist: (...args) => calls.push(args), setRepeatMode: noop },
     desktopLyric: { notifySongChanged: noop }, qtDiag: noop,
@@ -577,6 +583,7 @@ await check("native timeline receives a paused intent directly, without a transi
   assert.equal(host.playing, false); assert.equal(host.progress, 37);
   assert.equal(calls.length, 1); assert.equal(calls[0][2], false); assert.equal(calls[0][3], 37);
   assert.ok(host.pauseIntentAt > 0);
+  assert.deepEqual(plain(attribution.getActivePlayAttribution()), { playSource: "fm", recommendationId: "paused-fm-request" });
 });
 
 for (const playing of [false, true]) await check("current replacement avoids full-queue I/O and keeps duplicate/random/FM position: " + playing, () => {
@@ -641,7 +648,7 @@ function resolveHost(localFirst = false) {
   };
   const body = between(source, "    const resolveRequestedUrl =", "    audioPlayer.onResolveRequest(");
   const { bindResolve } = evaluate("function bindResolve() {\n" + body + "\nreturn resolveRequestedUrl;\n}", ["bindResolve"], {
-    audioPlayer: audio, localFirstEnabled: () => localFirst,
+    audioPlayer: audio, localFirstEnabled: () => localFirst, setTimeout, clearTimeout,
     localFileFor: () => { const request = deferred(); localRequests.push(request); return request.promise; },
     URL_FETCH_BUDGET_MS: 10000, sourcePolicyRevision: () => "policy", preferredSource: () => null,
     musicApi: { invalidatePlayUrl: noop, playRefererOf: () => "" },
@@ -715,7 +722,7 @@ await check("bridge delivery failures still release the active resolver and keep
 
 for (const playing of [false, true]) await check("Android replaces only the selected occurrence with pause/position intact: " + playing, () => {
   const source = read("uni_modules/qt-audio-player/utssdk/app-android/index.uts");
-  const body = source.slice(source.indexOf("export function audioReplaceCurrent("))
+  const body = (between(source, "export function audioReplaceCurrent(", "\n}\n") + "\n}\n")
     .replaceAll(".toInt()", "").replaceAll(".toDouble()", "").replaceAll(".toLong()", "");
   const original = { mediaId: "a", uri: "qt-resolve://a", title: "a", artist: "", album: "", coverUrl: "" };
   const other = { ...original, mediaId: "b", uri: "qt-resolve://b" };
@@ -738,7 +745,7 @@ for (const playing of [false, true]) await check("Android replaces only the sele
     dlnaActive: () => false, gMediaPlayer: player, gLastTimelineItems: timeline, gLastTimelineIndex: 2,
     gDlnaReturnRevision: 0, gCarLyricGen: 0, gAwaitPrepare: false,
     gReloadVersions: { put: (key, value) => versions.set(key, value) }, gReloadSequence: { incrementAndGet: () => 1 },
-    gResolvedUrls: { remove: noop }, gCacheKeyByMid: { remove: noop }, buildPlaylistMediaItem: value => value,
+    gResolvedUrls: { remove: noop }, gCacheKeyByMid: { remove: noop }, gCacheScanMissedMid: { remove: noop }, buildPlaylistMediaItem: value => value,
     requestAudioFocusIfNeeded: noop, startProgressPolling: noop,
   });
   const replacement = { ...original, uri: "qt-resolve://a?source=new" };

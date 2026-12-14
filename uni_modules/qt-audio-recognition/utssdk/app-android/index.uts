@@ -49,6 +49,7 @@ import type { MicTapOptions, MicPcmFrame, MicFrameCallback, MicErrorCallback, Mi
 import { PcmFrameAssembler, normalizeTapOptions, base64Decode, base64Encode, buildWavBytes } from '../audio-recognition-core.uts'
 import { generateSongFingerprint, cancelSongFingerprint } from './song-fingerprint.uts'
 import PlaybackCaptionEngine from 'uts.sdk.modules.qtAudioRecognition.PlaybackCaptionEngine'
+import PlaybackStyleEngine from 'uts.sdk.modules.qtAudioRecognition.PlaybackStyleEngine'
 export { MicTapOptions, MicPcmFrame, MicFrameCallback, MicErrorCallback, MicPermissionCallback, AsrTextCallback } from '../interface.uts'
 export { buildWavHeader, buildWavBytes, PcmFrameAssembler, normalizeTapOptions, isHttpUrl, maskSecret, base64Encode, base64Decode, preprocessResampleMono16k, ShazamSignature, fingerprintPcm16 } from '../audio-recognition-core.uts'
 
@@ -747,4 +748,87 @@ export function buildSongWavBase64(pcmBase64: string, sampleRate: number, channe
 	const pcm = base64Decode(pcmBase64)
 	if (pcm == null || pcm.length % (channels * 2) != 0) return ''
 	return base64Encode(buildWavBytes(pcm, sampleRate, channels, 16))
+}
+
+export function styleAnalysisSupported(): boolean {
+	return true
+}
+
+export function styleModelFilesReady(modelDir: string): boolean {
+	if (modelDir.length == 0) return false
+	try {
+		const resolvedDir = nativeFilePath(modelDir)
+		const dir = resolvedDir.endsWith('/') ? resolvedDir.substring(0, resolvedDir.length - 1) : resolvedDir
+		const f = new File(dir + '/discogs-effnet-bsdynamic-1.onnx')
+		return f.exists() && f.length().toInt() > 0 && PlaybackStyleEngine.runtimeAvailable()
+	} catch (e) {
+		return false
+	}
+}
+
+export function releaseStyleModelSession(): void {
+	PlaybackStyleEngine.releaseModelSession()
+}
+
+export function styleModelSessionLoaded(modelDir: string): boolean {
+	if (modelDir.length == 0) return false
+	try {
+		const resolvedDir = nativeFilePath(modelDir)
+		return PlaybackStyleEngine.isModelSessionLoaded(resolvedDir)
+	} catch (_e) {
+		return false
+	}
+}
+
+@UTSJS.keepAlive
+export function preloadStyleModelSession(
+	modelDir: string,
+	onDone: (ok: boolean, message: string) => void
+): boolean {
+	if (modelDir.length == 0) {
+		if (onDone != null) onDone(false, 'files-missing')
+		return false
+	}
+	const resolvedDir = nativeFilePath(modelDir)
+	return PlaybackStyleEngine.preloadModelSession(resolvedDir, onDone)
+}
+
+export function styleAnalysisActive(): boolean {
+	return PlaybackStyleEngine.active()
+}
+
+@UTSJS.keepAlive
+export function startPlaybackStyleAnalysis(
+	modelDir: string,
+	onResult: (json: string) => void,
+	onError: (message: string) => void
+): boolean {
+	const resolved = modelDir.length > 0 ? nativeFilePath(modelDir) : ''
+	return PlaybackStyleEngine.start(resolved, onResult, onError)
+}
+
+export function stopPlaybackStyleAnalysis(): void {
+	PlaybackStyleEngine.stop()
+}
+
+@UTSJS.keepAlive
+export function analyzeAudioFileStyle(
+	filePath: string,
+	modelDir: string,
+	onResult: (json: string) => void,
+	onError: (message: string) => void
+): boolean {
+	if (filePath.length == 0) {
+		if (onError != null) onError('file-path-empty')
+		return false
+	}
+	const resolvedFile = (filePath.startsWith('/') || filePath.startsWith('content://') || filePath.startsWith('file://'))
+		? filePath
+		: nativeFilePath(filePath)
+	const resolvedDir = modelDir.length > 0 ? nativeFilePath(modelDir) : ''
+	return PlaybackStyleEngine.analyzeFile(UTSAndroid.getAppContext(), resolvedFile, resolvedDir, onResult, onError)
+}
+
+export function cancelAudioFileStyleAnalysis(): void {
+	PlaybackStyleEngine.cancelFileAnalysis()
 }

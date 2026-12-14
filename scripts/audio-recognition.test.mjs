@@ -487,6 +487,8 @@ must('Android：sherpa-onnx 流式 ASR + 播放源解耦 + AAR 依赖', () => {
   assertHas(android, 'fileSha256B64');
   assertHas(android, 'asrModelFilesReady');
   assertHas(cfgJson, 'lib-sherpa-onnx:6\.25\.21');
+  assertHas(cfgJson, "exclude group: 'com\.bihe0832\.android', module: 'lib-onnx'");
+  assertHas(cfgJson, 'onnxruntime-android:1\.17\.1');
 });
 
 must('iOS：端侧真实现（Swift 桥，系统模型空目录口径）+ 兜底 Web 存根', () => {

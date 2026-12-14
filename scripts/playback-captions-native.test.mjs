@@ -15,6 +15,8 @@ const libraryDirectory = option('--kotlin-libs');
 const hbuilder = option('--hbuilder-root');
 const sherpa = option('--sherpa-jar');
 const media3 = option('--media3-jar');
+const exoplayer = option('--exoplayer-jar');
+const guava = option('--guava-jar');
 const libraries = readdirSync(libraryDirectory).filter(name =>
   /^(kotlin-(?:compiler(?:-embeddable)?|stdlib|reflect|script-runtime|daemon-embeddable)|kotlinx-coroutines-core-jvm|trove4j|annotations)(?:-[\d.]+)?\.jar$/.test(name)
 ).map(name => path.join(libraryDirectory, name));
@@ -42,7 +44,8 @@ function fixture(name, code) {
 }
 try {
   const android = path.join(hbuilder, 'plugins/uts-development-android/static/android.jar');
-  compile(path.join(temporary, 'production.jar'), [android, media3, sherpa], sources);
+  const mediaDependencies = [android, media3, exoplayer, guava];
+  compile(path.join(temporary, 'production.jar'), [...mediaDependencies, sherpa], sources);
   console.log('PASS production Kotlin compiles against Android, Media3 and sherpa-onnx');
   const platform = fixture('AndroidOs', `
 package android.os
@@ -132,8 +135,8 @@ class OnlineRecognizer(assetManager: Any?, config: OnlineRecognizerConfig) {
   }
 }`);
   const output = path.join(temporary, 'regression.jar');
-  compile(output, [media3], [...sources, platform, log, speech, path.join(root, 'scripts/fixtures/playback-captions-native.kt')]);
-  const result = execFileSync(java, ['-cp', [output, classpath, media3].join(path.delimiter), 'Playback_captions_nativeKt'],
+  compile(output, mediaDependencies, [...sources, platform, log, speech, path.join(root, 'scripts/fixtures/playback-captions-native.kt')]);
+  const result = execFileSync(java, ['-cp', [output, classpath, ...mediaDependencies].join(path.delimiter), 'Playback_captions_nativeKt'],
     { timeout: 20000, encoding: 'utf8' });
   process.stdout.write(result);
   assert.equal(result.match(/^PASS /gm)?.length, 5);

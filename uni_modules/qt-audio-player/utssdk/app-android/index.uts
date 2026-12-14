@@ -92,11 +92,15 @@ import AtomicBoolean from 'java.util.concurrent.atomic.AtomicBoolean'
 import AtomicInteger from 'java.util.concurrent.atomic.AtomicInteger'
 import ReentrantLock from 'java.util.concurrent.locks.ReentrantLock'
 import QtAudioDspProcessor from 'uts.sdk.modules.qtAudioPlayer.QtAudioDspProcessor'
+import PlaybackPcmSource from 'uts.sdk.modules.qtAudioPlayer.PlaybackPcmSource'
+import AudioSink from 'androidx.media3.exoplayer.audio.AudioSink'
 import QtPlaybackPolicy from 'uts.sdk.modules.qtAudioPlayer.QtPlaybackPolicy'
 import CacheDataSource from 'androidx.media3.datasource.cache.CacheDataSource'
+import ContentMetadata from 'androidx.media3.datasource.cache.ContentMetadata'
 import LeastRecentlyUsedCacheEvictor from 'androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor'
 import StandaloneDatabaseProvider from 'androidx.media3.database.StandaloneDatabaseProvider'
 import File from 'java.io.File'
+import FileOutputStream from 'java.io.FileOutputStream'
 import AudioAttributes from 'androidx.media3.common.AudioAttributes'
 import C from 'androidx.media3.common.C'
 import ForwardingPlayer from 'androidx.media3.common.ForwardingPlayer'
@@ -796,6 +800,7 @@ const gReloadSequence = new AtomicInteger(0)
 // 解析器建连时记录；「提前结束」自愈时据此精准清除单首歌的缓存分片（清整盘要停播放，太重）。
 // 与 gResolvedUrls 同线程组（loader put / 主线程读），沿用 ConcurrentHashMap
 const gCacheKeyByMid = new ConcurrentHashMap<string, string>()
+const gCacheScanMissedMid = new ConcurrentHashMap<string, string>()
 let cbResolveRequest: AudioResolveRequestCallback | null = null
 let cbTrackChanged: AudioTrackChangedCallback | null = null
 let cbRating: AudioRatingRequestCallback | null = null
@@ -904,6 +909,7 @@ class QtResolveResolver implements ResolvingDataSource.Resolver {
     const reloadVersion = gReloadVersions.get(mediaId) ?? (0).toInt()
     // 记录本条目的缓存 key（CacheDataSource 的 key = 占位地址串），供提前结束自愈精准清除
     gCacheKeyByMid.put(mediaId, dataSpec.uri.toString())
+    gCacheScanMissedMid.remove(mediaId)
     // seek/断点续传等重开场景：直接复用上次的解析结果，零等待零竞态
     const memo = gResolvedUrls.get(mediaId)
     if (memo != null && memo.generation == policyGeneration && memo.reloadVersion == reloadVersion && memo.url.length > 0) {
@@ -1173,6 +1179,7 @@ export function audioSetPlaylist(items: AudioPlaylistItem[], startIndex: number,
   // R12-C：缓存 key 备忘表随解析记忆一起清——旧 mediaId 已不在新队列里，
   // 残留条目只会让「提前结束」自愈路径误删无关条目的磁盘分片
   gCacheKeyByMid.clear()
+  gCacheScanMissedMid.clear()
   // 整条重推也 = 车机歌词新一轮：setMediaItems 用 buildPlaylistMediaItem 重建全部条目，
   // 旧条目 extras 里的 LYRICS key 随之消失，同文本的下发必须放行（gCarLyricGen 见文末）
   gCarLyricGen++
@@ -1387,6 +1394,7 @@ class QtPlayerListener extends Player.Listener {
     // 队列切换的事实来源：原生自动切歌（reason=AUTO，播完衔接）、JS 定位跳转（SEEK）、
     // 重推队列（PLAYLIST_CHANGED）都汇到这里，JS 侧按 mediaId 对账更新当前曲目/封面/UI
     const mid = mediaItem != null ? mediaItem.mediaId : ''
+    PlaybackPcmSource.trackChanged(mid)
     // Invalidate pending bridge deliveries even for A -> B -> A and same-id reloads.
     if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
       gCarTrackEpoch++
@@ -1492,7 +1500,7 @@ class QtPlayerListener extends Player.Listener {
   override onPlayerErrorChanged(error: PlaybackException | null): void {}
   @Suppress("OVERRIDE_DEPRECATION")
   override onPositionDiscontinuity(reason: Int): void {}
-  override onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int): void { scheduleWidgetLyric() }
+  override onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int): void { PlaybackPcmSource.invalidate(); scheduleWidgetLyric() }
   override onPlaybackParametersChanged(playbackParameters: PlaybackParameters): void { scheduleWidgetLyric() }
   override onSeekBackIncrementChanged(seekBackIncrementMs: Long): void {}
   override onSeekForwardIncrementChanged(seekForwardIncrementMs: Long): void {}
@@ -2117,9 +2125,19 @@ let gEnhanceGainMb = 300
 let gLoudnessEnhancer: LoudnessEnhancer | null = null
 
 /** 按当前设置构建 RenderersFactory（浮点输出 / 解码器偏好都挂在这里） */
+class QtPlaybackPcmRenderersFactory extends QtTapRenderersFactory {
+  constructor(ctx: Context) {
+    super(ctx)
+  }
+  override buildAudioSink(context: Context, enableFloatOutput: boolean, enableAudioTrackPlaybackPitch: boolean): AudioSink | null {
+    const sink = super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackPitch)
+    return sink == null ? null : PlaybackPcmSource.wrapAudioSink(sink)
+  }
+}
+
 function buildQtRenderersFactory(appContext: Context): DefaultRenderersFactory {
   // QtTapRenderersFactory 继承 DefaultRenderersFactory，注入 PCM tap 与 64 位浮点 DSP
-  const rf = new QtTapRenderersFactory(appContext)
+  const rf = new QtPlaybackPcmRenderersFactory(appContext)
   // 开启解码器自动降级：硬件解码器初始化/解码失败时自动回退软件解码，避免直接播报解码异常
   rf.setEnableDecoderFallback(true)
   if (gFloatOutput) {
@@ -2275,7 +2293,7 @@ function buildPlayerOnce(): void {
   gRenderersDirty = false
   attachPlayerListener(exo)
   // 同步当前 64 位浮点 DSP 配置（EQ / 音量增强可能在首次建播放器前已从设置恢复）
-  QtAudioDspProcessor.setEqualizerBands(gEqBands[0], gEqBands[1], gEqBands[2], gEqBands[3], gEqBands[4])
+  QtAudioDspProcessor.setEqualizerBands(gEqBands[0].toDouble(), gEqBands[1].toDouble(), gEqBands[2].toDouble(), gEqBands[3].toDouble(), gEqBands[4].toDouble())
   QtAudioDspProcessor.setEqualizerEnabled(gEqEnabled)
   QtAudioDspProcessor.setEnhanceGainMb(gEnhanceGainMb.toInt())
   QtAudioDspProcessor.setEnhanceEnabled(gEnhanceEnabled)
@@ -2408,6 +2426,7 @@ function nativePause(): void {
 }
 
 function nativeStop(): void {
+  PlaybackPcmSource.invalidate()
   gDlnaReturnRevision++
   gPreloadGeneration.incrementAndGet()
   gResolveReferers.clear()
@@ -2487,6 +2506,7 @@ function nativeSeek(seconds: number): void {
   if (dlnaActive()) { dlnaSeek(seconds * 1000); return }
   const mp = gMediaPlayer
   if (mp == null) return
+  PlaybackPcmSource.invalidate()
   try {
     let target: Long = Math.round((seconds * 1000).toDouble())
     mp.seekTo(target)
@@ -2964,7 +2984,7 @@ function clampEqMb(db: number): number {
 
 /** 把当前 EQ 配置同步到 64 位浮点 DSP（不再挂载系统 AudioEffect Equalizer） */
 function attachEqualizerIfNeeded(): void {
-  QtAudioDspProcessor.setEqualizerBands(gEqBands[0], gEqBands[1], gEqBands[2], gEqBands[3], gEqBands[4])
+  QtAudioDspProcessor.setEqualizerBands(gEqBands[0].toDouble(), gEqBands[1].toDouble(), gEqBands[2].toDouble(), gEqBands[3].toDouble(), gEqBands[4].toDouble())
   QtAudioDspProcessor.setEqualizerEnabled(gEqEnabled)
 }
 
@@ -3473,7 +3493,7 @@ export function audioSetEqualizerBands(levelsDb: number[]): void {
   for (let i = 0; i < EQ_BAND_COUNT; i++) {
     gEqBands[i] = i < levelsDb.length ? levelsDb[i] : 0.0
   }
-  QtAudioDspProcessor.setEqualizerBands(gEqBands[0], gEqBands[1], gEqBands[2], gEqBands[3], gEqBands[4])
+  QtAudioDspProcessor.setEqualizerBands(gEqBands[0].toDouble(), gEqBands[1].toDouble(), gEqBands[2].toDouble(), gEqBands[3].toDouble(), gEqBands[4].toDouble())
 }
 
 /**
@@ -3485,7 +3505,7 @@ export function audioSetEqualizerBands(levelsDb: number[]): void {
 export function audioSetEqualizerEnabled(on: boolean): void {
   gEqEnabled = on
   releaseEqualizer()
-  QtAudioDspProcessor.setEqualizerBands(gEqBands[0], gEqBands[1], gEqBands[2], gEqBands[3], gEqBands[4])
+  QtAudioDspProcessor.setEqualizerBands(gEqBands[0].toDouble(), gEqBands[1].toDouble(), gEqBands[2].toDouble(), gEqBands[3].toDouble(), gEqBands[4].toDouble())
   QtAudioDspProcessor.setEqualizerEnabled(on)
 }
 
@@ -4013,6 +4033,136 @@ export function audioBroadcastDestroy(): void { radioDestroy() }
 export function audioBroadcastSetVolume(volume: number): void { radioSetVolume(volume) }
 export function audioBroadcastState(): string { return radioPlaybackState() }
 
+function resolveAudioCacheForRead(): SimpleCache | null {
+  if (gAudioCache != null) return gAudioCache
+  const ctx = UTSAndroid.getAppContext()
+  if (ctx == null) return null
+  return getAudioCache(ctx)
+}
+
+function resolveCachedKeyForMediaId(cache: SimpleCache, mediaId: string, allowScan: boolean): string {
+  if (mediaId.length == 0) return ''
+  const known = gCacheKeyByMid.get(mediaId)
+  if (known != null && known.length > 0) {
+    const knownLen = ContentMetadata.getContentLength(cache.getContentMetadata(known))
+    if (knownLen > 0 && cache.isCached(known, (0).toLong(), knownLen)) return known
+    if (!allowScan) return ''
+  }
+  if (!allowScan && gCacheScanMissedMid.containsKey(mediaId)) return ''
+  try {
+    const it = cache.getKeys().iterator()
+    while (it.hasNext()) {
+      const key = it.next()
+      const parsedMid = Uri.parse(key).getQueryParameter('mid')
+      if (parsedMid == mediaId) {
+        const len = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+        if (len > 0 && cache.isCached(key, (0).toLong(), len)) {
+          gCacheKeyByMid.put(mediaId, key)
+          gCacheScanMissedMid.remove(mediaId)
+          return key
+        }
+      }
+    }
+  } catch (_) {
+    return ''
+  }
+  if (!allowScan) gCacheScanMissedMid.put(mediaId, '1')
+  return ''
+}
+
+class QtCacheExportRunnable implements Runnable {
+  private mediaId: string
+  private destPath: string
+  private onDone: (ok: boolean) => void
+  constructor(mediaId: string, destPath: string, onDone: (ok: boolean) => void) {
+    this.mediaId = mediaId
+    this.destPath = destPath
+    this.onDone = onDone
+  }
+  override run(): void {
+    let ok = false
+    let outFile: File | null = null
+    try {
+      const cache = resolveAudioCacheForRead()
+      if (cache != null) {
+        const key = resolveCachedKeyForMediaId(cache, this.mediaId, true)
+        if (key.length > 0) {
+          const contentLength = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+          if (contentLength > 0 && cache.isCached(key, (0).toLong(), contentLength)) {
+            const resolvedDest = this.destPath.startsWith('/')
+              ? this.destPath
+              : UTSAndroid.convert2AbsFullPath(this.destPath)
+            outFile = new File(resolvedDest)
+            const parent = outFile.parentFile
+            if (parent != null && !parent.exists()) parent.mkdirs()
+            const ds = new CacheDataSource.Factory()
+              .setCache(cache)
+              .setUpstreamDataSourceFactory(null)
+              .setCacheWriteDataSinkFactory(null)
+              .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE)
+              .createDataSource()
+            let fos: FileOutputStream | null = null
+            let total: Long = (0).toLong()
+            try {
+              ds.open(new DataSpec(Uri.parse(key)))
+              fos = new FileOutputStream(outFile)
+              const chunkSize = 65536
+              const buf = new ByteArray(chunkSize.toInt())
+              while (true) {
+                const n = ds.read(buf, (0).toInt(), chunkSize.toInt())
+                if (n == -1) break
+                if (n > 0) {
+                  fos.write(buf, (0).toInt(), n)
+                  total += n.toLong()
+                }
+              }
+              fos.flush()
+              ok = total == contentLength
+            } finally {
+              if (fos != null) {
+                try {
+                  fos.close()
+                } catch (_) {
+                  // 静默：收尾关闭输出流失败不影响导出结果判定。
+                }
+              }
+              try {
+                ds.close()
+              } catch (_) {
+                // 静默：收尾关闭缓存数据源失败不影响主流程。
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {
+      ok = false
+    }
+    if (!ok && outFile != null && outFile.exists()) {
+      try {
+        outFile.delete()
+      } catch (_) {
+        // 静默：清理残缺临时导出文件失败时忽略。
+      }
+    }
+    const finalOk = ok
+    const cb = this.onDone
+    getHandler().post(new QtCacheExportCallbackRunnable(finalOk, cb))
+  }
+}
+
+class QtCacheExportCallbackRunnable implements Runnable {
+  private ok: boolean
+  private cb: (ok: boolean) => void
+  constructor(ok: boolean, cb: (ok: boolean) => void) {
+    this.ok = ok
+    this.cb = cb
+  }
+  override run(): void {
+    this.cb(this.ok)
+  }
+}
+
 export function audioReplaceCurrent(item: AudioPlaylistItem, autoPlay: boolean, startPositionSec: number): boolean {
   if (item.mediaId.length == 0 || item.uri.length == 0) return false
   if (dlnaActive()) {
@@ -4033,6 +4183,7 @@ export function audioReplaceCurrent(item: AudioPlaylistItem, autoPlay: boolean, 
     gReloadVersions.put(item.mediaId, gReloadSequence.incrementAndGet())
     gResolvedUrls.remove(item.mediaId)
     gCacheKeyByMid.remove(item.mediaId)
+    gCacheScanMissedMid.remove(item.mediaId)
     gCarLyricGen++
     for (let index = 0; index < gLastTimelineItems.length; index++) {
       if (gLastTimelineItems[index].mediaId != item.mediaId) continue
@@ -4078,4 +4229,34 @@ export function audioSetResolveReferer(mediaId: string, referer: string, request
 // Append-only bridge export: 64-bit DSP ReplayGain loudness normalization switch.
 export function audioSetReplayGainEnabled(on: boolean): void {
   QtAudioDspProcessor.setReplayGainEnabled(on)
+}
+
+// Append-only bridge exports: inspect and export complete cached audio tracks without network I/O.
+export function audioIsTrackCached(mediaId: string): boolean {
+  if (mediaId.length == 0) return false
+  const cache = resolveAudioCacheForRead()
+  if (cache == null) return false
+  return resolveCachedKeyForMediaId(cache, mediaId, false).length > 0
+}
+
+export function audioCachedTrackPath(_mediaId: string): string {
+  return ''
+}
+
+@UTSJS.keepAlive
+export function audioExportCachedTrack(
+  mediaId: string,
+  destPath: string,
+  onDone: (ok: boolean) => void
+): void {
+  if (mediaId.length == 0 || destPath.length == 0) {
+    onDone(false)
+    return
+  }
+  try {
+    const t = new Thread(new QtCacheExportRunnable(mediaId, destPath, onDone))
+    t.start()
+  } catch (_) {
+    onDone(false)
+  }
 }

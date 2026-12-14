@@ -77,6 +77,9 @@ import {
   audioSetPreferSoftwareDecoder,
   audioSetEnhanceEnabled,
   audioSetEnhanceGain,
+  audioIsTrackCached,
+  audioCachedTrackPath,
+  audioExportCachedTrack,
 } from "@/uni_modules/qt-audio-player";
 // #endif
 import type { AudioPlaylistItem, AudioResolveRequestCallback, AudioTrackChangedCallback, AudioRatingRequestCallback } from "@/uni_modules/qt-audio-player";
@@ -1431,6 +1434,64 @@ export class AudioPlayer {
     } catch (_) {
       logWarnV("QT Audio", "无缝播放开关持久化失败（本次已生效，重启后回默认）", "");
     }
+  }
+
+  /** 当前是否处于 DLNA 投屏（投屏时本机无解码 PCM 流，亦不套用本机均衡器）。 */
+  isCastActive(): boolean {
+    // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+    return audioDlnaActive();
+    // #endif
+    // #ifndef APP-ANDROID
+    // #ifndef APP-HARMONY
+    // #ifndef APP-IOS
+    return false;
+    // #endif
+    // #endif
+    // #endif
+  }
+
+  isTrackCached(mediaId: string): boolean {
+    if (mediaId.length == 0) return false;
+    // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+    return audioIsTrackCached(mediaId);
+    // #endif
+    // #ifndef APP-ANDROID
+    // #ifndef APP-HARMONY
+    // #ifndef APP-IOS
+    return false;
+    // #endif
+    // #endif
+    // #endif
+  }
+
+  prepareCachedAudioFile(mediaId: string, destPath: string): Promise<{ path: string; temporary: boolean } | null> {
+    if (mediaId.length == 0) return Promise.resolve(null);
+    // #ifdef APP-IOS
+    const directPath = audioCachedTrackPath(mediaId);
+    if (directPath.length > 0) {
+      return Promise.resolve({ path: directPath, temporary: false });
+    }
+    return Promise.resolve(null);
+    // #endif
+    // #ifdef APP-ANDROID
+    if (destPath.length == 0 || !audioIsTrackCached(mediaId)) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      try {
+        audioExportCachedTrack(mediaId, destPath, (ok: boolean) => {
+          resolve(ok ? { path: destPath, temporary: true } : null);
+        });
+      } catch (_) {
+        resolve(null);
+      }
+    });
+    // #endif
+    // #ifndef APP-ANDROID
+    // #ifndef APP-IOS
+    return Promise.resolve(null);
+    // #endif
+    // #endif
   }
 }
 export const audioPlayer = new AudioPlayer();

@@ -11,12 +11,18 @@ import os
 /// ceiling). Mounted lazily only when EQ or volume enhance is enabled.
 final class QtIOSAudioDSP {
     static let shared = QtIOSAudioDSP()
+    static let pcmTapNotification = Notification.Name("qt.playback.style.pcm")
+    static let pcmDiscontinuityNotification = Notification.Name("qt.playback.style.discontinuity")
+    private static let pcmDispatchQueue = DispatchQueue(label: "qt.ios.pcm.tap")
     struct Settings {
         var revision: UInt64 = 0
         var equalizer = false
         var levels = [Double](repeating: 0, count: 5)
         var enhance = false
         var gain = 0.0
+        var analysis = false
+        var analysisSessionID: UInt64 = 0
+        var analysisDiscontinuityRevision: UInt64 = 0
     }
     private let unfairLock: UnsafeMutablePointer<os_unfair_lock>
     private var settings = Settings()
@@ -54,6 +60,41 @@ final class QtIOSAudioDSP {
         let active = settings.equalizer || settings.enhance
         os_unfair_lock_unlock(unfairLock)
         return active
+    }
+    func isAnalysisActive() -> Bool {
+        os_unfair_lock_lock(unfairLock)
+        let active = settings.analysis
+        os_unfair_lock_unlock(unfairLock)
+        return active
+    }
+    func isTapNeeded() -> Bool {
+        os_unfair_lock_lock(unfairLock)
+        let needed = settings.equalizer || settings.enhance || settings.analysis
+        os_unfair_lock_unlock(unfairLock)
+        return needed
+    }
+    func setAnalysisActive(_ enabled: Bool, sessionID: UInt64) {
+        change {
+            guard sessionID >= $0.analysisSessionID else { return }
+            $0.analysisSessionID = sessionID
+            $0.analysis = enabled
+        }
+    }
+    func markAnalysisDiscontinuity() {
+        var activeSession: UInt64 = 0
+        change {
+            $0.analysisDiscontinuityRevision &+= 1
+            if $0.analysis { activeSession = $0.analysisSessionID }
+        }
+        if activeSession > 0 {
+            QtIOSAudioDSP.pcmDispatchQueue.async {
+                NotificationCenter.default.post(
+                    name: QtIOSAudioDSP.pcmDiscontinuityNotification,
+                    object: nil,
+                    userInfo: ["sessionID": NSNumber(value: activeSession)]
+                )
+            }
+        }
     }
     func setEqualizer(_ enabled: Bool) { change { $0.equalizer = enabled } }
     func setBands(_ json: String) {
@@ -131,11 +172,125 @@ final class QtIOSAudioDSP {
         private var rampTotalFrames = 661
         private var eqEnabled = false
         private var enhanceEnabled = false
+        private var analysisEnabled = false
+        private var analysisSessionID: UInt64 = 0
+        private var analysisDiscontinuityRevision: UInt64 = 0
+        private var analysisAccum = [Float](repeating: 0, count: 19200)
+        private var analysisCount = 0
+        private var analysisPacketFrames = 1600
+        private let analysisStreamID = UUID().uuidString
+        private var analysisFormatRevision: UInt64 = 0
+        private let packetRing = PcmPacketRing(slotCount: 8, maxFrames: 19200)
         private var ditherState: UInt64 = 0x517CC1B727220A95
 
         var z1: [Double] = []
         var z2: [Double] = []
         var reportSupport: ((Bool) -> Void)?
+
+        private final class PcmPacketRing {
+            private struct Slot {
+                var buffer: UnsafeMutablePointer<Float>
+                var count: Int = 0
+                var sessionID: UInt64 = 0
+                var sampleRate: Double = 0
+                var formatRevision: UInt64 = 0
+            }
+            private let slotCount: Int
+            private let maxFrames: Int
+            private var slots: [Slot]
+            private var readIndex = 0
+            private var writeIndex = 0
+            private var queued = 0
+            private let lock: UnsafeMutablePointer<os_unfair_lock>
+            private let drainSource: DispatchSourceUserDataAdd
+            private var streamID = ""
+
+            init(slotCount: Int, maxFrames: Int) {
+                self.slotCount = slotCount
+                self.maxFrames = maxFrames
+                self.slots = (0..<slotCount).map { _ in
+                    let pointer = UnsafeMutablePointer<Float>.allocate(capacity: maxFrames)
+                    pointer.initialize(repeating: 0, count: maxFrames)
+                    return Slot(buffer: pointer)
+                }
+                self.lock = .allocate(capacity: 1)
+                self.lock.initialize(to: os_unfair_lock())
+                self.drainSource = DispatchSource.makeUserDataAddSource(queue: QtIOSAudioDSP.pcmDispatchQueue)
+                self.drainSource.setEventHandler { [weak self] in
+                    self?.drain()
+                }
+                self.drainSource.resume()
+            }
+
+            deinit {
+                drainSource.cancel()
+                for slot in slots {
+                    slot.buffer.deinitialize(count: maxFrames)
+                    slot.buffer.deallocate()
+                }
+                lock.deinitialize(count: 1)
+                lock.deallocate()
+            }
+
+            func setStreamID(_ id: String) {
+                os_unfair_lock_lock(lock)
+                streamID = id
+                os_unfair_lock_unlock(lock)
+            }
+
+            func tryPush(_ source: [Float], count: Int, sessionID: UInt64, sampleRate: Double, formatRevision: UInt64) -> Bool {
+                guard count > 0, count <= maxFrames, os_unfair_lock_trylock(lock) else { return false }
+                if queued >= slotCount {
+                    os_unfair_lock_unlock(lock)
+                    return false
+                }
+                let slotIndex = writeIndex
+                source.withUnsafeBufferPointer { pointer in
+                    if let base = pointer.baseAddress {
+                        slots[slotIndex].buffer.update(from: base, count: count)
+                    }
+                }
+                slots[slotIndex].count = count
+                slots[slotIndex].sessionID = sessionID
+                slots[slotIndex].sampleRate = sampleRate
+                slots[slotIndex].formatRevision = formatRevision
+                writeIndex = (writeIndex + 1) % slotCount
+                queued += 1
+                os_unfair_lock_unlock(lock)
+                drainSource.add(data: 1)
+                return true
+            }
+
+            private func drain() {
+                while true {
+                    os_unfair_lock_lock(lock)
+                    guard queued > 0 else {
+                        os_unfair_lock_unlock(lock)
+                        return
+                    }
+                    let slotIndex = readIndex
+                    let slot = slots[slotIndex]
+                    let payload = Data(bytes: slot.buffer, count: slot.count * MemoryLayout<Float>.size)
+                    let sessionID = slot.sessionID
+                    let sourceRate = slot.sampleRate
+                    let formatRevision = slot.formatRevision
+                    let stream = streamID
+                    readIndex = (readIndex + 1) % slotCount
+                    queued -= 1
+                    os_unfair_lock_unlock(lock)
+                    NotificationCenter.default.post(
+                        name: QtIOSAudioDSP.pcmTapNotification, object: payload,
+                        userInfo: ["sessionID": NSNumber(value: sessionID),
+                                   "sampleRateHz": NSNumber(value: sourceRate),
+                                   "streamID": stream, "formatRevision": NSNumber(value: formatRevision)]
+                    )
+                }
+            }
+        }
+
+        init() {
+            packetRing.setStreamID(analysisStreamID)
+        }
 
         func prepare(_ format: AudioStreamBasicDescription) {
             rate = format.mSampleRate
@@ -165,6 +320,9 @@ final class QtIOSAudioDSP {
             z1 = [Double](repeating: 0, count: max(1, min(32, channels)) * Self.bandCount)
             z2 = z1
             rampRemaining = 0
+            analysisCount = 0
+            analysisPacketFrames = Int(min(Double(analysisAccum.count), max(1.0, safeRate / 10.0)).rounded())
+            analysisFormatRevision &+= 1
             revision = UInt64.max
             if let report = reportSupport {
                 let value = supported
@@ -238,6 +396,19 @@ final class QtIOSAudioDSP {
             outA2[bandIndex] = a2 * invA0
         }
 
+        private func updateAnalysis(_ settings: Settings) {
+            if settings.analysisDiscontinuityRevision != analysisDiscontinuityRevision {
+                analysisDiscontinuityRevision = settings.analysisDiscontinuityRevision
+                analysisFormatRevision &+= 1
+                analysisCount = 0
+            }
+            if settings.analysisSessionID != analysisSessionID || !settings.analysis {
+                analysisCount = 0
+            }
+            analysisEnabled = settings.analysis
+            analysisSessionID = settings.analysisSessionID
+        }
+
         func update() {
             let initial = (revision == UInt64.max)
             let fetched: Settings? = initial ? QtIOSAudioDSP.shared.snapshot() : QtIOSAudioDSP.shared.trySnapshot()
@@ -246,6 +417,7 @@ final class QtIOSAudioDSP {
             revision = settings.revision
             eqEnabled = settings.equalizer
             enhanceEnabled = settings.enhance
+            updateAnalysis(settings)
 
             if settings.equalizer {
                 // Smoothstep log-frequency interpolation from 5 UI anchors to 10 octave bands
@@ -415,11 +587,44 @@ final class QtIOSAudioDSP {
             return value.isFinite ? softLimit(value) : 0.0
         }
 
+        private func captureStylePcm(_ bufferList: UnsafeMutableAudioBufferListPointer, _ commonFrames: Int,
+                                     _ totalChannels: Int) {
+            for frameIndex in 0..<commonFrames {
+                var monoSum = 0.0
+                for buffer in bufferList {
+                    let count = Int(buffer.mNumberChannels)
+                    guard let memory = buffer.mData else { return }
+                    for channel in 0..<count {
+                        let sampleIndex = frameIndex * count + channel
+                        let value: Double
+                        if floating && bits == 32 { value = Double(memory.assumingMemoryBound(to: Float.self)[sampleIndex]) }
+                        else if floating { value = memory.assumingMemoryBound(to: Double.self)[sampleIndex] }
+                        else { value = Double(memory.assumingMemoryBound(to: Int16.self)[sampleIndex]) / 32768.0 }
+                        monoSum += value.isFinite ? max(-1.0, min(1.0, value)) : 0.0
+                    }
+                }
+                analysisAccum[analysisCount] = Float(monoSum / Double(totalChannels))
+                analysisCount += 1
+                if analysisCount >= analysisPacketFrames {
+                    let sessionID = analysisSessionID
+                    let sourceRate = rate
+                    let formatRevision = analysisFormatRevision
+                    let countToSend = analysisCount
+                    analysisCount = 0
+                    if !packetRing.tryPush(analysisAccum, count: countToSend, sessionID: sessionID,
+                                           sampleRate: sourceRate, formatRevision: formatRevision) {
+                        analysisFormatRevision &+= 1
+                    }
+                }
+            }
+        }
+
         func process(_ list: UnsafeMutablePointer<AudioBufferList>, _ frames: Int) {
             guard supported, frames > 0 else { return }
             update()
             let dspActive = eqEnabled || enhanceEnabled
-            guard dspActive || rampRemaining > 0 else { return }
+            let tapAnalysis = analysisEnabled
+            guard dspActive || rampRemaining > 0 || tapAnalysis else { return }
             let bytesPerSample = Int(bits / 8)
             guard bytesPerSample > 0 else { return }
             let bufferList = UnsafeMutableAudioBufferListPointer(list)
@@ -434,6 +639,11 @@ final class QtIOSAudioDSP {
             }
             guard totalChannels > 0, totalChannels <= channels, commonFrames > 0 else { return }
 
+            if tapAnalysis {
+                captureStylePcm(bufferList, commonFrames, totalChannels)
+            }
+
+            guard dspActive || rampRemaining > 0 else { return }
             let runBiquads = eqEnabled || rampRemaining > 0
             for frame in 0..<commonFrames {
                 if rampRemaining > 0 { advanceRamp() }

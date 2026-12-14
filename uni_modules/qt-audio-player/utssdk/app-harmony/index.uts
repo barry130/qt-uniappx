@@ -168,6 +168,18 @@ function buildMetadata(assetId: string, title: string, artist: string, album: st
 // ==================== 模块级状态 ====================
 
 let gPlayer: media.AVPlayer | null = null
+let localAudioFile: fileIo.File | null = null
+
+function closeLocalAudio(): void {
+	const file = localAudioFile
+	localAudioFile = null
+	if (file == null) return
+	try {
+		fileIo.closeSync(file)
+	} catch (error) {
+		console.log('[QT Audio H] 关闭本地音频失败')
+	}
+}
 /** 在异步 createAVPlayer 完成前切换到 DLNA/停止时，旧创建回执必须释放自己。 */
 let gPlayerEpoch = 0
 /** 新播放操作撤销断开投屏后尚在等待远端 Stop 的本地恢复请求。 */
@@ -1232,7 +1244,15 @@ function setPlayerUrl(player: media.AVPlayer, uri: string): void {
 	if (dlnaActive() || gPlayer != player) return
 	try {
 		if (player.state == 'idle') {
-			player.url = uri
+			closeLocalAudio()
+			if (uri.startsWith('file:///') || uri.startsWith('/')) {
+				const path = uri.startsWith('file:///') ? uri.substring(7) : uri
+				const file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY)
+				localAudioFile = file
+				player.fdSrc = { fd: file.fd }
+			} else {
+				player.url = uri
+			}
 		} else if (player.state == 'error' || player.state == 'released') {
 			// 鸿蒙 AVPlayer 进入 error/released 后 reset() 可能不再回调 'idle'，直接销毁并重建干净实例
 			gPlayerEpoch++
@@ -1245,6 +1265,7 @@ function setPlayerUrl(player: media.AVPlayer, uri: string): void {
 			} catch (_) {
 				// 静默：坏态实例释放失败交给系统回收
 			}
+			closeLocalAudio()
 			gNextUri = uri
 			ensurePlayer()
 		} else {
@@ -1253,6 +1274,7 @@ function setPlayerUrl(player: media.AVPlayer, uri: string): void {
 			player.reset()
 		}
 	} catch (e) {
+		if (player.state == 'idle') closeLocalAudio()
 		fireError('设置播放地址失败: ' + (e != null ? e.toString() : 'unknown'))
 	}
 }
@@ -1307,6 +1329,7 @@ function attachPlayerListeners(player: media.AVPlayer): void {
 function onStateChange(player: media.AVPlayer, state: media.AVPlayerState): void {
 	// idle：换源时 reset 的落点，把寄存的地址真正赋上去
 	if (state == 'idle') {
+		closeLocalAudio()
 		const next = gNextUri
 		if (next.length > 0) {
 			gNextUri = ''
@@ -1771,6 +1794,7 @@ export function audioPlay(): void {
 		} catch (eRelease) {
 			// 静默：释放失败对象交给 GC，下次播放重建
 		}
+		closeLocalAudio()
 		gPlayer = null
 		gPlayerCreating = false
 	}
@@ -1903,6 +1927,7 @@ export function audioStop(): void {
 		}
 		gPlayer = null
 	}
+	closeLocalAudio()
 	// 释放闸门复位：release 之后状态已经归零，下次 ensurePlayer 必须能重新创建
 	gPlayerCreating = false
 	releaseSession()
@@ -2411,6 +2436,7 @@ function suspendLocalForDlna(): void {
 		try { player.stop() } catch (e) { /* 静默：未 prepare 的播放器由 release 兜底。 */ }
 		try { player.release() } catch (e) { /* 静默：已经释放的本地播放器无需重试。 */ }
 	}
+	closeLocalAudio()
 }
 function onDlnaTrackCompleted(): void {
 	const completed = dlnaState(), currentIndex = gIndex, revision = gDlnaReturnRevision
@@ -2507,3 +2533,11 @@ export function audioReplaceCurrent(item: AudioPlaylistItem, autoPlay: boolean, 
 }
 
 export function audioSetReplayGainEnabled(on: boolean): void {}
+
+export function audioIsTrackCached(_mediaId: string): boolean { return false }
+
+export function audioCachedTrackPath(_mediaId: string): string { return '' }
+
+export function audioExportCachedTrack(_mediaId: string, _destPath: string, onDone: (ok: boolean) => void): void {
+	if (onDone != null) onDone(false)
+}
