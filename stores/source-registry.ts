@@ -18,7 +18,12 @@ import { NETWORK_KIND_WIFI, NETWORK_KIND_CELLULAR } from "@/services/network-kin
 import type { QualityProfile } from "@/services/source-quality";
 import { usePlayerStore } from "@/stores/player";
 import { useDownloadsStore } from "@/stores/downloads";
-import { orderedSourceIds, sourceEnabled, SOURCE_POLICY_CHANGED_EVENT } from "@/services/source-policy";
+import {
+  orderedSourceIds,
+  reconcileSourcePolicyCatalog,
+  sourceEnabled,
+  SOURCE_POLICY_CHANGED_EVENT,
+} from "@/services/source-policy";
 import { ensureDataEngine, sourceMetaRevision, sourceMetaCurrent } from "@/services/source-engine";
 import type { RecommendationKind } from "@/stores/recommendation-source";
 
@@ -99,6 +104,9 @@ class SourceRegistryStore {
       this.catalog = registry.sources;
       this.accountMetaRevision = metaRevision;
       this.policySupported = registry.sourcePolicyVersion == 1;
+      if (this.policySupported) {
+        reconcileSourcePolicyCatalog(registry.sources.map((source: RegistrySource): string => source.id));
+      }
       this.applyPolicy();
       this.qualities = registry.qualities;
       this.ready = true;

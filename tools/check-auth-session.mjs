@@ -60,13 +60,13 @@ function boundary() {
   return { storage, requests, uni };
 }
 
-function loadAuth(b) {
+function loadAuth(b, clock = {}) {
   return load(read('services/auth.ts'), [
     'saveTokens', 'getAccessToken', 'getRefreshToken', 'clearTokens',
     'captureAuthSession', 'renewTokensIfCurrent', 'clearTokensIfCurrent',
     'getSessionEpoch', 'sessionIsCurrent', 'saveUserId', 'getUserId',
-    'parseTokenResponse', 'isTokenExpired', 'shouldRefreshToken',
-  ], { uni: b.uni, logWarn: noop });
+    'parseTokenResponse', 'isTokenExpired', 'shouldRefreshToken', 'watchSessionAvailability',
+  ], { uni: b.uni, logWarn: noop, ...clock });
 }
 
 function loadHttp(b, auth) {
@@ -258,6 +258,45 @@ await check('AUTH-03：清缓存后登录 B，不复用 A 的在途 /me，也不
   assert.equal(userCache.getCachedMe().get('user').get('id'), 'B');
   assert.equal(b.storage.has('qt-user-me:B'), true);
   assert.equal(b.storage.has('qt-user-me:A'), false);
+});
+
+await check('推荐来源在登录和退出时刷新，正常续期保留当前选择', async () => {
+  const fixture = boundary();
+  const auth = loadAuth(fixture);
+  const changes = [];
+  fixture.uni.$emit = event => changes.push([event, auth.getAccessToken().length > 0]);
+  const session = { accessToken: 'fixture', refreshToken: 'fixture', expiresAt: Date.now() + 3600000 };
+  auth.saveTokens(session);
+  auth.saveTokens(session, true);
+  auth.clearTokens();
+  assert.deepEqual(changes, [['qt-session-changed', true], ['qt-session-changed', false]]);
+});
+
+await check('停留在推荐页时会话到期隐藏入口，续期更新到期时间，退出取消定时器', async () => {
+  const fixture = boundary();
+  let now = 1000;
+  const timers = new Map();
+  const changes = [];
+  const auth = loadAuth(fixture, {
+    Date: { now: () => now },
+    setTimeout: (callback, delay) => { timers.set(now + delay, callback); return now + delay; },
+    clearTimeout: timer => timers.delete(timer),
+  });
+  fixture.uni.$emit = event => changes.push([event, !auth.isTokenExpired()]);
+  const session = { accessToken: 'fixture', refreshToken: 'fixture', expiresAt: now + 40000 };
+  auth.saveTokens(session);
+  auth.watchSessionAvailability();
+  auth.saveTokens({ ...session, expiresAt: now + 50000 }, true);
+  assert.deepEqual([...timers.keys()], [now + 20001]);
+  now += 20001;
+  const expire = timers.get(now);
+  timers.delete(now);
+  expire();
+  auth.watchSessionAvailability();
+  auth.saveTokens({ ...session, expiresAt: now + 50000 }, true);
+  auth.clearTokens();
+  assert.equal(timers.size, 0);
+  assert.deepEqual(changes, [true, false, true, false].map(valid => ['qt-session-changed', valid]));
 });
 
 console.log(`[check-auth-session] ${passed} 条认证/缓存用例通过`);

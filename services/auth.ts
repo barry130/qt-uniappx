@@ -11,6 +11,36 @@ const TOKEN_EXPIRY_KEY = "qt-token-expiry";
 /** 当前登录用户 id（收藏缓存归属标记，退出登录不清除，供换号检测） */
 const USER_ID_KEY = "qt-user-id";
 let sessionEpoch = 0;
+const TOKEN_EXPIRY_MARGIN_MS = 30000;
+let sessionExpiryTimer: number | null = null;
+let sessionAvailable: boolean | null = null;
+
+function refreshSessionAvailability(force: boolean): void {
+  if (sessionExpiryTimer != null) {
+    clearTimeout(sessionExpiryTimer);
+    sessionExpiryTimer = null;
+  }
+  const available = isLoggedIn();
+  const changed = sessionAvailable != null && sessionAvailable != available;
+  sessionAvailable = available;
+  if (available) {
+    const remaining = getTokenExpiry() - TOKEN_EXPIRY_MARGIN_MS - Date.now() + 1;
+    sessionExpiryTimer = setTimeout((): void => {
+      sessionExpiryTimer = null;
+      refreshSessionAvailability(false);
+    }, Math.min(2147483647, Math.max(1, remaining)));
+  }
+  if (force || changed) uni.$emit("qt-session-changed");
+}
+
+export function watchSessionAvailability(): void {
+  refreshSessionAvailability(false);
+}
+
+function notifySessionChange(force: boolean): void {
+  if (sessionAvailable != null) refreshSessionAvailability(force);
+  else if (force && typeof uni.$emit == "function") uni.$emit("qt-session-changed");
+}
 
 /** 登录、退出和换号会使所有旧异步提交失效；正常续期保留会话代次。 */
 export function getSessionEpoch(): number { return sessionEpoch; }
@@ -37,6 +67,7 @@ export function saveTokens(tokens: TokenInfo, renewal = false): void {
   uni.setStorageSync(ACCESS_TOKEN_KEY, tokens.accessToken);
   uni.setStorageSync(REFRESH_TOKEN_KEY, tokens.refreshToken);
   uni.setStorageSync(TOKEN_EXPIRY_KEY, tokens.expiresAt);
+  notifySessionChange(!renewal);
 }
 
 /** 读取 access token */
@@ -59,7 +90,7 @@ export function isTokenExpired(): boolean {
   const expiry = getTokenExpiry();
   if (expiry === 0) return true;
   // 提前 30 秒判断过期，避免边界情况
-  return Date.now() + 30000 > expiry;
+  return Date.now() + TOKEN_EXPIRY_MARGIN_MS > expiry;
 }
 
 /** 判断 token 是否需要刷新（剩余时间小于 5 分钟） */
@@ -75,6 +106,7 @@ export function clearTokens(): void {
   uni.removeStorageSync(ACCESS_TOKEN_KEY);
   uni.removeStorageSync(REFRESH_TOKEN_KEY);
   uni.removeStorageSync(TOKEN_EXPIRY_KEY);
+  notifySessionChange(true);
 }
 
 /** 保存当前登录用户 id（收藏缓存归属标记） */

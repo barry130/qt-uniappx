@@ -1,6 +1,6 @@
 import { getUserId } from "@/services/auth";
 
-const KEYS: string[] = ["qt-liked-songs", "qt-saved-playlists", "qt-local-playlists", "qt-default-fav-playlist"];
+const KEYS: string[] = ["qt-liked-songs", "qt-saved-playlists", "qt-local-playlists", "qt-default-fav-playlist", "qt-pinned-playlists"];
 const MIGRATED = "qt-collection-storage-v1";
 
 /** Device history remains global; editable collections belong to their last signed-in owner. */

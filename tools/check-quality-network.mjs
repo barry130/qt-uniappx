@@ -32,6 +32,22 @@ function fixture({ networkType = 'wifi', storage = null } = {}) {
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('  ✓ ' + name); }
 
+await check('late startup network probe never replaces a newer disconnection', async () => {
+  const boundary = host();
+  let reply;
+  boundary.uni.getNetworkType = options => { reply = options.success; };
+  const network = actual('services/network-kind.ts', { uni:boundary.uni });
+  network.currentNetworkKind();
+  const change = boundary.networkWatchers[0];
+  change({ networkType:'wifi', isConnected:false });
+  reply({ networkType:'wifi' });
+  assert.equal(network.isNetworkOffline(), true);
+  change({ networkType:'wifi', isConnected:true });
+  change({ networkType:'wifi', isConnected:true });
+  assert.equal(network.isNetworkOffline(), false);
+  assert.equal(boundary.events.filter(event => event[0] === network.NETWORK_ONLINE_EVENT).length, 1);
+});
+
 await check('network-kind: 检测前按移动网络保守处理，回调后收敛；非 wifi 一律移动网络口径', async () => {
   const b = fixture({ networkType: 'cellular' });
   assert.equal(b.network.currentNetworkKind(), 'cellular');

@@ -15,6 +15,7 @@ export type PackSignCheck = {
   ok: boolean;
   /** 失败原因（ok=true 时为 ""） */
   message: string;
+  retryable?: boolean;
 };
 
 /**
@@ -58,7 +59,35 @@ export function splitSignatureBlock(text: string): { content: string; sig: strin
   }
 }
 
+let verifiedPreview: string | null = null;
+let previewTimer: number | null = null;
+
+export function discardPackPreview(text: string): void {
+  if (verifiedPreview !== text) return;
+  verifiedPreview = null;
+  if (previewTimer != null) clearTimeout(previewTimer);
+  previewTimer = null;
+}
+
+export async function verifyPackPreview(text: string): Promise<PackSignCheck> {
+  const check = await verifySignatureNative(text);
+  if (check.ok) {
+    if (verifiedPreview != null) discardPackPreview(verifiedPreview);
+    verifiedPreview = text;
+    previewTimer = setTimeout(() => discardPackPreview(text), 60000);
+  }
+  return check;
+}
+
 export async function verifyOfficialSignature(text: string): Promise<PackSignCheck> {
+  if (verifiedPreview === text) {
+    discardPackPreview(text);
+    return { ok: true, message: "" };
+  }
+  return await verifySignatureNative(text);
+}
+
+async function verifySignatureNative(text: string): Promise<PackSignCheck> {
   const parts = splitSignatureBlock(text);
   if (parts.sig.length == 0) return { ok: false, message: "文件缺少有效的官方签名" };
   return await new Promise<PackSignCheck>((resolve) => {
@@ -71,7 +100,7 @@ export async function verifyOfficialSignature(text: string): Promise<PackSignChe
       resolve(r);
     };
     const guard = setTimeout(() => {
-      done({ ok: false, message: "验签超时，请重试" });
+      done({ ok: false, message: "验签超时，请重试", retryable: true });
     }, 10000);
     try {
       verifyPackSignature(parts.content, parts.sig, OFFICIAL_SIGN_PUBKEY_HEX, (result) => {

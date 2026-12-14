@@ -119,13 +119,20 @@ const downloadEnd = source.indexOf('\n}\n', downloadStart);
 const downloadCode = stripTypeScriptTypes(source.slice(downloadStart, downloadEnd + 2).replace(/^export /, ''), { mode: 'strip' });
 function downloadTransport() {
   const requests = [];
+  const progressListeners = [];
   const uni = {
-    downloadFile(options) { requests.push(options); },
+    downloadFile(options) {
+      requests.push(options);
+      return {
+        onProgressUpdate(listener) { progressListeners.push(listener); },
+        abort() {},
+      };
+    },
     request() { throw new Error('download must not enter the account HTTP gateway'); },
     getStorageSync() { throw new Error('download accessed account credentials'); },
   };
   const download = vm.runInNewContext(downloadCode + '\ndownloadExternalFile', { uni });
-  return { download, requests };
+  return { download, requests, progressListeners };
 }
 function downloadConsumer(s, options = {}) {
   const done = [], errors = [];
@@ -170,4 +177,21 @@ await test('bare model download returns original network errors and a stable mis
     assert.equal(current.errors[0].errMsg, expected);
     assert.deepEqual(current.done, []);
   }
+});
+
+await test('bare model download forwards uni.downloadFile totalBytesWritten and totalBytesExpectedToWrite progress', () => {
+  const s = downloadTransport();
+  const updates = [];
+  downloadConsumer(s, {
+    onProgress(receivedBytes, totalBytes) {
+      updates.push([receivedBytes, totalBytes]);
+    },
+  });
+  assert.equal(s.progressListeners.length, 1);
+  s.progressListeners[0]({ progress: 25, totalBytesWritten: 4506930, totalBytesExpectedToWrite: 18027718 });
+  s.progressListeners[0]({ progress: 0, totalBytesWritten: -1, totalBytesExpectedToWrite: -1 });
+  assert.deepEqual(updates, [
+    [4506930, 18027718],
+    [0, 0],
+  ]);
 });

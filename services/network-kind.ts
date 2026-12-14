@@ -16,6 +16,11 @@ let cachedKind = NETWORK_KIND_CELLULAR;
 let cachedOnline = true;
 let watching = false;
 
+export function isNetworkOffline(): boolean {
+  currentNetworkKind();
+  return !cachedOnline;
+}
+
 function applyType(networkType: string): void {
   const nextOnline = networkType != "none" && networkType.length > 0;
   const cameOnline = !cachedOnline && nextOnline;
@@ -38,10 +43,11 @@ function applyType(networkType: string): void {
 export function currentNetworkKind(): string {
   if (!watching) {
     watching = true;
+    let changed = false;
     try {
       uni.getNetworkType({
         success: (res) => {
-          applyType(res.networkType);
+          if (!changed) applyType(res.networkType);
         },
       });
     } catch (_) {
@@ -49,7 +55,8 @@ export function currentNetworkKind(): string {
     }
     try {
       uni.onNetworkStatusChange((res) => {
-        applyType(res.networkType);
+        changed = true;
+        applyType(res.isConnected === false ? "none" : res.networkType);
       });
     } catch (_) {
       // 静默：宿主环境或精简运行边界未提供网络状态监听时保持保守口径

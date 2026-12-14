@@ -274,7 +274,7 @@ await check('real page slot and shared touch handle reorder measured account car
       assert.equal(view.style(mountedClass(view.card('wyy').parent, 'qrl-body')[0]).transform, 'translateY(360px)');
       await view.dispatch(handle, 'touchend', { y: 440 }); await drain(); await view.flush();
       assert.deepEqual(view.cardOrder(), ['QQ音乐', '酷我', '网易云']);
-      assert.deepEqual(plain(b.policy.sourcePolicySnapshot()), { version: 1, enabled: ['wyy', 'kw'], order: ['qq', 'gone', 'kw', 'wyy'] });
+      assert.deepEqual(plain(b.policy.sourcePolicySnapshot()), { version: 1, enabled: ['wyy', 'kw'], order: ['qq', 'gone', 'kw', 'wyy'], known: ['wyy', 'kw', 'gone', 'qq'] });
       assert.equal(b.policyCalls().length, before + 1); assert.equal(b.storage.get('qt-source-auth-accounts'), accounts);
       assert.equal(b.quality.sourcePlayQualityOf('wyy', ''), '128'); assert.deepEqual(plain(b.page.expandedIds.value), []);
       assert.equal(view.scroll().props.direction, 'vertical');
@@ -284,13 +284,13 @@ await check('real page slot and shared touch handle reorder measured account car
       await view.dispatch(secondHandle, 'touchmove', { y: 80 }); await view.dispatch(secondHandle, 'touchend', { y: 80 });
       await drain(); await view.flush();
       assert.deepEqual(view.cardOrder(), ['酷我', 'QQ音乐', '网易云']);
-      assert.deepEqual(plain(b.policy.sourcePolicySnapshot()), { version: 1, enabled: ['wyy', 'kw'], order: ['kw', 'gone', 'qq', 'wyy'] });
+      assert.deepEqual(plain(b.policy.sourcePolicySnapshot()), { version: 1, enabled: ['wyy', 'kw'], order: ['kw', 'gone', 'qq', 'wyy'], known: ['wyy', 'kw', 'gone', 'qq'] });
       const thirdHandle = view.cardHandle('qq');
       await view.dispatch(thirdHandle, 'touchstart', { y: 200 }); await view.settleLayout();
       await view.dispatch(thirdHandle, 'touchmove', { y: 500 }); await view.dispatch(thirdHandle, 'touchend', { y: 500 });
       await drain(); await view.flush();
       assert.deepEqual(view.cardOrder(), ['酷我', '网易云', 'QQ音乐']);
-      assert.deepEqual(plain(b.policy.sourcePolicySnapshot()), { version: 1, enabled: ['wyy', 'kw'], order: ['kw', 'gone', 'wyy', 'qq'] });
+      assert.deepEqual(plain(b.policy.sourcePolicySnapshot()), { version: 1, enabled: ['wyy', 'kw'], order: ['kw', 'gone', 'wyy', 'qq'], known: ['wyy', 'kw', 'gone', 'qq'] });
       assert.equal(b.policyCalls().length, before + 3);
       assert.equal(b.storage.get('qt-source-auth-accounts'), accounts);
       assert.equal(b.quality.sourcePlayQualityOf('wyy', ''), '128');
@@ -610,10 +610,16 @@ await check('aggregate UI contains only enabled platforms while unavailable save
   assert.deepEqual(plain(b.aggregate.readAggregateSources()), ['wyy', 'qq', 'gone']);
   b.page.agToggle('kw'); assert.deepEqual(plain(b.aggregate.readAggregateSources()), ['wyy', 'qq', 'gone', 'kw']);
   b.state.catalog.push(source('gone', '恢复平台')); await b.registry.refresh(); await drain();
-  assert.equal(b.policy.sourceEnabled('gone'), false, 'newly installed platforms remain off after custom policy');
-  await b.page.changeMusicSource('gone', 0);
+  assert.equal(b.policy.sourceEnabled('gone'), true, 'first-seen platforms are enabled by the updated platform contract');
+  assert.equal(b.policy.sourceEnabled('qq'), false, 'catalog refresh must preserve an explicit disabled choice');
   assert.equal(b.page.agRows.value.find(row => row.id === 'gone').on, true);
   assert.equal(b.page.agRows.value.find(row => row.id === 'gone').name, '恢复平台');
+  await b.page.changeMusicSource('gone', 0);
+  await b.registry.refresh(); await drain();
+  assert.equal(b.policy.sourceEnabled('gone'), false, 'a platform disabled after discovery stays disabled on refresh');
+  assert.deepEqual(plain(b.aggregate.readAggregateSources()), ['wyy', 'qq', 'gone', 'kw']);
+  await b.page.changeMusicSource('gone', 0);
+  assert.equal(b.page.agRows.value.find(row => row.id === 'gone').on, true);
 });
 await check('real Vue cached computed values react to external policy and aggregate events', async () => {
   const b = await fixture(), oldRows = b.page.agRows.value, oldTick = b.page.refreshTick.value;
@@ -645,13 +651,14 @@ await check('actual unload/unmount removes exact page listeners and never detach
   for (const action of ['unload', 'unmounted']) {
     const b = await fixture(), event = b.policy.SOURCE_POLICY_CHANGED_EVENT;
     const registered = b.subscriptions.filter(item => item.op === 'on' && item.fn === b.page.refreshFromStorage);
-    assert.deepEqual(registered.map(item => item.name), [event, b.aggregate.AGGREGATE_SOURCES_CHANGED_EVENT]);
+    assert.deepEqual(registered.map(item => item.name), [event, b.aggregate.AGGREGATE_SOURCES_CHANGED_EVENT, 'qt-source-checkin-changed']);
     const globalCount = b.listeners.get(event).size - 1;
     assert.ok(globalCount >= 2);
     assert.equal(b.hooks[action].length, 1);
     for (const callback of b.hooks[action]) callback();
     assert.equal(b.listeners.get(event).size, globalCount);
     assert.equal(b.listeners.get(b.aggregate.AGGREGATE_SOURCES_CHANGED_EVENT).size, 0);
+    assert.equal(b.listeners.get('qt-source-checkin-changed').size, 0);
     assert.equal(b.listeners.get('qt-web-login-done').size, 0);
     for (const item of registered) assert.ok(b.subscriptions.some(off => off.op === 'off' && off.name === item.name && off.fn === item.fn));
     const tick = b.page.refreshTick.value;

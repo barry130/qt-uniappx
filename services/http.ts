@@ -49,6 +49,7 @@ export function downloadPublicCover(url: string): Promise<string> {
 export function downloadExternalFile(options: {
   url: string;
   filePath: string;
+  referer?: string;
   timeoutMs?: number;
   onProgress?: (receivedBytes: number, totalBytes: number) => void;
   onTask?: (task: any) => void;
@@ -57,16 +58,19 @@ export function downloadExternalFile(options: {
 }): void {
   const task = uni.downloadFile({
     url: options.url,
-    filePath: options.filePath,
+    ...(options.filePath ? { filePath: options.filePath } : {}),
+    ...(options.referer ? { header: { Referer: options.referer } } : {}),
     timeout: options.timeoutMs ?? 120000,
     success: (res) => options.success({ statusCode: res.statusCode, tempFilePath: res.tempFilePath ?? "" }),
     fail: (err) => options.fail({ errMsg: err.errMsg ?? "download-failed" }),
   });
   if (options.onTask != null) options.onTask(task);
   const onProgress = options.onProgress;
-  if (onProgress != null && task != null) {
-    task.onProgressUpdate((res: any): void => {
-      onProgress(res.loaded ?? 0, res.total ?? 0);
+  if (onProgress != null && task != null && task.onProgressUpdate != null) {
+    task.onProgressUpdate((res): void => {
+      const received = res.totalBytesWritten > 0 ? res.totalBytesWritten : 0;
+      const total = res.totalBytesExpectedToWrite > 0 ? res.totalBytesExpectedToWrite : 0;
+      onProgress(received, total);
     });
   }
 }
@@ -148,6 +152,10 @@ function isAstralUrl(url: string): boolean {
   return API_BASE_URL.length > 0 && url.startsWith(API_BASE_URL);
 }
 
+function isAnonymousListenBatch(url: string): boolean {
+  return url == API_BASE_URL + "app/recommend/listens/anonymous-batch";
+}
+
 /** 刷新/网关请求显式超时：不依赖平台默认（约 60s），避免刷新挂起期间排队请求一起挂 */
 const REFRESH_TIMEOUT_MS = 15000;
 
@@ -163,7 +171,7 @@ let pendingRequests: Array<{
   reject: (reason: any) => void;
   path: string;
   data: UTSJSONObject;
-  method: "GET" | "POST" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "DELETE";
   auth: boolean;
   extraHeaders: UTSJSONObject | null;
   epoch: number;
@@ -289,7 +297,7 @@ function settleAfterRefresh(
     reject: (reason: any) => void;
     path: string;
     data: UTSJSONObject;
-    method: "GET" | "POST" | "DELETE";
+    method: "GET" | "POST" | "PUT" | "DELETE";
     auth: boolean;
     extraHeaders: UTSJSONObject | null;
     epoch: number;
@@ -334,7 +342,7 @@ function settleAfterRefresh(
 function requestWithRefresh(
   url: string,
   data: UTSJSONObject,
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   auth: boolean,
   resolve: (value: any) => void,
   reject: (reason: any) => void,
@@ -347,10 +355,7 @@ function requestWithRefresh(
   const headers = new UTSJSONObject();
   headers.set("Content-Type", "application/json");
   const astral = isAstralUrl(url);
-  // 所有 astral 请求：本地有 satoken 就携带（后端据此识别测试人群、过滤登录可见内容），
-  // 不再要求调用方传 auth=true；auth 仅保留「401 自动刷新 + 主动续期」的语义。
-  // 外部绝对地址（非 astral 网关）不带，避免把登录态发给第三方。
-  if (token.length > 0 && astral) {
+  if (token.length > 0 && astral && !isAnonymousListenBatch(url)) {
     headers.set("satoken", token);
   }
   // 统一客户端系统头（X-App-Ut / X-App-Version / X-Device / X-OS）：凡是 astral 请求
@@ -415,7 +420,7 @@ function handleResponse(
   url: string,
   response: any,
   data: UTSJSONObject,
-  method: string,
+  method: "GET" | "POST" | "PUT" | "DELETE",
   auth: boolean,
   resolve: (value: UTSJSONObject) => void,
   reject: (reason?: any) => void,
@@ -459,7 +464,7 @@ function handleResponse(
   }
   const code = body.get("code");
   // 401 未授权：尝试刷新 token
-  if (code != null && (code as number) === 401) {
+  if (code != null && (code as number) === 401 && !isAnonymousListenBatch(url)) {
     if (!sessionIsCurrent(requestEpoch)) {
       reject(new Error("登录状态已变更，请重试"));
       return;
@@ -519,7 +524,7 @@ function handleResponse(
 export function apiRequest(
   path: string,
   data: UTSJSONObject = new UTSJSONObject(),
-  method: "GET" | "POST" | "DELETE" = "GET",
+  method: "GET" | "POST" | "PUT" | "DELETE" = "GET",
   auth = false,
   extraHeaders: UTSJSONObject | null = null
 ): Promise<UTSJSONObject> {

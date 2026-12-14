@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { read, load, host, deferred, drain, noop, UTSJSONObject } from './check-source-auth-session.mjs';
 
-function fixture() {
+function fixture(overrides = {}) {
   const b = host(), confirmations = [];
   const authNames = [...read('services/auth.ts').matchAll(/^export\s+(?:async\s+)?function\s+(\w+)/gm)].map((m) => m[1]);
   const auth = load(read('services/auth.ts'), authNames, { uni: b.uni, logWarn: noop });
@@ -23,7 +23,9 @@ function fixture() {
     useThemeStore: () => ({ skin: {} }), usePlayerStore: () => player, useDownloadsStore: () => downloads,
     useDislikesStore: () => ({}), useLyricOffsetStore: () => ({}), useSourceStore: () => ({}),
     useListenStatsStore: () => ({ songs: [] }), audioPlayer: { cacheSize: () => 0 }, musicApi,
+    AUTO_STYLE_EQ_KEY: 'qt-eq-auto-style', clearSongStyleCache: noop, setAutoStyleEqEnabled: noop,
     sourceSwitchCacheStat: () => ({ groups: 0, songs: 0 }), ttlEntryCount: () => 0,
+    ...overrides,
   });
   auth.saveUserId('A');
   auth.saveTokens({ accessToken: 'A-access', refreshToken: 'A-refresh', expiresAt: Date.now() + 3600000 });
@@ -38,6 +40,34 @@ function fixture() {
   for (const id of ['audio', 'playUrl', 'source', 'ttl', 'lyric']) page.toggle(id);
   page.toggle('account');
   return { ...b, auth, userCache, page, confirmations, preserved, player, downloads };
+}
+
+{
+  const pending = deferred();
+  const toggles = [];
+  const fakeNative = new Proxy({}, { get: () => noop });
+  const reset = fixture({
+    useSourceStore: () => fakeNative, audioPlayer: fakeNative, desktopLyric: fakeNative,
+    useThemeStore: () => fakeNative, useFontScaleStore: () => fakeNative, usePlayerBarStore: () => fakeNative,
+    usePlayerStore: () => ({ syncRepeatMode: noop, setQuality: noop, setSleep: noop }),
+    resetSourceQualities: noop, DOWNLOAD_CONCURRENCY_DEFAULT: 3,
+    isSongStyleOfflineSupported: () => true,
+    toggleSongStyleEnabled: (enabled, options) => { toggles.push([enabled, options.installIfMissing]); return pending.promise; },
+  });
+  reset.storage.set('qt-song-style-enabled', '0');
+  reset.page.toggle('account');
+  reset.page.toggle('settings');
+  reset.page.submit();
+  reset.confirmations[0].resolve(true);
+  await drain();
+  assert.deepEqual(toggles, [[true, true]]);
+  assert.equal(reset.storage.get('qt-song-style-enabled'), '0');
+  assert.equal(reset.page.busy.value, true);
+  pending.resolve({ ok: false, message: '模型加载失败' });
+  await drain();
+  assert.equal(reset.page.busy.value, false);
+  assert.ok(reset.toasts.at(-1).title.includes('曲风识别'));
+  console.log('  ✓ Settings reset waits for model verification and reports a disabled classifier');
 }
 
 const b = fixture();

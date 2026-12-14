@@ -213,7 +213,7 @@ export type RegistryOfficialQuality = { id: string; name: string; min: string };
  *  Cookie 的地址（空=按 domains 拼 https://{domain}/，host-only Cookie 如
  *  y.qq.com 的 qm_keyst 必须精确到登录域才读得到），note=展示给用户的一句话说明 */
 export type RegistryWebLogin = { url: string; cookieMarkers: string[]; note: string; captureUrls: string[] };
-export type RegistryAuthCaps = { methods: string[]; domains: string[]; officialQualities?: RegistryOfficialQuality[]; qrHint?: string; webLogin?: RegistryWebLogin };
+export type RegistryAuthCaps = { methods: string[]; domains: string[]; officialQualities?: RegistryOfficialQuality[]; qrHint?: string; webLogin?: RegistryWebLogin; dailyCheckIn?: boolean };
 /** 数据包注册表里的一个音质档位 */
 export type RegistryQuality = { id: string; name: string };
 /** 数据包注册表（音源清单 + 音质档位；宿主 UI 选项的唯一来源） */
@@ -773,6 +773,7 @@ export class MusicApi {
             // 通道只认手机QQ的扫一扫（2026-10-25 用户反馈「是让你下载QQ」），
             // 这一句必须由数据包下发，宿主不硬编码平台文案。
             src.auth = { methods: authMethods, domains: authDomains != null ? authDomains : [], qrHint: this.strOf(rawAuth.get("qrHint")) };
+            src.auth.dailyCheckIn = rawAuth.get("dailyCheckIn") === true;
             // 官方线路档位（v11 契约，{id,name,min} 对象数组低到高）：id=官方
             // level 同名直通，name=官方展示名，min=最低会员档。旧包没有/空数组
             // 时保持 undefined（= 登录态不切官方清单）。
@@ -1055,6 +1056,34 @@ export class MusicApi {
     return v != null ? v.toString() : "";
   }
 
+  private displayName(value: any): string {
+    const text = this.strOf(value);
+    if (text.indexOf("&") < 0) return text;
+    const entities = /&(amp|lt|gt|quot|apos|nbsp|#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6});/g;
+    let offset = 0;
+    let result = "";
+    let match: RegExpExecArray | null;
+    while ((match = entities.exec(text)) != null) {
+      const body = match[1];
+      let decoded = match[0];
+      if (body == "amp") decoded = "&";
+      else if (body == "lt") decoded = "<";
+      else if (body == "gt") decoded = ">";
+      else if (body == "quot") decoded = '"';
+      else if (body == "apos") decoded = "'";
+      else if (body == "nbsp") decoded = " ";
+      else {
+        const hex = body.charAt(1).toLowerCase() == "x";
+        const code = parseInt(body.substring(hex ? 2 : 1), hex ? 16 : 10);
+        if (code == 160) decoded = " ";
+        else if (code >= 32 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)) decoded = String.fromCodePoint(code);
+      }
+      result += text.substring(offset, match.index) + decoded;
+      offset = match.index + match[0].length;
+    }
+    return result + text.substring(offset);
+  }
+
   private numOf(v: any): number {
     if (v == null) return 0;
     const n = parseFloat(v.toString());
@@ -1065,9 +1094,9 @@ export class MusicApi {
   private songFromContract(item: UTSJSONObject, platform: string): Song {
     const song: Song = {
       id: this.strOf(item.get("id")),
-      name: this.strOf(item.get("name")),
-      singer: this.strOf(item.get("singer")),
-      album: this.strOf(item.get("album")),
+      name: this.displayName(item.get("name")),
+      singer: this.displayName(item.get("singer")),
+      album: this.displayName(item.get("album")),
       picUrl: this.strOf(item.get("picUrl")),
       platform,
       duration: this.numOf(item.get("interval")),
@@ -1099,7 +1128,7 @@ export class MusicApi {
     const platform = this.strOf(item.get("platform"));
     return {
       id: this.strOf(item.get("id")),
-      name: this.strOf(item.get("name")),
+      name: this.displayName(item.get("name")),
       picUrl: this.strOf(item.get("picUrl")),
       playCount: this.strOf(item.get("playCount")),
       platform: platform.length > 0 ? platform : fallbackPlatform,
@@ -1118,7 +1147,8 @@ export class MusicApi {
       }
     }
     playlist.tracks = tracks;
-    playlist.complete = detail.getBoolean("complete") == true;
+    const complete = detail.getBoolean("complete");
+    if (complete != null) playlist.complete = complete;
     return playlist;
   }
 
@@ -1126,7 +1156,7 @@ export class MusicApi {
     const desc = item.get("description");
     return {
       id: this.strOf(item.get("id")),
-      name: this.strOf(item.get("name")),
+      name: this.displayName(item.get("name")),
       picUrl: this.strOf(item.get("picUrl")),
       platform: this.strOf(item.get("platform")) as Source,
       description: desc != null ? this.strOf(desc) : "",
@@ -1136,7 +1166,7 @@ export class MusicApi {
   private artistFromContract(item: UTSJSONObject): Artist {
     return {
       id: this.strOf(item.get("id")),
-      name: this.strOf(item.get("name")),
+      name: this.displayName(item.get("name")),
       picUrl: this.strOf(item.get("picUrl")),
       platform: this.strOf(item.get("platform")),
     };
@@ -1145,8 +1175,8 @@ export class MusicApi {
   private albumFromContract(item: UTSJSONObject): Album {
     return {
       id: this.strOf(item.get("id")),
-      name: this.strOf(item.get("name")),
-      artist: this.strOf(item.get("artist")),
+      name: this.displayName(item.get("name")),
+      artist: this.displayName(item.get("artist")),
       picUrl: this.strOf(item.get("picUrl")),
       platform: this.strOf(item.get("platform")),
     };
@@ -1187,7 +1217,7 @@ export class MusicApi {
     // 歌单分类：本地持久缓存 7 天（分类集合基本不变，是最稳定的一份数据）。
     // 读必须走 ttlReadUtso：调用方拿 UTSJSONObject 用 .get 取字段，而普通
     // JSON.parse 读出的是无 .get 的纯对象（真机已踩：item.get is not a function）。
-    const ttlKey = "plcats:" + this.packFp() + ":" + source;
+    const ttlKey = "plcats:v2:" + this.packFp() + ":" + source;
     const stored = ttlReadUtso(ttlKey, MusicApi.TTL_7D) as UTSJSONObject[] | null;
     if (stored != null && stored.length > 0) return stored;
     const args = new UTSJSONObject();
@@ -1200,9 +1230,9 @@ export class MusicApi {
       const item = raw[i] as UTSJSONObject;
       const category = new UTSJSONObject();
       category.set("id", this.strOf(item.get("id")));
-      category.set("name", this.strOf(item.get("name")));
+      category.set("name", this.displayName(item.get("name")));
       const group = item.get("group");
-      category.set("group", group != null ? this.strOf(group) : null);
+      category.set("group", group != null ? this.displayName(group) : null);
       categories.push(category);
     }
     if (categories.length > 0) ttlWrite(ttlKey, categories);

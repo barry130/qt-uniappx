@@ -31,6 +31,11 @@ export function parseJsonToUtso(text) {
 }
 export function load(text, names, extra = {}) {
   if (extra.uni) extra = { ...extra, ...sourcePolicyFixture(extra.uni) };
+  if (text.includes('from "@/services/source-checkin"')) {
+    extra = { runSourceCheckIn: async () => {}, setSourceAutoCheckIn: () => {}, sourceCheckInBusy: () => false,
+      sourceCheckInState: () => ({ enabled: true, message: '等待每日签到' }),
+      SOURCE_CHECKIN_CHANGED_EVENT: 'qt-source-checkin-changed', ...extra };
+  }
   if (extra.uni && text.includes('<script setup') &&
       (text.includes('composables/use-qt-tv') || text.includes('composables/use-qt-layout'))) {
     const ui = tvScriptFixture(extra);

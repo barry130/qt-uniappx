@@ -400,6 +400,25 @@ await check('refresh network and business failures drain all 401 callers, releas
   }
 });
 
+await check('anonymous listen backlog keeps client headers and does not use or refresh the signed-in account', async () => {
+  const env = environment();
+  env.login();
+  env.replies.push(
+    { data: '{"code":200,"data":{"accepted":1}}' },
+    { data: '{"code":401,"msg":"batch rejected"}' },
+    { data: '{"code":200,"data":{"accepted":1}}' },
+  );
+  const anonymous = () => env.http.apiRequest('app/recommend/listens/anonymous-batch', new UTSJSONObject(), 'POST', false);
+  assert.equal((await anonymous()).get('accepted'), 1);
+  assert.equal(env.requests[0].header.get('satoken'), null);
+  assert.equal(env.requests[0].header.get('X-App-Ut'), 'app-harmony');
+  await assert.rejects(anonymous(), { message: 'batch rejected' });
+  await env.http.apiRequest('app/recommend/listens/batch', new UTSJSONObject(), 'POST', true);
+  assert.equal(env.requests.length, 3);
+  assert.equal(env.requests[2].header.get('satoken'), 'old-token');
+  env.assertText();
+});
+
 await check('external API URLs retain their absolute address and receive no token or client headers', async () => {
   const env = environment();
   env.login();

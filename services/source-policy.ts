@@ -1,5 +1,5 @@
 /** Device-owned platform preferences. Empty enabled means all off; null means the untouched default. */
-export type SourcePolicy = { version: number; enabled: string[] | null; order: string[] };
+export type SourcePolicy = { version: number; enabled: string[] | null; order: string[]; known?: string[] };
 export const SOURCE_POLICY_KEY = "source.platformPolicy.v1";
 export const SOURCE_POLICY_CHANGED_EVENT = "qt-source-policy-changed";
 export const SOURCE_POLICY_CHANGED_MESSAGE = "音乐源设置已变化，请重试";
@@ -14,11 +14,28 @@ function idsOf(value: any): string[] {
   }
   return out;
 }
+function mergeUniqueIds(first: string[], second: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < first.length; i++) {
+    const item = first[i];
+    if (item.length > 0 && out.indexOf(item) < 0) out.push(item);
+  }
+  for (let i = 0; i < second.length; i++) {
+    const item = second[i];
+    if (item.length > 0 && out.indexOf(item) < 0) out.push(item);
+  }
+  return out;
+}
 export function parseSourcePolicy(raw: string): SourcePolicy {
-  if (raw.trim().length == 0) return { version: 1, enabled: null, order: [] };
+  if (raw.trim().length == 0) return { version: 1, enabled: null, order: [], known: [] };
   const value = JSON.parse(raw) as SourcePolicy;
   if (value == null || value.version != 1) throw new Error("不支持的音乐源设置版本");
-  return { version: 1, enabled: value.enabled === null ? null : idsOf(value.enabled), order: idsOf(value.order) };
+  const enabled = value.enabled === null ? null : idsOf(value.enabled);
+  const order = idsOf(value.order);
+  const known = value.known === undefined
+    ? mergeUniqueIds(enabled ?? [], order)
+    : idsOf(value.known);
+  return { version: 1, enabled, order, known };
 }
 let policy: SourcePolicy = { version: 1, enabled: null, order: [] };
 let loaded = false;
@@ -42,7 +59,12 @@ function load(): void {
 }
 export function sourcePolicySnapshot(): SourcePolicy {
   load();
-  return { version: 1, enabled: policy.enabled == null ? null : policy.enabled.slice(), order: policy.order.slice() };
+  return {
+    version: 1,
+    enabled: policy.enabled == null ? null : policy.enabled.slice(),
+    order: policy.order.slice(),
+    known: (policy.known ?? []).slice(),
+  };
 }
 export function sourcePolicyRevision(): number { load(); return revision; }
 export function sourcePolicyError(): string { load(); return error; }
@@ -94,7 +116,8 @@ export function toggleSource(id: string, catalog: string[]): void {
   if (index >= 0) enabled.splice(index, 1); else enabled.push(id);
   const order = current.order.slice();
   for (let i = 0; i < catalog.length; i++) if (order.indexOf(catalog[i]) < 0) order.push(catalog[i]);
-  saveSourcePolicy({ version: 1, enabled, order });
+  const known = mergeUniqueIds(current.known ?? [], catalog);
+  saveSourcePolicy({ version: 1, enabled, order, known });
 }
 /** Reorder the full installed card list atomically, retaining absent IDs in their saved slots. */
 export function reorderSources(ids: string[], catalog: string[]): boolean {
@@ -111,7 +134,8 @@ export function reorderSources(ids: string[], catalog: string[]): boolean {
   for (let i = 0; i < order.length; i++) {
     if (visible.indexOf(order[i]) >= 0) { order[i] = ids[slot]; slot++; }
   }
-  saveSourcePolicy({ version: 1, enabled: current.enabled, order });
+  const known = mergeUniqueIds(current.known ?? [], catalog);
+  saveSourcePolicy({ version: 1, enabled: current.enabled, order, known });
   return true;
 }
 export function moveSource(id: string, catalog: string[], direction: number): void {
@@ -125,5 +149,36 @@ export function moveSource(id: string, catalog: string[], direction: number): vo
   const target = visible[targetIndex];
   const a = order.indexOf(id), b = order.indexOf(target);
   order[a] = target; order[b] = id;
-  saveSourcePolicy({ version: 1, enabled: current.enabled == null ? catalog.slice() : current.enabled.slice(), order });
+  const known = mergeUniqueIds(current.known ?? [], catalog);
+  saveSourcePolicy({
+    version: 1,
+    enabled: current.enabled == null ? catalog.slice() : current.enabled.slice(),
+    order,
+    known,
+  });
+}
+
+/** Enable first-seen platforms once without reviving explicitly disabled ones. */
+export function reconcileSourcePolicyCatalog(catalog: string[]): boolean {
+  load();
+  if (error.length > 0 || capability === false || policy.enabled == null) return false;
+  const known = policy.known ?? mergeUniqueIds(policy.enabled ?? [], policy.order);
+  const added = catalog.filter((id: string): boolean => known.indexOf(id) < 0);
+  const order = mergeUniqueIds(policy.order, catalog);
+  const nextKnown = mergeUniqueIds(known, catalog);
+  const enabled = policy.enabled.length == 0
+    ? []
+    : mergeUniqueIds(policy.enabled, added);
+  if (
+    added.length == 0 &&
+    policy.known !== undefined &&
+    JSON.stringify(order) == JSON.stringify(policy.order) &&
+    JSON.stringify(nextKnown) == JSON.stringify(policy.known)
+  ) return false;
+  try {
+    saveSourcePolicy({ version: 1, enabled, order, known: nextKnown });
+    return true;
+  } catch (_) {
+    return false;
+  }
 }

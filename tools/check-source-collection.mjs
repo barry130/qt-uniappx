@@ -56,8 +56,9 @@ const player=read('stores/player.ts');
 const start=player.indexOf('  private async prepareCollectChoice(');
 const end=player.indexOf('\n  collectDupConflicts(',start);
 let epoch=1,decision=async()=>result,writes=0,durable=null,queued=[];
-const toasts=[];
+const toasts=[],preferenceEvents=[];
 const tx=vm.createContext({
+  uni:{$emit:(name,payload)=>preferenceEvents.push({name,payload})},
   prepareCollectionWrite() {},
   getSessionEpoch:()=>epoch,LIKED_KEY:'test-liked',
   collectKey:s=>s.platform+':'+s.id,
@@ -88,11 +89,14 @@ assert.equal(host.likedSongs[1].platform,'wyy');
 assert.equal(writes,1);
 assert.ok(queued.every(op=>JSON.parse(op.dataJson).pid==='one'));
 assert.equal(durable.length,2);
+assert.deepEqual(preferenceEvents.map(({name,payload})=>[name,payload.song.platform,payload.song.id,payload.value]),[['qt-recommend-preference','wyy','1','like']]);
+preferenceEvents.length=0;
 const unchanged=hostFor([{...a,pids:['one','two']}],false),oldReference=unchanged.likedSongs;
 queued=[];await unchanged.collectWithChoice([b],'one');
 assert.equal(unchanged.likedSongs,oldReference);
 assert.equal(unchanged.likedSongs[0].pids.join(','),'one,two');
 assert.equal(queued.length,0);assert.ok(toasts.includes('收藏保存失败，原有歌曲已保留'));
+assert.equal(preferenceEvents.length,0,'failed collection writes must not publish a recommendation preference');
 decision=async()=>null;
 const cancelledHost=hostFor([{...a,pids:['one','two']}]),before=writes;
 assert.equal(await cancelledHost.collectWithChoice([b],'one'),false);assert.equal(writes,before);
@@ -108,6 +112,7 @@ decision=async()=>{epoch++;return result;};
 assert.equal(await multi.collectWithChoice([b],'one'),false);assert.equal(writes,before);
 decision=async()=>{multi.likedSongs.push({...c,pids:['one']});return result;};
 assert.equal(await multi.collectWithChoice([b],'one'),false);assert.equal(writes,before);
+assert.equal(preferenceEvents.length,0,'cancelled or stale collection choices must not publish preferences');
 decision=async(_name,existing,incoming)=>api.buildCollectChoice(existing,incoming);
 const local=song('local','/music/local.flac');local.url='file:///music/local.flac';
 const localHost=hostFor([]);assert.equal(await localHost.collectWithChoice([local],'one'),true);

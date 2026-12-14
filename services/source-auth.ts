@@ -135,6 +135,19 @@ export type SourceAuthCheck = {
 /** 一轮后台保活的简单统计（checked = 尝试的源数，rotated = 轮换落库数） */
 export type KeepaliveStats = { checked: number; rotated: number };
 
+export type SourceDailyCheckInResult = { status: string; message: string };
+
+export async function authDailyCheckIn(source: string, cookie: string, current: () => boolean): Promise<SourceDailyCheckInResult> {
+  const args = new UTSJSONObject();
+  args.set("source", source);
+  args.set("cookie", cookie);
+  const result = await authInvoke("authDailyCheckIn", args, current);
+  const status = result.get("status");
+  const message = result.get("message");
+  if ((status != "claimed" && status != "unavailable") || typeof message != "string") throw new Error("签到返回格式异常，请更新音源包后重试");
+  return { status: status.toString(), message: message };
+}
+
 // ---------- 小工具 ----------
 
 /** 源 id 形状校验：数据包下发的源 id 都是短标识（wyy/bili 这类），脏数据直接丢 */
@@ -563,6 +576,7 @@ function isMissingEntryError(message: string): boolean {
 }
 
 function packOutdatedV9(entry: string): Error {
+  if (entry == "authDailyCheckIn") return new Error("数据包版本过旧：缺少 authDailyCheckIn 入口，需要 META_REVISION 22 及以上，请到音源包管理更新后重试");
   return new Error(
     "数据包版本过旧：缺少 " + entry + " 入口（需要 2026.10.24.1 / META_REVISION 9 及以上的数据包），请到「设置 → 音源包管理」更新后重试",
   );
