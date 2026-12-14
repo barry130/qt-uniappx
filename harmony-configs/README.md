@@ -1,5 +1,11 @@
 # harmony-configs —— 鸿蒙工程覆盖层
 
+## 本地音乐与曲风能力
+
+`pages/local/index.uvue` 在 HarmonyOS NEXT 通过系统文件选择器导入音频。`qt-app-native` 将选中的音频复制到应用私有目录。扫描和删除只处理应用内副本，原文件保留。验证时可依次检查取消选择、重复导入、重新扫描、删除副本及本地播放切换在线播放。`node tools/check-local-search.mjs` 覆盖这些接口的模拟调用。
+
+当前 HarmonyOS 播放器未接入 Discogs-EffNet 所需的 PCM 接口，客户端按平台能力关闭曲风分析和模型下载。Android 与 iOS 的模型依赖只在各自原生工程中配置。
+
 HBuilderX 编译鸿蒙时的真实流程（读 `HarmonyLauncher.js` 的 `run()` 得到）：
 
 1. `prepareHarmonyProjectPath()`：把内置模板工程解压到 `unpackage/dist/dev/app-harmony/`，

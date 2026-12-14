@@ -7,7 +7,7 @@
 | 平台 | 麦克风 PCM | 端侧字幕 | 当前播放声音 |
 | --- | --- | --- | --- |
 | Android | AudioRecord、PCM16、单调时钟 | sherpa-onnx OnlineRecognizer，下载式 Zipformer 中文模型 | Media3 AudioSink 的原生 PCM 订阅 |
-| iOS | AVAudioEngine 硬件格式 tap，AVAudioConverter 转为 16k/mono/PCM16 | SFSpeechRecognizer，强制 requiresOnDeviceRecognition，按设备 locale 能力判断 | AVPlayer 尚无 PCM tap，应用层支持位为 false |
+| iOS | AVAudioEngine 硬件格式 tap，AVAudioConverter 转为 16k/mono/PCM16 | SFSpeechRecognizer，强制 requiresOnDeviceRecognition，按设备 locale 能力判断 | 播放器 PCM tap 提供给曲风分析；无 PCM 时识别入口关闭 |
 | HarmonyOS | AudioCapturer 16k/mono/PCM16 | CoreSpeechKit 系统离线模型（online: 1） | AVPlayer 尚无 PCM tap，应用层支持位为 false |
 | Web/其他 | 不开启原生采集 | 不开启端侧引擎 | 不开启原生采样 |
 
@@ -37,6 +37,22 @@ Android 的 `micStartPcmTap`、`asrStartStream` 和 `asrStartPlaybackStream` 使
 
 指纹算法改编自 MIT ShazamIO，固定参考 commit 6f4f9f4c07aa01f17391d5322a990da5b27d53c5；完整声明见 LICENSE.shazamio。频谱峰及左右邻点使用同一对数尺度，频率偏移按 qt-pc 的方式向零截断；签名只编码有谱峰的频带。前处理先将 PCM16 转为归一化浮点值，增益上限为 8 倍，避免把微弱噪声无限放大。
 
+## 播放曲风识别
+
+Android 与 iOS 共用 Discogs-EffNet ONNX 模型（400 类）。曲风识别默认开启。启动时仅在识别已开启且平台支持时检查模型，缺少模型会在后台下载约 18 MB，可能使用移动数据。下载后校验固定 SHA-256 并验证原生运行时。当前仍在播放可分析的普通歌曲时会自动重新识别，也可点击「重新识别」。关闭功能时停止分析并释放模型。证据不足时曲风显示未知，歌曲继续播放。
+
+整曲识别优先复用本地文件与播放器完整缓存。手动分析允许下载时可使用临时的 128 kbps 音频，任务结束后清理。Android 的采样处理、模型加载和文件分析使用后台优先级，ONNX 算子内线程数为 1。缓存探测与上报条件详见[曲风分析与推荐上报排查](../../docs/SONG_STYLE_RECOMMENDATION_DIAGNOSTICS.md)。
+
+使用播放 PCM 逐步取样时，约播放 8 秒进行首判，曲目足够长时再于约 40% 和 65% 进度各补采一窗。每窗采集 6.4 秒，连续窗口至少间隔 12 秒。PCM 在模型工作线程转为 16 kHz 单声道，生成 96 维 log-mel 特征并切为重叠窗口送入模型。每窗最多保留 32 个细类标签，跨窗按本地 RMS 加权融合，再汇总为 15 个中文大类。RMS 仅用于本地融合，报告不含 BPM 或其他声学统计。
+
+整曲分析完成或多窗融合结束后，每首歌用一份报告上传最多 5 个不同的有效大类及最多 12 条 `rawTags`。未完成的窗口只保存在本地。播放页显示得分最高的大类，播放来源详情和均衡器同时展示其他候选。全部未知或零分时跳过曲风上报，播放记录照常结算。PC 与 UniAppX 使用同一份 400 类类别顺序和相同大类映射。
+
+当前平台范围：Android 使用 Media3 已消费的播放 PCM 与 ONNX Runtime；iOS 使用播放器 PCM tap 与 `onnxruntime-objc`。HarmonyOS、Web 和其他平台目前没有接入播放器 PCM 分析及该模型下载，识别入口按平台能力关闭，不会假报模型就绪。
+
+模型及类别资源来自 [Essentia Discogs-EffNet](https://essentia.upf.edu/models/feature-extractors/discogs-effnet/)（ONNX 镜像仓 `Heyian/discogs-effnet-onnx`，固定版本 `99d4b0ef1fd5d798f2afe049285c7d551e768e07`，SHA-256 `a280825b334797cf677939db8cd5762c0392aedd0ca6415dbc1cd083f045e43c`）。模型许可为 **CC BY-NC-SA 4.0**；该许可包含非商业使用限制及相同方式共享条件。商业分发前须取得适用授权并完成许可核验。
+
+回归检查覆盖 Android 生产 Kotlin 编译、采样生命周期、6.4 秒窗口和 400 类聚合，以及 iOS Swift 语法解析与 UTS 桥接契约。当前 Windows 环境不能运行 Xcode，因此 iOS CocoaPods 完整构建和 Android/iOS 真机推理性能、识别准确率仍需在对应工具链和设备上验证；未验证前不代表准确率已提升。
+
 ## 端侧字幕
 
 - Android 固定模型：tokens.txt、encoder-epoch-99-avg-1.int8.onnx、decoder-epoch-99-avg-1.onnx、joiner-epoch-99-avg-1.int8.onnx。多镜像下载后逐文件核对固定 SHA-256，全部通过才保存模型目录。
@@ -48,6 +64,7 @@ Android 的 `micStartPcmTap`、`asrStartStream` 和 `asrStartPlaybackStream` 使
 
 - micCaptureSupported / micEnsurePermission / micTapActive / micStartPcmTap / micStopPcmTap
 - asrEngineSupported / asrModelFilesReady / asrStartStream / asrStartPlaybackStream
+- styleAnalysisSupported / styleModelFilesReady / releaseStyleModelSession / styleAnalysisActive / startPlaybackStyleAnalysis
 - asrAcceptPcmFrame / asrStreamActive / asrStopStream
 - ensureDir / renameFile / fileSha256B64
 - Android 识曲采音：micStartSongPcmTap；后台计算：fingerprintSongBase64Async / cancelSongFingerprintTask；自定义供应商音频：buildSongWavBase64

@@ -1,6 +1,6 @@
 # iOS 原生功能接入
 
-更新：2026-11-09。现有业务接口保留在 UTS 服务中，复杂系统操作由 Swift
+2026-12-14 更新。现有业务接口保留在 UTS 服务中，复杂系统操作由 Swift
 原生文件实现。整应用最低 iOS 版本为 14.0。
 
 ## 已接入功能和依赖
@@ -10,6 +10,7 @@
 | 本机播放、队列、缓存、速度、音量、音频中断 | AVFoundation、AVAudioSession | `qt-audio-player/app-ios/QtIOSAudio.swift` |
 | 后台本机音频、锁屏/耳机命令、媒体信息和封面 | MediaPlayer、AVFoundation | 同上及音频插件 Info.plist |
 | 五段 EQ 与音量增强 | MediaToolbox MTAudioProcessingTap、AudioToolbox | `QtIOSAudioDSP.swift` |
+| 播放曲风识别、文件分析和模型校验 | AVFoundation、CryptoKit、`onnxruntime-objc` 1.17.1 | `qt-audio-recognition/utssdk/app-ios/QtIOSPlaybackStyle.swift`、`QtDiscogsEffNet.swift` |
 | Referer 保护的流式音频 | 公开 AVAssetResourceLoader、URLSession | `QtIOSHTTPAudioLoader.swift` |
 | 普通 DLNA | Darwin UDP、Foundation XML/SOAP、Network TCP | `QtIOSDLNAProtocol.swift`、`QtIOSDLNA.swift` |
 | JS 音源包、ESM、网络宿主、定时器和验签 | WebKit、Foundation、CryptoKit Ed25519 | `qt-js-engine/app-ios/QtJsEngineNative.swift`、`index.uts` |

@@ -17,19 +17,19 @@ TV 继续复用下方全部组件族。共享布局 `isTv` 控制字体/尺寸�
 | 场景 | 首选 | 状态 / 事件 |
 |---|---|---|
 | 临时命令或单选列表 | qt-action-sheet / 全局 host | actions / selectedIndex；select(action,index)、close |
-| 列表、短标签、选择卡片、下拉入口 | qt-option | label、description、selected、disabled、kind（row/chip/card/swatch/field/menu/segment）；field 内置箭头，可选 truncateLabel 单行省略、fitContent 按内容收紧宽度（均默认关闭）、size=sm 缩小字段字号（默认 md，触控高度不变），menu 用于操作表，segment 为分段器选项；select；singleLine 完整单行标签；rowMinHeightPx 原生行高下限；labelAlign（left/center）标签在整行内居中；preview 插槽与 indicator 可选勾 |
+| 列表、短标签、选择卡片、下拉入口 | qt-option | label、description、selected、disabled、kind（row/chip/card/swatch/field/menu/segment）；field 内置箭头，可选 truncateLabel 单行省略、fitContent 按内容收紧宽度（均默认关闭）、compact 显式收紧字段高度 / 内边距 / 字号（默认关闭）、size=sm 缩小字段字号（默认 md，触控高度不变），menu 用于操作表，segment 为分段器选项；select；singleLine 完整单行标签；rowMinHeightPx 原生行高下限；labelAlign（left/center）标签在整行内居中；preview 插槽与 indicator 可选勾 |
 | 多选 / 全选 | qt-checkbox；歌曲行已有选择态 | checked、disabled、size、indicator（默认 check，dot 兼容）；change(boolean) |
 | 升降调调节 | qt-pitch-controls | visible、value(-12..12 整数)、supported；update:visible、change(integer)；原调0，实际服务与能力回读由页面负责 |
 | 布尔设置 | qt-switch | modelValue、disabled；change(boolean)、update:modelValue |
 | 单选分段 / 横向标签 | qt-segmented | list、modelValue、itemGap、scrollable、disabled；change、update:modelValue；选项复用 QtOption segment |
-| 排序键 / 方向 | qt-sort-panel | sortKey、sortDesc；select、desc；再次点当前键回 none |
+| 排序键 / 方向 | qt-sort-panel | sortKey、sortDesc，发出 select、desc。选择字段后显示方向，点默认顺序或再次点当前字段回到 none |
 | 直接拖动卡片改顺序 | qt-reorder-list | items(id/disabled)、disabled；default slot 携带 id/index/handle；reorder(ids) 仅放手提交，active(boolean) 协调父滚动 |
 | 单曲 / 批量收藏 | qt-playlist-picker | selectedIds、createPlaylist(name)；单曲 confirm，批量 toggle；两个独立实例 |
 | 收藏中的重复版本 | qt-collect-choice-host | 分组多选；取消不提交，每组至少保留一个版本 |
 | 普通弹层外壳 | qt-sheet | visible、title、subtitle、dismissible、footerFlush；可选 estimatedBodyHeight、footerHeight（px），contentKey、scrollIntoView、scrollId；close、update:visible、resize；default/footer slots，标题、footer 与底部安全区固定；可选 body 作用域插槽提供 height，供独立多列 / 虚拟列表管理正文 |
 | 弹层内部滚动 | qt-popup-scroll | initialHeight 提供首帧内容估算，maxHeight 收窄高度，contentKey 触发重测，tvId / scrollIntoView 承接焦点和选中定位，resize 回传实测高度；仅内容溢出才滚动，面板最多占可用窗口高度 60% |
 | 每日推荐 / 私人 FM 供给 | qt-recommendation-source-control | kind=daily/fm；两份来源独立；change(kind)；字段只显示来源名称，常规模式下方显示账号；compact（日推）只在异常时显示提示；同排右侧为调节图标与「管理」短标签的 QtButton ghost，labelWeight=normal，打开音源平台管理；下拉仅选来源，复用全局选择宿主 |
-| 批量管理条 | qt-batch-bar | count / total；toggle / download / collect / cancel |
+| 批量管理条 | qt-batch-bar | count / total，toggle / download / collect / enqueue / cancel。横排与纵排均用「加入队列」触发 enqueue |
 | 歌曲列表常规操作条 | qt-song-list-actions | countText / secondaryLabel / secondaryIcon；secondary / play / select；歌单详情、每日新歌和每日推荐共用数量在左、操作在右的排列 |
 
 `qt-song-list-actions` 提取歌单详情原有的数量、次要操作、播放全部和批量入口，避免三页维护不同尺寸与顺序。它是列表业务组合，复用 QtIcon、主题与字号；QtButton 不承载数量和整组排列，QtBatchBar 只负责进入选择后的批量操作，两者不替代此组合。按钮保留歌单详情的胶囊外观，外层扩大触控区域；宿主继续负责吸顶与选择态切换。
@@ -48,7 +48,7 @@ TV 继续复用下方全部组件族。共享布局 `isTv` 控制字体/尺寸�
 - 长清单打开、异步列表到货、外部选择变化、字号和窗口变化时自动露出选中项。横滚保真实内容宽与 `scroll-left`；原生纵滚使用 [useQtSelectionReveal](<../composables/use-qt-selection-reveal.ts>) 的实例唯一 ID / anchor、代次和卸载取消。
 - 多选在打开或外部集合变化时定位首个列表顺序命中的选中项；用户点选不应每次抢走正在浏览的位置。
 - 共享开关只接一次原业务更新：使用 `:model-value` + `@change`，或 `v-model`，不要同时双向绑定又调用反转函数。
-- 普通下拉入口统一使用 `QtOption kind="field" size="sm"`，页面只保留布局，不复制边框、文字皮肤或下箭头。适用于音源音质、播放 / 下载设置、首页和推荐来源、FM 模式 / 场景、广播筛选、AI 配置及歌单导入；设置总览的直接选择项也使用字段，页面导航保持原入口。外观一致不等于等宽：短值用 `fitContent` 按内容收紧，长表单字段按需伸展；标题与字段优先同行，放不下才换行，不强制上下排列。稳定 TV ID 放在实际字段上，可点击父行用 `qt-tv-skip` 排除重复焦点。保留长值换行与字段触控下限，紧凑来源入口可显式 `truncateLabel`。
+- 普通下拉入口统一使用 `QtOption kind="field" size="sm"`，页面只保留布局，不复制边框、文字皮肤或下箭头。适用于音源音质、播放 / 下载设置、首页和推荐来源、FM 模式 / 场景、广播筛选、AI 配置及歌单导入；设置总览的直接选择项也使用字段，页面导航保持原入口。外观一致不等于等宽：短值用 `fitContent` 只按内容收紧宽度，长表单字段按需伸展；`compact` 仅由页面布局在密集设置行显式启用，首页音源切换器保持常规触控尺寸。标题与字段优先同行，放不下才换行，不强制上下排列。稳定 TV ID 放在实际字段上，可点击父行用 `qt-tv-skip` 排除重复焦点。保留长值换行与字段触控下限，紧凑来源入口可显式 `truncateLabel`。
 
 ### 弹层与服务
 
@@ -79,10 +79,11 @@ TV 继续复用下方全部组件族。共享布局 `isTv` 控制字体/尺寸�
 |---|---|
 | [qt-option](<../components/qt-option/qt-option.uvue>) | row / chip / card / swatch / field / menu / segment，leading/default/trailing slot；field 自带下箭头，不重复传箭头 slot，truncateLabel 可限制长字段为单行省略，fitContent 可让字段按内容收紧，默认沿用宿主布局宽度；可选 rowMinHeightPx 将最小触控高度放在原生行根节点，文本留白内置 |
 | [qt-sheet](<../components/qt-sheet/qt-sheet.uvue>) | 普通弹层、固定 header / footer、正文按需滚动、关闭权限；body(height) 插槽承载自管滚动 |
+| [qt-header-menu](<../components/qt-header-menu/qt-header-menu.uvue>) | 顶栏三点菜单需要跟随按钮定位，普通 Sheet 的底部或居中定位不适合。复用 QtPopupScroll、QtOption 的 menu/sm 和 QtCheckbox。visible、actions、widePosition，选择后收起并发送 select(key) |
 | [qt-popup-scroll](<../components/qt-popup-scroll/qt-popup-scroll.uvue>) | 无遮罩的弹层内部按需滚动；首帧高度估算与原生实测、60% 上限，保留特殊外壳和业务契约 |
 | [qt-switch](<../components/qt-switch/qt-switch.uvue>) | 布尔设置，开启为固定选中红色实色轨道，关闭为不透明中性灰轨道；白色滑块左右移动，适配深浅色和 TV |
 | [qt-checkbox](<../components/qt-checkbox/qt-checkbox.uvue>) | 默认选中显示红底白勾，未选中显示空环，显式 dot 仅兼容；保持 change 与点击隔离 |
-| [qt-action-sheet](<../components/qt-action-sheet/qt-action-sheet.uvue>) | Sheet + Option + Reveal 的兼容适配器；共享单个滚动区、固定取消行、首帧菜单尺寸，SheetAction.description 副信息和完整多行标签 |
+| [qt-action-sheet](<../components/qt-action-sheet/qt-action-sheet.uvue>) | 支持标题下的可选 subtitle 和各操作的 SheetAction.description，保留单个滚动区、固定取消行、首帧菜单尺寸和多行标签 |
 | [qt-action-sheet-host](<../components/qt-action-sheet-host/qt-action-sheet-host.uvue>) | 全局服务渲染出口；前台 frame 的整页 overlay，内部局部定位；按请求 ID 清理隐藏/卸载状态，保留页宿主不结算其他菜单 |
 | [qt-app-update-host](<../components/qt-app-update-host/qt-app-update-host.uvue>) | 应用更新弹窗的框架层宿主；读 services/app-update.ts 状态渲染 qt-upgrade-popup，与播放条 / tab-bar 同层；可见期间不替换版本，关闭统一清全局状态 |
 | [qt-segmented](<../components/qt-segmented/qt-segmented.uvue>) | 均分 / 横滚标签，真实几何揭示；选项复用 QtOption segment，整组可禁用 |
@@ -102,9 +103,9 @@ TV 继续复用下方全部组件族。共享布局 `isTv` 控制字体/尺寸�
 | [qt-playlist-picker](<../components/qt-playlist-picker/qt-playlist-picker.uvue>) | 收藏目标，草稿 / 即时多选分离 |
 | [qt-collect-choice-host](<../components/qt-collect-choice-host/qt-collect-choice-host.uvue>) | 收藏业务出口，复用 Sheet / Option / Checkbox / Button，展示新旧重复版本 |
 | [qt-batch-bar](<../components/qt-batch-bar/qt-batch-bar.uvue>) | 批量动作，尺寸对齐宿主 |
-| [qt-song-list-actions](<../components/qt-song-list-actions/qt-song-list-actions.uvue>) | 歌曲数量与常规操作组合；countText / secondaryLabel / secondaryIcon，发出 secondary / play / select，复用主题、字号及图标；宿主负责吸顶与批量状态 |
-| [qt-local-row](<../components/qt-local-row/qt-local-row.uvue>) | 本地歌曲，选择与播放 current 分离；根节点与列表宿主共用 qtLocalRowStyle 的明确行高，随字号变化；歌曲视图通过 useQtFixedList 只挂载可见范围 |
-| [qt-song-row](<../components/qt-song-row/qt-song-row.uvue>) | 歌曲行，保原 play 事件；根节点与列表正文共用 qtSongRowStyle 的明确行高，宿主留白单独计入步长；最近播放通过 useQtFixedList 从首帧明确行位置 |
+| [qt-song-list-actions](<../components/qt-song-list-actions/qt-song-list-actions.uvue>) | countText / playLabel（可选） / secondaryLabel / secondaryIcon，发出 secondary / play / select。宿主指定筛选范围、按钮数量和空态 |
+| [qt-local-row](<../components/qt-local-row/qt-local-row.uvue>) | 本地歌曲接受可选封面 `cover`，选择与播放 `current` 分离。根节点与列表宿主共用 `qtLocalRowStyle` 的明确行高，随字号变化。歌曲视图通过 `useQtFixedList` 只挂载可见范围。 |
+| [qt-song-row](<../components/qt-song-row/qt-song-row.uvue>) | 歌曲行发出 play，inHistory 下移除发出 removeHistory，由历史页绑定歌曲并提供撤销。根节点与列表正文共用 qtSongRowStyle 行高，宿主留白单独计入步长 |
 | [qt-song-row-lite](<../components/qt-song-row-lite/qt-song-row-lite.uvue>) | 轻行、平台签、选择事件与收藏 |
 | [qt-confirm-host](<../components/qt-confirm-host/qt-confirm-host.uvue>) | 危险确认 true / false 服务 |
 | [qt-first-run-disclaimer](<../components/qt-first-run-disclaimer/qt-first-run-disclaimer.uvue>) | 首启读秒门禁，非普通可取消 sheet |
@@ -115,7 +116,7 @@ TV 继续复用下方全部组件族。共享布局 `isTv` 控制字体/尺寸�
 | [qt-listen-detail](<../components/qt-listen-detail/qt-listen-detail.uvue>) | 报告详情、trail、排序与每批 50 项 |
 | [qt-page-frame](<../components/qt-page-frame/qt-page-frame.uvue>) | 页面宿主、顶栏多 active 音源标签；shell 高度与底部预留同快照；full-width 由页面独立处理安全区；backgroundColor 可指定沉浸页面首帧底色并跳过框架壁纸，默认主题底色；原生宿主 onResize 同步共享快照，托管工具窄屏返回先关闭当前 pane |
 | [qt-side-nav](<../components/qt-side-nav/qt-side-nav.uvue>) | 路由 rail；64/96px，主入口与设置固定；切页/重挂/返回保留工具滚动位置，实际视口内不移动，越界按最近边缘露出；跟随能力/字号/窗口重测，隐藏回执隔离、卸载取消 |
-| [qt-tab-bar](<../components/qt-tab-bar/qt-tab-bar.uvue>) | 底部路由导航、安全区让位；joined 将固定播放栏与 88rpx 横向导航合并底座 |
+| [qt-tab-bar](<../components/qt-tab-bar/qt-tab-bar.uvue>) | 底部路由导航、安全区让位。joined 将固定播放栏与 88rpx 横向导航合并底座。弹层和播放队列打开时隐藏导航，避免底部误触 |
 | [qt-wide-workspace](<../components/qt-wide-workspace/qt-wide-workspace.uvue>) | 宽屏就地托管子页 |
 | [qt-settings-overview](<../components/qt-settings-overview/qt-settings-overview.uvue>) | 设置总览业务导航；搜索入口默认收起，手机受控模式由宿主标题栏承载，宽屏右上角展开 qt-list-filter；成对支持 searchQuery / searchOpen 及更新事件，未传时本地管理；qt-option 结果显示所属页面，沿用权限与平台显隐 |
 | [qt-profile-overview](<../components/qt-profile-overview/qt-profile-overview.uvue>) | 我的总览、签到与业务导航 |
@@ -123,10 +124,10 @@ TV 继续复用下方全部组件族。共享布局 `isTv` 控制字体/尺寸�
 | [qt-player-bar](<../components/qt-player-bar/qt-player-bar.uvue>) | HD 播放栏；等宽两翼、中央原生进度、模式/队列常驻、歌曲代次守卫 |
 | [qt-listening-player](<../components/qt-listening-player/qt-listening-player.uvue>) | 广播业务播放舞台；广播页使用 kind=broadcast，复用 QtButton / QtIcon / QtPageFrame 和现有状态机；FM 直接使用完整歌曲播放详情，旧 FM 路由仅重定向 |
 | [qt-broadcast-bar](<../components/qt-broadcast-bar/qt-broadcast-bar.uvue>) | 宽屏固定模式与 TV 的直播控制条，仅台名、短状态、播放/暂停/重试和停止图标，复用 QtIcon / QtLoading；absolute 使用所在 frame/workspace 的局部坐标；弹层打开时隐藏，浮动模式由 qt-mini-player 承载 |
-| [qt-playback-queue](<../components/qt-playback-queue/qt-playback-queue.uvue>) | 底栏就地队列；frame/workspace 响应 player-bar 的 queue 事件按需挂载，close 关闭，宽屏右下抽屉/窄屏底部面板；标题固定，单个虚拟列表滚动，无框三点图标管理下一首/顺序/移除；点歌和外部切歌保持位置，重开或主动定位时才跳转，清理先选择保留当前或停止 |
+| [qt-playback-queue](<../components/qt-playback-queue/qt-playback-queue.uvue>) | frame / workspace 响应 queue 按需挂载，close 关闭。宽屏右下抽屉、窄屏底部面板。固定标题与首数、虚拟列表、单行自适应序号。支持搜索定位、调整顺序、移除撤销、保存歌单、去重和清理。手动浏览时切歌保持位置 |
 | [qt-dlna-sheet](<../components/qt-dlna-sheet/qt-dlna-sheet.uvue>) | Android、HarmonyOS、iOS 普通 DLNA 设备搜索、选择、断开与切回本机；持续展示播放失败原因及换音质 / 音源建议，错误定位优先于设备选中项；业务适配器复用 qt-sheet / qt-option / qt-button，标题和操作固定、正文限高滚动 |
-| [qt-local-mixes](<../components/qt-local-mixes/qt-local-mixes.uvue>) | 本地合辑与详情，非勾选清单 |
-| [qt-home-discovery](<../components/qt-home-discovery/qt-home-discovery.uvue>) | 首页横向封面入口；收藏卡片随机选取全部已有收藏歌单的真实封面，缺图回退爱心；接收已有歌单/新歌/榜单与能力标志，复用 FM/广播会话；普通入口及空闲广播用斜箭头，媒体控制独立；手机横滑、宽屏翻页、TV 密度 |
+| [qt-local-mixes](<../components/qt-local-mixes/qt-local-mixes.uvue>) | 首页本地合辑与详情。保留卡片占位，封面按横向浏览范围逐步挂载 |
+| [qt-home-discovery](<../components/qt-home-discovery/qt-home-discovery.uvue>) | 首页横向封面入口。shortcutIds 可选字符串数组，按顺序显示可用入口，空数组隐藏卡片。TV 和未传属性时沿用原十卡。复用收藏封面、已有列表和 FM/广播会话，媒体控制独立 |
 | [qt-notice-bar](<../components/qt-notice-bar/qt-notice-bar.uvue>) | 横向公告展示 |
 | [qt-notice-card](<../components/qt-notice-card/qt-notice-card.uvue>) | 公告卡片 |
 | [qt-feedback-card](<../components/qt-feedback-card/qt-feedback-card.uvue>) | 反馈卡片 |

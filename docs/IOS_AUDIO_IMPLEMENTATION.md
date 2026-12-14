@@ -61,6 +61,12 @@ iOS 不提供应用随意覆盖其他应用窗口的桌面歌词能力，相关�
 false。Android 的悬浮歌词、蓝牙歌词字段替换和桌面小组件设置不在此音频模块
 的 iOS 能力中。
 
+## 端侧曲风分析
+
+本机播放时，`QtIOSAudioDSP.swift` 从播放器 tap 提供 PCM。`QtIOSPlaybackStyle.swift` 按会话接收音频，采样、取消和超时由状态队列处理，推理在独立队列运行。切歌和跳转后丢弃过期采样。整曲分析也可读取本地或已完整缓存的文件。
+
+`QtDiscogsEffNet.swift` 使用 `qt-audio-recognition` 声明的 `onnxruntime-objc` 1.17.1。更新依赖后需重建 iOS 基座，在 Apple 工具链中验证模型加载、后台切歌与音频中断恢复。现场排查见[曲风与推荐日志](SONG_STYLE_RECOMMENDATION_DIAGNOSTICS.md)。
+
 ## 普通 DLNA
 
 `QtIOSDLNAProtocol.swift` 负责 Wi-Fi IPv4 上的 SSDP、设备和服务 XML、

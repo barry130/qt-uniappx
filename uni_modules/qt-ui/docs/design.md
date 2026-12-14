@@ -1,5 +1,29 @@
 # Qt UI 设计文档
 
+## 首页滚动与播放队列（2026-12-14）
+
+- 顶栏位于首页纵向 `scroll-view` 上方，外层滚动由原生视图处理。`qt-local-mixes` 保留所有卡片占位，首次只挂载紧凑布局前 5 张、宽屏前 7 张的封面网格。横向 `scroll` 和 `scrollend` 按可见区域向前扩展已加载范围。
+- 网易云 `p数字.music.126.net` 的无查询参数图片按场景请求缩略图，首页歌单和快捷入口用 300px，合辑小格用 180px，列表封面用 160px。已有查询参数的地址保持原样。手机纵向拖动经过卡片时关闭整卡按压透明度变化，播放按钮单独反馈。迷你播放器只在整数百分比变化时刷新进度样式。
+- `qt-playback-queue` 标题旁显示总首数。序号保持单行，按队列总数最多两位、三位、四位及以上分档，紧凑布局为 56 / 72 / 88rpx，宽屏为 32 / 42 / 52px，字号放大时同步扩宽。当前项高亮与搜索命中分别表示播放状态和浏览位置。
+- `useQueueTools` 在原队列中定位，跳转到匹配项只滚动列表。移除后记录剩余队列与原下标，6 秒内仅在队列身份和顺序仍匹配时恢复。历史记录另由历史页管理撤销。
+- 确认框、操作表与顶栏菜单用内容估算值确定首帧高度，再根据实测内容修正。标题、按钮和安全区计入总高度，正文超出预算时才启用内部滚动。
+
+## 顶栏更多菜单
+
+`QtHeaderMenu` 默认对齐顶栏右侧，使用透明遮罩，点击空白或再次点击三点收起。菜单按操作数估算首帧高度，实测内容超出可用高度的 60% 才滚动。`QtOption` 的 `kind="menu" size="sm"` 提供手机 88rpx、宽屏 48px、TV 56px 的最小行高。图标和文字左对齐，开关状态靠右。歌曲行操作、排序面板和底部操作表沿用各自原有布局。
+
+## 2026-12-13 首页入口、列表与底部操作
+
+`qt-action-sheet` 支持可选的 `subtitle`，沿用 `qt-sheet` 的标题区测量和长文本展开。每日推荐通过它展示所选歌曲的理由，缺少理由时不占高度，也不增加菜单项。
+
+`QtHomeDiscovery.shortcutIds?: string[]` 只控制手机和宽屏入口的次序与可见性。`useHomeShortcuts` 在 `qt-home-shortcuts` 中分别保存完整顺序 `order` 和启用项 `visible`。读取旧版数组时保留原顺序和显示状态，去重并剔除失效 ID，保留主动隐藏全部的选择。`QtReorderList` 拖动期间暂停弹窗滚动，松手提交新顺序，取消不写入。音源暂不支持的入口保留原位置。TV 和未传属性的调用方保留原有十卡布局。最近播放卡只导航到历史页。
+
+`qt-song-row` 在 `inHistory` 模式发出无参数 `removeHistory`，宿主绑定行对应的歌曲。历史页按最近一次有效播放时间、平台及关键词取交集，没有有效时间的旧记录单独列出。删除后只在历史未被其他操作改写时允许撤销。队列工具共享检索、定位与移除撤销，不因定位而切歌。
+
+手机面板打开时，`qt-page-frame` 保留内容预留高度并隐藏底座，`qt-tab-bar` 暂停渲染，`qt-mini-player` 用 `v-show` 保持原控件，回顶按钮同步隐藏。`qt-playback-queue` 在挂载和卸载时增减 `qtSheetOverlayCount`，二级菜单另计。队列仍由当前框架或工作区负责关闭。
+
+固定栏的 `queue` 事件与宽屏 `qt-player-bar` 共用页面级队列宿主。歌曲标题预算扣除队列按钮宽度，不改变直播控制。`qt-song-list-actions.playLabel` 与 `secondaryLabel` 共用宿主筛选集的数量，组件不推断入队范围。
+
 ## 2026-12-06 静奢色彩基调、外观与皮肤工坊及编辑部发现卡
 
 默认浅色主题 `Linen` 采用暖纸白画布（`#f4f1ea`）+ 暖象牙白卡片（`#fcfbf8`）+ 暖墨黑文字（`#181715`）+ 哑光暗红强调（`#c43b41`），深色对应黑胶暗房（`#0e0f12` / `rgba(23,25,31,0.94)` / `#f3f1ec` / `#d64e54`）。`stores/theme.ts` 扩展至 11 套浅深双色预设皮肤（在原 7 套基础上新增静奢墨韵 `obsidian`、黑胶香槟 `brass`、青瓷宣纸 `celadon`、雾蓝石板 `slate`），并引入亮度对比计算 `contrastOnAccent()`，确保金、白等浅色主强调色自动匹配深墨文字。
@@ -23,6 +47,8 @@
 本地音乐 / 最近播放仅修正行高后仍有首屏重叠反馈。本轮将这两处等高歌曲列表改为可见范围渲染，复用播放队列已有的范围计算。`scroll-view` 内的全长容器设置明确高度，可见行是按 `index × stride` 定位的普通 view，不再使用原生回收条目；实际布局前也有各自位置。未给 `list-item` 添加 position，不改其他原生列表，也不将几千首歌曲全量挂载。
 
 `useQtFixedList` 只负责范围、位置和滚动指令，数据配对、歌曲身份、搜索和播放仍由页面管理。pane 高度大于实际正文视口，因此可以在不等待原生测量的前提下覆盖首屏，再附加上下各六行预渲染。所有行高仍由 `qt-song-row-metrics` 同源提供，最近播放额外包含上下留白；空态与尾部避让放在定位容器外，避免参与歌曲索引。
+
+`qt-local-row` 的可选 `cover` 取自播放器已有的本地歌曲封面。封面、唱片占位和批量复选框共用同一列，切换时歌名起点与虚拟列表行高保持不变。竖屏搜索和更多操作交给 `qt-page-frame`，宽屏保留列表右上角入口。
 
 字号 / 列数改变时保持逻辑歌曲索引与行内偏移，过滤缩短时钳制滚动；搜索和本地排序、视图切换明确回顶。滚动事件只更新可见范围，不把每次手势位置回写成滚动命令。相同目标指令使用 nextTick 重发，触摸与卸载取消迟到回写；初次位于顶部不触发滚动。回归源码覆盖首屏位置、长列表有界挂载、尾部、搜索恢复及窗口变化，未运行测试、构建或真机验收。
 
@@ -62,11 +88,13 @@ QtSheet 的 `body` 作用域插槽提供剩余高度 `height`，供已有多列�
 
 ## 2026-11-29 普通下拉字段
 
-下拉入口统一采用 `QtOption kind="field" size="sm"`：主题 surface 背景、border 细描边、内置下箭头，手机圆角 20rpx、宽屏 10px，字号 23rpx / 14px。尺寸下限为 88rpx / 44px，TV 为 56px；字号缩放和长文本由组件自然增高，宿主不以固定高度裁切字段。首页和推荐来源的窄入口可显式省略长值，完整标签保留在选择表中。
+下拉入口统一采用 `QtOption kind="field" size="sm"`：主题 surface 背景、border 细描边、内置下箭头，手机圆角 16rpx、宽屏 8px，字号 23rpx / 14px；桌面宽屏为 12px。尺寸下限为手机 88rpx、宽屏触控 44px、桌面 32px、TV 56px；字号缩放和长文本由组件自然增高，宿主不以固定高度裁切字段。首页和推荐来源的窄入口可显式省略长值，完整标签保留在选择表中。
+
+2026-12-13 qt-pc 选择框对齐：桌面宽屏（1280px 起）的 sm 字段使用 32px 最小高度、12px 字号、10px 左留白、12px 箭头内缩和 8px 圆角，保留主题表面、细描边与 14px 下箭头。手机和宽屏触控仍保持 88rpx / 44px 点击高度，TV 保持 56px；字段所打开的 sheet/menu 与业务选择逻辑不变。
 
 覆盖音源平台管理的 WIFI / 移动网络播放与下载音质、播放和下载设置、设置总览中的直接选择项、首页音源、AI 协议和引擎、推荐来源与 FM 模式 / 场景、广播筛选、歌单导入。字段皮肤只由 QtOption 提供；宽度由内容和页面布局决定，不统一固定宽度，也不要求填满一行。
 
-`QtOption.fitContent` 默认为 false，仅对 field 生效；为 true 时取消字段文字体的伸展，字段按内容收紧并允许在剩余空间内收缩。音质、倍速、下载数量、设置总览及来源等短选项使用此模式；长歌单名、带说明的选择字段可继续使用布局宽度。标题和字段能放下一行就保持同行，只有空间不足才自然换行，说明保留在下方；不因 compact 布局而强制堆叠。首页与推荐来源使用最大宽度约束，短值不会被拉到该上限。
+`QtOption.fitContent` 默认为 false，仅对 field 生效；为 true 时取消字段文字体的伸展，字段按内容收紧并允许在剩余空间内收缩。音质、倍速、下载数量、设置总览及来源等短选项使用此模式；长歌单名、带说明的选择字段可继续使用布局宽度。标题和字段能放下一行就保持同行，只有空间不足才自然换行，说明保留在下方；不因 compact 布局而强制堆叠。`QtOption.compact` 默认关闭，与 `fitContent` 分离，仅设置总览中适合紧凑呈现的直接选择行显式启用；首页音源入口仅按内容收宽，保留常规触控尺寸。首页与推荐来源使用最大宽度约束，短值不会被拉到该上限。
 
 选择行的遥控焦点移至实际字段，保留稳定身份；仍可点击标题打开的父行使用 `qt-tv-skip` 避免重复焦点，字段自行阻止事件冒泡。导航入口、更多动作和播放页的媒体信息入口保留各自语义。原有弹层的前台归属、固定取消、60% 限高、短列表禁滚动和选中定位不变。此次只做源码人工核对和差异检查，未运行测试、构建或设备验收。
 
@@ -359,7 +387,7 @@ uni_modules/
 
 ## 3.1 `qt-local-mixes` 本地合辑
 
-`components/qt-local-mixes/qt-local-mixes.uvue` 是首页本地听歌推荐区块。页面传入按固定顺序生成的本地合辑，组件负责紧凑与宽屏卡片、四张封面 2x2 预览、合辑详情 sheet 和「全部播放」。它只消费本地统计与收藏结果，不发起在线请求；空合辑不占位。封面失败时回退到 `QtIcon`，详情播放交给 player 的 `playReportSongs(songs, startIndex)`。嵌入已有内容列时使用 `embedded` 和 `content-width`，让横向轨道与宿主内容边界一致。
+`components/qt-local-mixes/qt-local-mixes.uvue` 是首页本地听歌推荐区块。页面传入按固定顺序生成的本地合辑，组件负责紧凑与宽屏卡片、四张封面 2×2 预览、合辑详情和「全部播放」。合辑来自本地统计与收藏，空合辑不占位。点一行调用 `playReportSong(song)`，恢复本地文件地址后交给 `playSingle`。全部播放调用 `playReportSongs(songs)`，过滤失效文件后替换队列。嵌入已有内容列时使用 `embedded` 和 `content-width`，让横向轨道与宿主内容边界一致。
 
 **容器契约（与其他区块保持一致）**：本组件不自带卡片外壳，区块容器（白底/描边/圆角/内边距）由宿主提供——首页竖屏把它放进 `.section`、宽屏放进 `.wide-panel`，与「推荐歌单 / 热门榜单 / 新歌速递」共用同一个容器；`embedded` 与宽屏下组件自身内边距清零（`padding: 0`），宿主传 `content-width` 时必须是**卡片内宽**（竖屏 `portraitSectionInner` = 窗口 − 页面 24rpx×2 − 卡片 26rpx×2；宽屏 `widePanelInner` = 主列宽 − 32px），不是窗口宽。卡面尺度同理：宿主传 `card-width`（首页传「推荐歌单」同一个 `shelfCardWidth` / `widePlaylistCardWidth`），组件只在未传时回落到内部估算，这样两个区块的卡宽、间距（14rpx / 宽屏 12px）与架高口径完全一致。
 
@@ -717,7 +745,7 @@ rail │ 设置总览 / 我的总览（400px，当前项高亮） │ 子页内�
 - **听歌报告交互**：三个 Top 5 的「全部」入口打开完整排行，条目点击打开歌曲/歌手/音源详情。业务弹层 `qt-listen-detail` 竖屏为 88% 窗口高度的底部面板，宽屏为最大 560px 的右侧抽屉；使用 `useQtLayout`、主题色和 `qtFontDual`。详情展示次数、实际时长、播放占比；歌曲另含歌手/专辑/音源和播放操作，歌手/音源显示相关歌曲。完整排行及相关歌曲支持次数/时长排序，每批 50 项。聚合函数统一在 `services/listen-report.ts`，平台歌曲以 `platform:id` 区分，歌手按原署名归并；空记录不参与排行。头部「统计说明」承载计数口径、旧时长不补算、公共路径及权限入口，主页面只保留简短存档状态。所有播放操作均为显式点击，打开详情不触发播放。
 - 歌单详情：宽屏左右布局（左 272px 歌单信息卡 + 右歌曲列表），竖屏保持上下堆叠；frame maxWidth 宽屏 1080 / 竖屏 860。
 - **首页精选卡操作行（2026-11-07）**：宽屏“打开歌单 / 更多歌单”统一为 44px 高，主按钮仅横向 padding、22px 圆角；父行不收缩，两按钮垂直居中，窄窗大字时允许自然换行。避免原先主按钮 `min-height:40px` 与 `padding:8px 16px` 的实际高度超过原生 flex-wrap 行高而被裁切。竖屏入口及两项导航行为不变。
-- **排序面板单行选项（2026-11-07）**：`qt-sort-panel` 由歌单详情、每日新歌和每日推荐共用。标题下的“按歌曲名 / 按专辑名 / 按歌手名”独占整行、两端对齐且不换行；去掉重复的左侧“排序方式”标签，把完整内宽留给三个共享 `qt-option`，横竖屏和最大字号都保留完整文字。下一行保留“方向”与正序 / 倒序。选中即生效且不关面板，再点当前方式恢复默认顺序；未选方式时方向置灰不可点。排序逻辑继续先回顶再换列表，倒序为升序结果 `reverse()`。弹层复用 `qt-sheet`，使用主题 scrim，不给整个蒙层设置 opacity；标签仍使用 `keyLabel` 函数。
+- **歌曲排序（2026-12-13）** 歌单详情、歌手、每日新歌和每日推荐共用 `qt-sort-panel`。两列等宽的 `QtOption` 展示默认顺序、歌曲名、专辑名和歌手名，图标与文字同步标红。选中字段后，在分隔线下显示带箭头的正序和倒序。`QtSheet` 按行数估算正文首帧高度。点选立即生效并保持面板打开，切换字段保留方向。点击默认顺序或再次点击当前字段时，恢复列表原始顺序并重置方向。
 - **歌单详情排序入口两级化（2026-10-24，用户要求；同日再改为两行面板）**：右上三点由横排 `more` 改竖排 `more-vert`（图标新增在 `services/icons.ts`）；三点菜单只有「更改歌曲排序方式」一项，点它才弹排序面板（窄屏标题栏与宽屏左栏 `.whero-tools` 同语义；2026-10-24 用户进一步要求**去掉中间菜单层**：三点第一次点击直接弹出排序面板，面板开着时再点一次关闭——三页统一的 `toggleSortPanel()`）。排序弹窗首版是 7 行组合行（qt-action-sheet + `action.color` accent 标记 + 按下标映射），2026-10-24 用户改为**两行面板 `qt-sort-panel`**（`uni_modules/qt-ui/components/qt-sort-panel/qt-sort-panel.uvue`，歌单详情 / 每日新歌 / 每日推荐三页共用）：第一行「排序方式」三枚单选 chip（按歌曲名 / 按专辑名 / 按歌手名，再点一次取消勾选），第二行「方向」正序 / 倒序（未选排序方式时置灰不可点），**全不勾 = 默认顺序**；选中即生效不关面板（页面回调内先回顶再换血）。倒序实现 = 升序排完 `reverse()`（主键+歌名兜底已是全序）。弹层结构三个实证雷区（2026-10-24 真机截图逐个排出来的）：① **组件根节点必须自己就是全屏 fixed 蒙层**（`position:fixed` 四边贴满 + `justify-content:flex-end` 推面板到底 + `z-index:999`，qt-action-sheet 配方）——根是零尺寸普通视图、子节点 fixed/absolute 挂出去时，命中测试按零尺寸根算，「点击穿透到底下列表」（点胶囊把歌播了）且 chips 容器宽度量错挤成两行；② **蒙层色用带透明度的 `skin.scrim`，不要 `opacity` 动画**——面板是蒙层子节点，opacity 合成组把整个面板一起变半透明（列表从面板底下透出来）；③ **模板插值里不要 `Map[key]` 方括号查表**——UTS 运行时取不到值渲染成空（三枚排序胶囊只剩空底），标签走函数 if 查表。`pages/ai-providers/index.uvue` 的编辑弹层同配方（fixed 蒙层 + scrim 色）。
 - **详情页一套模板（2026-10-22 收口）**：`pages/playlist`（歌单 / 专辑 / 排行榜三种 `type`）与 `pages/artist`（歌手）共用同一套结构——`<qt-page-frame width-kind="detail">` + 宽屏左栏 `.wide-left` 内 `.whero` 信息卡（封面 / 标题 / 简介 / 数量 / `.whero-actions` 操作区）+ 右栏 `list-view`，竖屏 `.hero` 卡片 + 吸顶 `.list-head` + `qt-song-row-lite` 行。差异只有三处：① 歌单页多一颗收藏红心（`canSavePlaylist`，用户要求「只有歌单详情页面可以进行收藏」），歌手页/专辑/排行榜都没有；② 歌单页多一条 `v-if="type == 'album'"` 的数量行；③ 歌手页是分页全量拉取（`ARTIST_PAGE_SIZE=30` / `maxPages:60`），保留底部进度行与「已加载全部 N 首」，歌单页一次拉全没有分页。**没有独立的 album / chart 页**——专辑与排行榜都是 `pages/playlist` 的 `type` 分支，改模板时不用另找文件。
 - **列表页卡片的间距只能挂在 `list-item` 的 `padding` 上**（2026-10 用户报「公告栏显示有问题」）：`list-item` 不支持 `margin`。消息中心 `.n-item` 原本写 `margin: 20rpx 24rpx 0`，实机表现是「左边距生效、右边距和行距全丢」——卡片右侧顶到屏幕边、上下两卡黏成一片（截图上卡 1 在 y=131..340、卡 2 在 y=346..483，左内边距 26px 约合 24rpx，右边缘却到了屏宽 769）。正确写法与 `pages/download` 一致：`.n-row { padding: 20rpx 24rpx 0; flex-direction: row; align-items: stretch; }` 挂在 `list-item` 上，卡面（背景/描边/圆角/内边距）挪进里层 `.n-item { flex: 1; ... }`，宽屏同步 `.n-row-wide { padding: 14px 24px 0; }`。
@@ -970,16 +998,16 @@ const {
 - **`toggleAll(allKeys)` 的入参是「当前可见集合」**：页面若有筛选/搜索，传全量会让「全选」勾上屏幕上看不见的歌，回执里的条数也对不上；
 - `allSelected(allKeys)` 在 `allKeys.length == 0` 时返回 false，空列表不会显示成「已全选」。
 
-管理条 `qt-batch-bar`：
+管理条 `qt-batch-bar` 的 `bar` 和 `column` 布局统一显示「下载」「收藏」「加入队列」「取消」。`enqueue` 只处理当前选中项，宿主按当前列表顺序追加。
 
 ```ts
 type Props = {
   count: number;              // 已选条数
   total: number;              // 可见集合总数（全选的基数）
   size?: "md" | "lg";         // 默认 md，只对 bar 档生效
-  layout?: "bar" | "column";  // 默认 bar（横向单行）；column = 竖排两行档（2026-10-19 新增，宽屏左栏专用）
+  layout?: "bar" | "column";  // 默认 bar 横向单行，column 用于宽屏左栏
 };
-// emits: toggle / download / collect / cancel（单小写单词，同全仓库事件命名约定）
+// emits: toggle / download / collect / enqueue / cancel（单小写单词，同全仓库事件命名约定）
 ```
 
 ```vue
@@ -987,11 +1015,12 @@ type Props = {
   <qt-batch-bar
     v-if="selecting"
     :count="selectedCount"
-    :total="tracks.length"
+    :total="visibleTracks.length"
     size="md"
     @toggle="toggleSelectAll"
     @download="onBatchDownload"
     @collect="openBatchCollect"
+    @enqueue="batch.batchEnqueue(visibleTracks, selectedKeys)"
     @cancel="exitSelect"
   />
   <template v-else> ...常规页头... </template>
@@ -1006,10 +1035,11 @@ type Props = {
     v-if="selecting"
     layout="column"
     :count="selectedCount"
-    :total="tracks.length"
+    :total="visibleTracks.length"
     @toggle="toggleSelectAll"
     @download="onBatchDownload"
     @collect="openBatchCollect"
+    @enqueue="batch.batchEnqueue(visibleTracks, selectedKeys)"
     @cancel="exitSelect"
   />
   <template v-else> ...播放全部 / 加入队列 / 批量按钮组... </template>
@@ -1019,10 +1049,10 @@ type Props = {
 布局契约（**用错就会错位或塌陷**；`layout` 两档，2026-10-19 起默认 `bar`）：
 
 - **bar 档（横向单行，窄屏吸顶用）**：不自带外框、背景、外边距，边框由宿主给 —— 它要和宿主原来的页头/hero 共用同一层容器；**必须放进横向 row 容器**，根节点是 `flex: 1`，靠撑满宿主行来占位，直接塞进纵向容器会得到一条宽度塌陷的条。`md` 高度 96rpx / 60px，与列表页头 `.list-head` 同值；`lg` 高度 132rpx / 76px（随每日推荐页并入歌单详情模板后**暂无调用方**，保留档位备用）。**两档都必须与宿主行等高**，否则切换选择态时整页会上下跳一下；
-- **column 档（竖排两行，宽屏左栏专用）**：全选行（复选框 + 已选计数，整行都是命中区）+ 下载 / 收藏 / 取消三颗等分按钮（各 `flex:1`、40px 高、20px 圆角，禁用态 `opacity:0.4`），整体自然高度 —— 供宽屏详情页在左栏封面块内原地替换常规按钮组，**不要**放进 row 容器、也没有「与宿主行等高」的约束（它是独立块，不是行内替换）；
-- `size` 只影响 bar 档的高度与按钮内边距；`layout` 不改变事件与内部语义（`toggle` / `download` / `collect` / `cancel` 两档一致，勾选命中区 → 已选计数 → 下载 / 收藏 / 取消的顺序也不变）。
+- **column 档**放在宽屏左栏，按自然高度排列全选与计数、加入播放队列、下载 / 收藏 / 取消三行。最后一行等分宽度。
+- 两档都支持 `toggle` / `download` / `collect` / `enqueue` / `cancel`。空选时禁用下载、收藏和入队。`batchEnqueue` 按页面当前排序筛出已勾选的歌曲，一次调用 `player.enqueueMany` 追加到队尾，沿用去重、跳过屏蔽歌曲和反馈逻辑，保留选择状态。
 
-宿主页接线要点（`pages/playlist`、`pages/daily`、`pages/artist` 三个调用点；2026-10-19 起每日页、2026-10-22 起歌手页与歌单详情页同一套模板，接线一致）：
+`pages/playlist`、`pages/daily`、`pages/daily-recommend` 和 `pages/artist` 均使用此组件。歌手页应传排序后的 `renderSongs`。
 
 - 行组件 `qt-song-row-lite` **已内置选择态**（`:selecting` / `:selected` / `@select`），宿主不要再自己加复选框。旧每日页的自绘卡片曾需要 `view.song-check` 占位（勾选框出现/消失会顶动右侧信息），并入 `qt-song-row-lite` 后这条不再需要；
 - **行点击只留一条通路**：`qt-song-row-lite` 自己发 `@play` / `@select`，宿主 `list-item` 再绑 `@click` 会让一次点击触发两遍（组件发一次、冒泡到外层又一次），选择态还会「勾上又播放」。歌单详情页保留双层绑定，靠宿主点击处理里的 `if (selecting.value) return;` 早退兜底；每日页（2026-10-19 重写）不绑外层 `@click`，单靠组件事件，无此守卫；
@@ -1338,7 +1368,7 @@ type Props = {
 
 **账号推荐来源（2026-11-12）**：[qt-recommendation-source-control](<../components/qt-recommendation-source-control/qt-recommendation-source-control.uvue>) 是两页共用的业务适配器，不是新的选择组件族。它复用 QtOption 行、全局 action-sheet、统一选择色与已有揭示/宽窄布局；首页音源切换器没有 daily/fm 独立偏好、账号/授权提示及失效请求 ID 契约，故不混用首页浏览来源。`kind="daily"/"fm"` 两份选择默认应用算法且独立持久化，取消/当前项不写，旧包与无效来源不偷选其他项。常驻触发入口放在骨架、错误和空态之外，宽屏日推位于双栏上方、非分栏日推位于列表首部、FM 位于 hero；加载私人 FM 时保留取消准备按钮。
 
-推荐来源常规模式使用小标题、操作行、账号与说明三个层级；日推 compact 模式只显示平台名称或应用算法，名称后不追加账号，异常提示独立显示。QtOption field 使用 sm 字号，常规宽度为 320rpx / 176px、compact 为 248rpx / 160px，TV 为 224px，窄容器可收缩；右侧使用 QtButton ghost 的调节图标与「管理」短标签，以 `labelWeight="normal"` 常规字重和次要文字色减轻视觉重量，按内容占宽并垂直居中，两者间隔 8rpx / 8px。两项保持 88rpx / 44px 最小触控高度，整行靠左，不强制填满。长名称通过 `truncateLabel` 单行省略，完整平台与账号在下拉选项展示。日推宽屏控件位于双栏上方，双栏的封面和列表宽度沿用共享计算。下拉只用于选择来源，管理跳转取消本控件持有的弹层并使未完成的打开、选择失效。QtButton 的 `labelWeight` 默认 medium，其他按钮保持原字重。
+推荐来源常规模式使用小标题、操作行、账号与说明三个层级；日推 compact 模式只显示平台名称或应用算法，名称后不追加账号，异常提示独立显示。QtOption field 使用 sm 字号，常规宽度为 320rpx / 176px、compact 为 248rpx / 160px，TV 为 224px，窄容器可收缩；桌面宽屏字段为 32px 高，手机和宽屏触控仍至少 88rpx / 44px。右侧使用 QtButton ghost 的调节图标与「管理」短标签，以 `labelWeight="normal"` 常规字重和次要文字色减轻视觉重量，按内容占宽并垂直居中，两者间隔 8rpx / 8px。整行靠左，不强制填满。长名称通过 `truncateLabel` 单行省略，完整平台与账号在下拉选项展示。日推宽屏控件位于双栏上方，双栏的封面和列表宽度沿用共享计算。下拉只用于选择来源，管理跳转取消本控件持有的弹层并使未完成的打开、选择失效。QtButton 的 `labelWeight` 默认 medium，其他按钮保持原字重。
 
 账号候选只认当前 metadata 包 `accountRecommendations[kind] === true`（2026-11-14 用户裁定对齐桌面四源口径：wyy/qq/kg/migu 的日推与私人 FM 均可启用；KG FM 为包内只读 login 批次，无 play/hash/playtime 反馈；kw/bili 上游无账号协议不出现）。选择使用该源当前保存且开启数据授权的本人账号，不修改 meta/play 开关、首页浏览源或 AI 模式。严格等待 meta setAuth ACK、当前账号/元包/策略后直接读取官方供给，失败不回退公共或应用算法。日推保留源顺序/数量/重复，账号模式隐藏应用口味和 AI 设置；FM 入队按曲目键去重、遵循本地屏蔽，下一首仅本机动作，无官方 like/skip/scrobble。
 
@@ -1347,7 +1377,7 @@ type Props = {
 先查 [完整组件目录](<component-catalog.md>) 与源码再修改页面。选项族统一由 QtOption / QtCheckbox / QtSwitch / QtSegmented 表达状态，普通选择外壳用 QtSheet；禁止页面复制私 radio、勾号后缀、当前使用或开关。
 
 - 浅色选择 `#d93c43`、深色 `#ff7378`，来自 [selection](<../composables/selection.ts>)，独立于可换肤 accent。选中红优先于自定义 action color；未知 ID / 无效 index 不默认选首项。成功、签到、签名、收藏、播放 current 和路由不是设置选择。
-- QtOption 提供 `label / description / selected / disabled / kind(row|chip|card) / color` 与无参 `select`，leading/default slots；QtCheckbox 保 `checked / disabled / size` + `change(boolean)`；QtSwitch 保 `modelValue / disabled` + `update:modelValue / change(boolean)`，业务只接一次赋值或反转。
+- QtOption 提供 `label / description / selected / disabled / kind(row|chip|card|field) / color` 与无参 `select`，leading/default slots；字段 `fitContent` 只收紧宽度，`compact` 才会进一步收紧尺寸且默认关闭；设置总览按行类型启用，首页音源切换器不启用。QtCheckbox 保 `checked / disabled / size` + `change(boolean)`；QtSwitch 保 `modelValue / disabled` + `update:modelValue / change(boolean)`，业务只接一次赋值或反转。
 - 排行榜音源标签（2026-11-07）使用 QtOption 的可选 `singleLine=true`：标签不折行，内部容器不收缩，完整宽度由 `qtOptionChipWidthPx(label, true)` 预留选中加粗与字体差异；选中前后不改变宽度，横竖屏溢出都横向滚动。保留显式 chip border-box 高度和行内边距，避免原生 min-height 重复叠加 padding 导致裁切。正文的“排行榜”大标题与来源/缓存/时间摘要移除；窄屏刷新复用 frame 标题栏动作，宽屏因无标题栏而放在顶部音源行右侧。刷新进行中忽略重复点击，失败保留现有榜单并用统一 toast 提示。
 - QtSheet 提供 `visible / title / subtitle / dismissible`、`update:visible / close`、default/footer slots，窄屏底部、宽屏居中；busy 的关闭权限在 model 更新前拦截。必须挂在整窗内容层，而非小 trigger 内。当前普通壳不保留旧延时关闭 timer 动画。
 - QtActionSheet = Sheet + Option + [selection reveal](<../composables/use-qt-selection-reveal.ts>)；复用原 `actions / selectedIndex / select(action,index)` API。首帧 / 打开 / 异步内容 / 外部状态 / 字号 / 窗口变化揭示当前项，每实例唯一 ID、代次取消、卸载清理。
@@ -1808,7 +1838,7 @@ SVG 图标缓存限 384 条，应对自定义颜色滑动产生高基数颜色�
 
 ## 2026-11-07 歌单详情操作归位
 
-宽屏详情不再在封面卡片末尾悬放搜索/三点圆钮。左侧封面居中且最大 220px，给操作区让出高度。左侧保留歌单级操作：主题实色“播放全部”与中性底收藏小按钮同行，加入队列改用无描边 ghost；简介限制三行，歌曲计数弱化显示。右侧歌曲列表 sticky-header 使用主题实色底，常驻搜索输入框、“排序”和“批量”文字入口，滑动列表仍可使用。排序直接打开既有 QtSortPanel，手机三点菜单保持原有语义。批量入口在列表顶部，下载/收藏/取消继续由左栏 column QtBatchBar 承担。
+宽屏详情左侧封面居中且最大 220px，给操作区让出高度。左侧主题实色“播放全部”与中性底收藏小按钮同行，加入队列用无描边 ghost。简介限制三行，歌曲计数弱化显示。右侧歌曲列表 sticky-header 使用主题实色底，常驻搜索输入框、“排序”和“批量”文字入口，滑动列表仍可使用。排序直接打开既有 QtSortPanel，手机三点菜单保持原有语义。批量入口在列表顶部，左栏 column QtBatchBar 提供下载、收藏、加入播放队列和取消。
 
 沿用共享 detailLayoutMetrics 分栏、QtButton/QtIcon/QtSortPanel/QtBatchBar，无新增组件族。大字或列表有效宽度不足时搜索与工具按钮分两行；极窄左栏主操作允许纵排。所有新文字、placeholder 随字体与运行时主题变化。搜索输入/清除先回顶再更换列表，避免深处原生 list-view 整段空白；sticky-section 仍严格保持一个 sticky-header 加一个 v-for list-item。
 

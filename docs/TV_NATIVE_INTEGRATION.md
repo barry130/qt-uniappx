@@ -74,6 +74,10 @@ UniElement.dispatchEvent(new UniTouchEvent("longpress", [], []))
 
 ## 验证分层与设备清单
 
+当前 `npm run check:tv` 包含触屏与遥控器切换、表单等待期间的输入锁定、播放来源选择和合辑点播。首次引导在触屏下提供「听本地音乐」「设置在线音乐」「稍后再说」，在遥控器下提供「暂不」「去安装」。切换模式时按当前操作区重新建立焦点。播放来源面板只列出已启用的平台，本地文件显示文件信息，播客使用节目提供的音频。
+
+回归数据用 `known` 记录已经见过的平台，`enabled` 记录启用项。首次出现的平台可以自动加入启用列表，显式关闭的已知平台维持关闭，全部关闭时依旧全关。专项命令为 `npm run check:tv-documents` 和 `npm run check:tv-media-sheets`。
+
 初版已完成安装 SDK/runtime 签名核实、独立 UTS→Kotlin→JAR 编译与横幅320×180 RGB检查。2026-11-26 的长按确认版本重新编译，证据与本轮源码 SHA256 在 `_tmp/dlna-tv-native-20261126/tv/`；旧初版 JAR 哈希不再代表当前实现。`npm run check:tv` 通过；`check:tv-native-collector` 额外执行完整生产 Android 桥的16组按键回归，覆盖长短按互斥、焦点变化、背景/编辑取消、重复和系统键所有权，SDK/时钟/布局使用替身。合并 APK、自定义基座更新与真实遥控尚待匹配设备验收，不从编译/旧基座推出新插件已装载。
 
 最终验证使用实际匹配 APK/设备：
