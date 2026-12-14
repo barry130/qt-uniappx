@@ -213,7 +213,10 @@ function marqueeFixture(width = 52) {
   const api = load('uni_modules/qt-ui/components/qt-marquee/qt-marquee.uvue',
     ['viewportRef', 'trackRef', 'textRef', 'copyRef', 'overflowing', 'anim', 'timer', 'generation', 'mounted', 'disposed',
       'resolvedLinePx', 'rootStyle', 'copyGapPx', 'textStyle', 'copyStyle', 'enabled', 'cancelWork', 'measure', 'measureCopyOffset', 'restart'],
-    { ...host.scope, ...motion, props, layout, fontScale, qtFontDual: () => 'font-size:13px;', logMsgErr: (_message, error) => { throw error; } },
+    { ...host.scope, ...motion, props, layout, fontScale,
+      qtRpx: size => size * layout.windowWidth / 750,
+      qtFontDualPx: (compact, wide) => `font-size:${(layout.isWide ? wide : compact) * fontScale.scale}px;`,
+      logMsgErr: (_message, error) => { throw error; } },
     text => text.startsWith('onMounted('));
   function stylePx(style, property) {
     const entry = style.split(';').find(item => item.startsWith(property + ':'));
@@ -346,7 +349,8 @@ await check('daily recommendations: all departure hooks invalidate loading and r
         ...host.scope, uni: { $off: (event, handler) => removed.push([event, handler]) },
         SOURCE_POLICY_CHANGED_EVENT: 'policy', SOURCE_PACKS_CHANGED_EVENT: 'packs',
         SOURCE_AUTH_CHANGED_EVENT: 'auth', RECOMMENDATION_SOURCE_CHANGED_EVENT: 'recommendations',
-        onSourcePolicyChanged: noop, onSourceAuthChanged: noop, onRecommendationSourceChanged: noop,
+        SONG_STYLE_ENABLED_CHANGED_EVENT: 'song-style',
+        onSourcePolicyChanged: noop, onSourceAuthChanged: noop, onRecommendationSourceChanged: noop, onSongStyleEnabledChanged: noop,
       });
     const pendingSequence = api.loadSeq;
     host.hooks[hook].forEach(callback => callback());
@@ -355,11 +359,11 @@ await check('daily recommendations: all departure hooks invalidate loading and r
     assert.equal(api.running, false);
     assert.equal(api.displayContext, null);
     assert.equal(api.displayIdentity, null);
-    assert.deepEqual(removed.map(([event]) => event), ['policy', 'packs', 'auth', 'recommendations']);
+    assert.deepEqual(removed.map(([event]) => event), ['policy', 'packs', 'auth', 'recommendations', 'song-style', 'qt-session-changed']);
     assert.ok(removed.every(([, handler]) => handler === noop));
     host.close();
     assert.equal(api.loadSeq, pendingSequence + 1);
-    assert.equal(removed.length, 4);
+    assert.equal(removed.length, 6);
   }
 });
 
@@ -421,6 +425,7 @@ await check('listening stats: page teardown invalidates pending cover-height mea
 
 await check('player teardown cancels sheet/cover entry and rejects pending progress-track measurements', async () => {
   const h = runtime(), replies = [];
+  let queueDisposals = 0;
   const tvUi = tvScriptFixture({ uni: { getStorageSync: () => '', setStorageSync: noop } }, {
     vueOverrides: { inject: () => null, onUnmounted: h.scope.onUnmounted },
   });
@@ -434,6 +439,7 @@ await check('player teardown cancels sheet/cover entry and rejects pending progr
     'playbackSourceOpen', 'playbackPanelOpenSeq', 'closePlaybackSource',
   ], {
     ...tvUi, ...h.scope, tv: tvUi.useQtTv(), player: { current: { id: 'live' } }, refreshProgFallback: noop,
+    queueTools: { forget() { queueDisposals++; } },
     uni: { createSelectorQuery: () => ({
       select() { return this; }, boundingClientRect(fn) { replies.push(fn); return this; }, exec: noop,
     }) },
@@ -464,6 +470,7 @@ await check('player teardown cancels sheet/cover entry and rejects pending progr
   assert.equal(api.playbackPanelOpenSeq, openingSequence + 1, 'teardown invalidates deferred source-sheet opens');
   assert.equal(api.sheetSelectHandler, null);
   assert.equal(api.queueScrollSeq, 1, 'teardown invalidates delayed queue scroll commands');
+  assert.equal(queueDisposals, 1, 'teardown releases the removal undo timer once');
   assert.equal(api.queueOpeningIndex, -1, 'teardown discards an unmeasured queue-open intent');
   assert.equal(h.timers.size, 0);
 });
@@ -634,9 +641,10 @@ await check('search waiting for load-more stops when its page is removed and rel
     const h = runtime(), loading = ref(true);
     let requests = 0;
     const api = load('pages/search/index.uvue', ['searchAlive', 'searchSeq', 'hotSeq', 'searchCurrent', 'disposeSearch'], {
-      ...h.scope, resultsLoadingMore: loading, keyword: ref('music'), type: ref('song'), searched: ref(true),
+      ...h.scope, resultsLoadingMore: loading, keyword: ref('music'), submittedWord: ref('music'), type: ref('song'), searched: ref(true),
       allLoaded: false, runAllSections: async () => requests++, runSearch: async () => requests++,
       qtShowToast: noop, uni: { $off: noop }, onPacksChanged: noop, onAggSourcesChanged: noop,
+      NETWORK_ONLINE_EVENT: 'qt-network-online', onSearchOnline: noop, resumeFailedSearch: noop,
       SOURCE_PACKS_CHANGED_EVENT: '', SOURCE_POLICY_CHANGED_EVENT: '', AGGREGATE_SOURCES_CHANGED_EVENT: '',
     });
     const pending = api.searchCurrent('song');

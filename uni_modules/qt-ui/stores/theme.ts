@@ -206,10 +206,10 @@ const BLOSSOM_LIGHT = makeSkin("blossom", "Blossom", "淡樱宣纸与柔粉春�
 const BLOSSOM_DARK = makeSkin("blossom", "Blossom", "淡樱宣纸与柔粉春日", true, "#ec82aa", "#181016", "rgba(41,29,37,0.94)", "rgba(54,39,49,0.97)", "#f9edf3", "#b5a1ad", "rgba(255,255,255,0.10)", "rgba(24,16,22,0.72)", "#21161e");
 
 export const QT_SKINS: QtSkinPreset[] = [
+  { id: "graphite", name: "Graphite", description: "冷灰石墨与清晰层次", light: GRAPHITE_LIGHT, dark: GRAPHITE_DARK },
   { id: "linen", name: "Linen", description: "暖纸画册与哑光绛红", light: LINEN_LIGHT, dark: LINEN_DARK },
   { id: "obsidian", name: "Obsidian", description: "静奢墨韵与暖白反色", light: OBSIDIAN_LIGHT, dark: OBSIDIAN_DARK },
   { id: "brass", name: "Brass", description: "黑胶香槟金与温润胡桃", light: BRASS_LIGHT, dark: BRASS_DARK },
-  { id: "graphite", name: "Graphite", description: "冷灰石墨与清晰层次", light: GRAPHITE_LIGHT, dark: GRAPHITE_DARK },
   { id: "celadon", name: "Celadon", description: "青瓷宣纸与静谧松烟", light: CELADON_LIGHT, dark: CELADON_DARK },
   { id: "slate", name: "Slate", description: "雾蓝石板与沉静钢灰", light: SLATE_LIGHT, dark: SLATE_DARK },
   { id: "aurora", name: "Aurora", description: "暮紫星雾与柔和微光", light: AURORA_LIGHT, dark: AURORA_DARK },
@@ -218,6 +218,8 @@ export const QT_SKINS: QtSkinPreset[] = [
   { id: "sunset", name: "Sunset", description: "暖砂落日与陶土余晖", light: SUNSET_LIGHT, dark: SUNSET_DARK },
   { id: "blossom", name: "Blossom", description: "淡樱宣纸与柔粉春日", light: BLOSSOM_LIGHT, dark: BLOSSOM_DARK },
 ];
+
+const DEFAULT_SKIN_PRESET = QT_SKINS[0];
 
 function hasPreset(id: string): boolean {
   for (let i = 0; i < QT_SKINS.length; i++) if (QT_SKINS[i].id == id) return true;
@@ -230,7 +232,7 @@ function cloneSkin(source: QtSkin): QtSkin {
 
 function presetFor(id: string): QtSkinPreset {
   for (let i = 0; i < QT_SKINS.length; i++) if (QT_SKINS[i].id == id) return QT_SKINS[i];
-  return QT_SKINS[0];
+  return DEFAULT_SKIN_PRESET;
 }
 
 function validString(value: any, fallback: string): string {
@@ -301,16 +303,15 @@ class ThemeStore {
   mode: QtThemeMode = "system";
   dark: boolean = false;
   followSystem: boolean = true;
-  skinId: string = "linen";
+  skinId: string = DEFAULT_SKIN_PRESET.id;
   cardStyle: QtCardStyle = "flat";
   accentStyle: QtAccentStyle = "skin";
   coverRadius: QtCoverRadius = "sharp";
   wallpaperOpacity: QtWallpaperOpacity = "medium";
   backgroundImage: string = "";
   customSkin: QtSkin | null = null;
-  skin: QtSkin = cloneSkin(LINEN_LIGHT);
+  skin: QtSkin = cloneSkin(DEFAULT_SKIN_PRESET.light);
   private appliedTheme: string = "";
-  private systemDarkKnown: boolean = false;
   private lastSystemDark: boolean = false;
 
   init(): void {
@@ -424,7 +425,7 @@ class ThemeStore {
   }
 
   resetSkin(): void {
-    this.skinId = "linen";
+    this.skinId = DEFAULT_SKIN_PRESET.id;
     this.accentStyle = "skin";
     this.customSkin = null;
     this.resolveSkin();
@@ -434,7 +435,7 @@ class ThemeStore {
   resetAll(): void {
     this.mode = "system";
     this.followSystem = true;
-    this.skinId = "linen";
+    this.skinId = DEFAULT_SKIN_PRESET.id;
     this.cardStyle = "flat";
     this.accentStyle = "skin";
     this.coverRadius = "sharp";
@@ -447,26 +448,13 @@ class ThemeStore {
 
   syncSystemTheme(): void {
     if (this.mode == "system") {
-      // 优先使用 onThemeChange 推送的系统主题；只有它还没推过时才回落到 getSystemInfoSync。
-      // 注意字段名是 osTheme，不是 osThemeName——后者在任何 d.ts / 运行时 / dex 里都不存在，
-      // 读出来恒为 undefined，这段回落分支等于从未生效过（死代码）。
-      // osTheme 由 UTSAndroid.getOsTheme() → t6.q 提供，t6.q 在 Configuration 变化时会被
-      // t6.b(String) 更新并派发 onThemeChange，所以它本身也是运行期实时的。
-      if (this.systemDarkKnown) {
-        this.dark = this.lastSystemDark;
-      } else {
-        try {
-          const system = uni.getSystemInfoSync();
-          const osTheme = system.osTheme as string | null;
-          if (osTheme == "light" || osTheme == "dark") {
-            this.systemDarkKnown = true;
-            this.lastSystemDark = osTheme == "dark";
-          }
-          this.dark = this.lastSystemDark;
-        } catch (_) {
-          this.dark = false;
-        }
+      try {
+        const osTheme = uni.getSystemInfoSync().osTheme;
+        if (osTheme == "light" || osTheme == "dark") this.lastSystemDark = osTheme == "dark";
+      } catch (_) {
+        this.lastSystemDark = this.dark;
       }
+      this.dark = this.lastSystemDark;
     } else {
       this.dark = this.mode == "dark";
     }
@@ -476,18 +464,20 @@ class ThemeStore {
   }
 
   setupThemeListener(): void {
+    const applySystemMode = (mode: string): void => {
+      if (mode != "light" && mode != "dark") return;
+      this.lastSystemDark = mode == "dark";
+      if (this.mode != "system" || this.dark == this.lastSystemDark) return;
+      this.dark = this.lastSystemDark;
+      this.resolveSkin();
+      this.applyAppTheme();
+    };
     try {
-      uni.onThemeChange((result) => {
-        const t = (result as any).theme as string | null;
-        if (t != "light" && t != "dark") return;
-        this.systemDarkKnown = true;
-        this.lastSystemDark = t == "dark";
-        if (this.mode == "system") {
-          this.dark = this.lastSystemDark;
-          this.resolveSkin();
-          this.applyAppTheme();
-        }
-      });
+      if (typeof uni.onOsThemeChange == "function") {
+        uni.onOsThemeChange((result) => applySystemMode(result.osTheme));
+      } else {
+        uni.onThemeChange((result) => applySystemMode(result.theme));
+      }
     } catch (_) {
       // 静默：监听注册失败仅丢失系统主题实时跟随，重启后恢复
     }
@@ -511,7 +501,7 @@ class ThemeStore {
     const savedId = value.skinId as string | null;
     if (savedId == "custom") this.skinId = "custom";
     else if (savedId != null && hasPreset(savedId)) this.skinId = savedId;
-    else this.skinId = "linen";
+    else this.skinId = DEFAULT_SKIN_PRESET.id;
     const savedCardStyle = value.cardStyle as string | null;
     this.cardStyle = savedCardStyle == "outlined" ? "outlined" : "flat";
     const savedAccentStyle = value.accentStyle as string | null;
@@ -521,8 +511,8 @@ class ThemeStore {
     const savedOpacity = value.wallpaperOpacity as string | null;
     this.wallpaperOpacity = savedOpacity == "light" || savedOpacity == "strong" ? savedOpacity as QtWallpaperOpacity : "medium";
     this.backgroundImage = validOptionalString(value.backgroundImage, "").trim();
-    this.customSkin = validatedCustomSkin(value.customSkin, LINEN_LIGHT);
-    if (this.skinId == "custom" && this.customSkin == null) this.skinId = "linen";
+    this.customSkin = validatedCustomSkin(value.customSkin, DEFAULT_SKIN_PRESET.light);
+    if (this.skinId == "custom" && this.customSkin == null) this.skinId = DEFAULT_SKIN_PRESET.id;
   }
 
   private migrateLegacy(): void {
@@ -540,7 +530,7 @@ class ThemeStore {
         const legacyId = parsed.id as string | null;
         if (legacyId != null && hasPreset(legacyId)) this.skinId = legacyId;
         else if (legacyId == "custom") {
-          this.customSkin = validatedCustomSkin(parsed, LINEN_LIGHT);
+          this.customSkin = validatedCustomSkin(parsed, DEFAULT_SKIN_PRESET.light);
           if (this.customSkin != null) this.skinId = "custom";
         }
         this.backgroundImage = validOptionalString(parsed.backgroundImage, "").trim();

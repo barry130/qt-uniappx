@@ -1,10 +1,10 @@
 <template>
   <view v-if="visible" class="mg-mask qt-tv-skip" :style="maskStyle" @click="onMaskTap">
-    <view ref="tvPanel" class="mg-card qt-tv-skip" :class="layout.isWide ? 'mg-card-wide' : ''" :style="cardStyle" @click.stop>
+    <view ref="tvPanel" class="mg-card qt-tv-skip" :class="[layout.isWide ? 'mg-card-wide' : '', bodyReady ? '' : 'mg-card-pending']" :style="cardStyle" @click.stop>
       <view class="mg-header" :class="layout.isWide ? 'mg-header-wide' : ''">
-        <text class="mg-title" :class="layout.isWide ? 'mg-title-wide' : ''" :style="'color:' + themeStore.skin.text + ';' + qtFontDual(34, 18) + (layout.isTv ? tvLine(18) : '')" :max-lines="2">安装数据包，启用在线功能</text>
+        <text class="mg-title" :class="layout.isWide ? 'mg-title-wide' : ''" :style="'color:' + themeStore.skin.text + ';' + qtFontDual(34, 18) + (layout.isTv ? tvLine(18) : '')" :max-lines="2">{{ layout.isTv ? '安装数据包，启用在线功能' : '想怎么听音乐？' }}</text>
       </view>
-      <QtPopupScroll tv-id="meta-guide-document">
+      <QtPopupScroll tv-id="meta-guide-document" @ready="onScrollReady">
       <view v-if="layout.isTv">
         <view class="mg-tv-content" :style="'width:' + qtSheetWidth('dialog') + 'px;'">
           <view class="mg-icon-wrap mg-icon-wrap-wide" :style="'background-color:' + themeStore.skin.surfaceMuted + ';'"><QtIcon name="disc" :size="28" /></view>
@@ -14,17 +14,20 @@
         </view>
       </view>
       <view v-else class="mg-inner" :class="layout.isWide ? 'mg-inner-wide' : ''">
-      <view class="mg-icon-wrap" :class="layout.isWide ? 'mg-icon-wrap-wide' : ''" :style="'background-color:' + themeStore.skin.surfaceMuted + ';'">
+      <view v-if="!layout.isWide" class="mg-icon-wrap" :style="'background-color:' + themeStore.skin.surfaceMuted + ';'">
         <QtIcon name="disc" :size="layout.isWide ? 28 : 52" />
       </view>
-      <text class="mg-sub" :class="layout.isWide ? 'mg-sub-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(24, 13)">在线搜索 · 歌单 · 歌词 · 封面</text>
-      <view class="mg-divider" :class="layout.isWide ? 'mg-divider-wide' : ''" :style="'background-color:' + themeStore.skin.border + ';'"></view>
-      <text class="mg-body" :class="layout.isWide ? 'mg-body-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(26, 14)">应用未内置数据包：需在「音源包管理」页安装一次，支持从链接或本地文件安装。未安装时在线功能不可用（搜索/歌单/歌词/在线播放），本地音乐播放不受影响。</text>
+      <text class="mg-body" :class="layout.isWide ? 'mg-body-wide' : ''" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(26, 14)">本地音乐可以直接听。在线听歌需安装数据包和播放包，稍后也能在首页设置。</text>
       </view>
       </QtPopupScroll>
-      <view class="mg-actions" :class="layout.isWide ? 'mg-actions-wide' : ''">
+      <view v-if="!layout.isTv" class="mg-choice">
+        <QtButton label="听本地音乐" variant="secondary" size="sm" @click="openLocal" />
+        <QtButton label="设置在线音乐" variant="primary" size="sm" @click="onGo" />
+      </view>
+      <QtButton v-if="!layout.isTv" label="稍后再说" variant="ghost" size="sm" @click="onDismiss" />
+      <view v-else class="mg-actions" :class="layout.isWide ? 'mg-actions-wide' : ''">
         <QtButton class="mg-action" :class="layout.isWide ? 'mg-action-wide' : ''" data-qt-tv-id="meta-guide-dismiss" label="暂不" variant="ghost" size="md" :wrap="true" @click="onDismiss" />
-        <QtButton class="mg-action" :class="layout.isWide ? 'mg-action-wide' : ''" data-qt-tv-id="meta-guide-go" label="去安装" variant="primary" size="md" :wrap="true" @click="onGo" />
+        <QtButton class="mg-action" :class="layout.isWide ? 'mg-action-wide' : ''" data-qt-tv-id="meta-guide-go" :label="layout.isTv ? '去安装' : '设置在线音乐'" variant="primary" size="md" :wrap="true" @click="onGo" />
       </view>
     </view>
   </view>
@@ -47,7 +50,7 @@
 import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
 import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import { useQtTvModal } from "@/uni_modules/qt-ui/composables/use-qt-tv-modal";
 import { qtFixedPaneStyle, useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
@@ -86,6 +89,11 @@ const props = defineProps({
   visible: { type: Boolean, default: false },
 });
 useQtTvModal(tvPanel, (): boolean => props.visible, onDismiss, 1600);
+const bodyReady = ref(false);
+function onScrollReady(): void { bodyReady.value = true; }
+watch((): boolean => props.visible, (open: boolean): void => {
+  if (open) bodyReady.value = false;
+}, { immediate: true });
 
 function onGo(): void {
   emit("go");
@@ -93,6 +101,11 @@ function onGo(): void {
 
 function onDismiss(): void {
   emit("dismiss");
+}
+
+function openLocal(): void {
+  onDismiss();
+  uni.navigateTo({ url: "/pages/local/index" });
 }
 
 function onMaskTap(): void {
@@ -124,10 +137,12 @@ function onMaskTap(): void {
   /* 宽度改由 cardStyle 内联给出（走 qtSheetWidth 契约，窄窗口自动夹紧） */
   border-radius: 16px;
 }
+.mg-card-pending { opacity: 0; }
 .mg-header { flex-shrink: 0; padding: 32rpx 40rpx 16rpx; }
 .mg-header-wide { padding: 16px 22px 8px; }
 .mg-inner { padding: 12rpx 40rpx 36rpx; align-items: center; }
-.mg-inner-wide { padding: 8px 32px 26px; }
+.mg-inner-wide { padding: 0 22px 12px; }
+.mg-choice { flex-shrink: 0; flex-direction: row; justify-content: space-evenly; flex-wrap: wrap; padding: 6px; }
 .mg-icon-wrap {
   width: 88rpx;
   height: 88rpx;
@@ -176,7 +191,7 @@ function onMaskTap(): void {
   line-height: 1.6;
 }
 .mg-body-wide {
-  margin-top: 14px;
+  margin-top: 2px;
   font-size: 14px;
 }
 .mg-actions {

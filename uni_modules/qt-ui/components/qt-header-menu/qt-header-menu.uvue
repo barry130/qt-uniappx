@@ -1,0 +1,87 @@
+<template>
+  <view v-if="visible" class="menu-mask qt-tv-skip" @click.stop="close">
+    <view ref="panel" class="menu-panel qt-tv-skip" :class="layout.isWide ? 'menu-panel-wide' : ''" :style="panelStyle" @click.stop>
+      <QtPopupScroll :max-height="maxHeight" :initial-height="initialHeight" :content-key="actionsKey">
+        <view class="menu-content" :class="layout.isWide ? 'menu-content-wide' : ''">
+          <QtOption v-for="action in actions" :key="action.key" class="menu-item" :class="layout.isTv ? 'menu-item-tv' : ''"
+            kind="menu" size="sm" :label="action.name" :data-qt-tv-id="'header-menu:' + action.key" @select="pick(action.key)">
+            <template #leading>
+              <view class="menu-icon" :class="layout.isWide ? 'menu-icon-wide' : ''">
+                <QtIcon :name="action.icon" :size="layout.isWide ? 14 : 26" :color="theme.skin.text" />
+              </view>
+            </template>
+            <template #trailing>
+              <QtCheckbox v-if="action.checked != null" :checked="action.checked == true" size="sm" @change="pick(action.key)" />
+            </template>
+          </QtOption>
+        </view>
+      </QtPopupScroll>
+    </view>
+  </view>
+</template>
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import { onHide } from "@dcloudio/uni-app";
+import QtCheckbox from "@/uni_modules/qt-ui/components/qt-checkbox/qt-checkbox.uvue";
+import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
+import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
+import QtPopupScroll from "@/uni_modules/qt-ui/components/qt-popup-scroll/qt-popup-scroll.uvue";
+import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metrics";
+import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { useQtTvModal } from "@/uni_modules/qt-ui/composables/use-qt-tv-modal";
+import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
+
+export type HeaderMenuAction = { key: string; name: string; icon: string; checked?: boolean };
+export type HeaderMenuPosition = { right: number; top: number; bottom: number; height: number };
+const props = defineProps<{
+  visible: boolean;
+  actions: HeaderMenuAction[];
+  widePosition?: HeaderMenuPosition | null;
+}>();
+const emit = defineEmits<{ "update:visible": [value: boolean]; select: [key: string] }>();
+const layout = useQtLayout();
+const theme = useThemeStore();
+const panel = ref<UniElement | null>(null);
+useQtTvModal(panel, (): boolean => props.visible, close);
+onHide(close);
+watch(() => layout.isWide, close);
+
+const initialHeight = computed((): number => {
+  const unit = layout.windowWidth / 750;
+  const row = layout.isTv ? 56 : layout.isWide ? 48 : 88 * unit;
+  return Math.ceil(row * props.actions.length + (layout.isWide ? 12 : 20 * unit));
+});
+const actionsKey = computed((): string => props.actions.map((action: HeaderMenuAction): string => action.key + ":" + action.name).join("|"));
+const placement = computed(() => {
+  const anchor = props.widePosition;
+  if (layout.isWide && anchor != null) {
+    const below = anchor.height - anchor.top;
+    const above = anchor.height - anchor.bottom;
+    const flip = below < initialHeight.value + 10 && above > below;
+    const offset = flip ? "bottom:" + anchor.bottom : "top:" + anchor.top;
+    return { style: "right:" + Math.max(8, Math.min(anchor.right, layout.paneWidth - 228)) + "px;" + offset + "px;", available: (flip ? above : below) - 8 };
+  }
+  const top = layout.isWide ? 64 : 0;
+  return { style: "top:" + top + "px;", available: layout.paneHeight - top - layout.safeBottomPx - 16 };
+});
+const maxHeight = computed((): number => Math.max(0, Math.min(qtPopupHeightPx(), placement.value.available) - 2));
+const panelStyle = computed((): string => placement.value.style + "background-color:" + theme.skin.surface + ";border-color:" + theme.skin.border + ";");
+
+function close(): void {
+  if (props.visible) emit("update:visible", false);
+}
+function pick(key: string): void {
+  if (!props.visible) return;
+  close();
+  emit("select", key);
+}
+</script>
+<style>
+.menu-mask { position: absolute; left: 0; right: 0; top: 0; bottom: 0; z-index: 999; }
+.menu-panel { position: absolute; right: 24rpx; width: 390rpx; border-width: 1px; border-style: solid; border-radius: 20rpx; overflow: hidden; }
+.menu-panel-wide { right: 20px; width: 220px; border-radius: 12px; }
+.menu-content { padding: 10rpx 0; }
+.menu-content-wide { padding: 6px 0; }
+.menu-icon { margin-right: 16rpx; flex-shrink: 0; }
+.menu-icon-wide { margin-right: 10px; }
+</style>

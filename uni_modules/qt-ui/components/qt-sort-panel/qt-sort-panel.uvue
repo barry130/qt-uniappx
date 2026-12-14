@@ -1,29 +1,30 @@
 <template>
-  <QtSheet :visible="visible" title="更改歌曲排序方式" @update:visible="onVisibleChange">
+  <QtSheet :visible="visible" title="歌曲排序" :estimated-body-height="bodyHeight" @update:visible="onVisibleChange">
     <view class="qt-sort-body" :class="layout.isWide ? 'qt-sort-body-wide' : ''">
-      <view class="qt-sort-row qt-sort-keys" :class="layout.isWide ? 'qt-sort-row-wide' : ''">
-        <view v-for="key in SORT_KEYS" :key="key" class="qt-sort-key-slot">
-          <QtOption :label="keyLabel(key)" kind="chip" :selected="sortKey == key" @select="tapKey(key)" />
+      <view v-for="(row, index) in rows" :key="index" class="qt-sort-row" :class="layout.isWide ? 'qt-sort-row-wide' : ''" :style="row == directions ? dividerStyle : ''">
+        <view v-for="(option, column) in row" :key="option.value" class="qt-sort-cell" :class="column == 0 ? '' : layout.isWide ? 'qt-sort-gap-wide' : 'qt-sort-gap'">
+          <QtOption kind="chip" class="qt-sort-choice" :label="option.label" :selected="selected(option.value)" :color="theme.skin.text" :style="choiceStyle(option.value)" @select="pick(option.value)">
+            <template #leading>
+              <view :class="layout.isWide ? 'qt-sort-icon-wide' : 'qt-sort-icon'">
+                <QtIcon :name="option.icon" :size="layout.isWide ? 18 : 34" :color="selected(option.value) ? qtSelectionColor(theme.dark) : theme.skin.iconMuted" />
+              </view>
+            </template>
+          </QtOption>
         </view>
       </view>
-      <view class="qt-sort-row" :class="layout.isWide ? 'qt-sort-row-wide' : ''">
-        <text class="qt-sort-label" :class="layout.isWide ? 'qt-sort-label-wide' : ''" :style="'color:' + theme.skin.textSubtle + ';' + qtFontDual(24, 13)">方向</text>
-        <view class="qt-sort-chips">
-          <view v-for="dir in SORT_DIRS" :key="dir" class="qt-sort-chip-slot" :class="layout.isWide ? 'qt-sort-chip-slot-wide' : ''">
-            <QtOption :label="dir == 'asc' ? '正序' : '倒序'" kind="chip" :selected="hasKey() && (dir == 'desc') == sortDesc" :disabled="!hasKey()" @select="tapDir(dir)" />
-          </view>
-        </view>
-      </view>
-      <text class="qt-sort-hint" :class="layout.isWide ? 'qt-sort-hint-wide' : ''" :style="'color:' + theme.skin.textSubtle + ';' + qtFontDual(22, 12)">不选排序方式即默认顺序；已选中的再点一次取消</text>
     </view>
   </QtSheet>
 </template>
 <script setup lang="ts">
+import { computed } from "vue";
 import QtSheet from "@/uni_modules/qt-ui/components/qt-sheet/qt-sheet.uvue";
 import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
+import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
-import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
-import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
+import { useQtLayout, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtSelectionColor } from "@/uni_modules/qt-ui/composables/selection";
+import { qtOptionChipMinHeightPx } from "@/uni_modules/qt-ui/composables/qt-option-metrics";
+import { qtControlTrackStyle } from "@/uni_modules/qt-ui/composables/qt-control-styles";
 const props = defineProps({
   visible: { type: Boolean, default: false },
   sortKey: { type: String, default: "none" },
@@ -32,35 +33,43 @@ const props = defineProps({
 const emit = defineEmits(["update:visible", "select", "desc"]);
 const theme = useThemeStore();
 const layout = useQtLayout();
-const SORT_KEYS: string[] = ["name", "album", "singer"];
-const SORT_DIRS: string[] = ["asc", "desc"];
-function keyLabel(key: string): string {
-  if (key == "album") return "按专辑名";
-  if (key == "singer") return "按歌手名";
-  return "按歌曲名";
+const fields = [
+  [{ value: "none", label: "默认顺序", icon: "list" }, { value: "name", label: "按歌曲名", icon: "music" }],
+  [{ value: "album", label: "按专辑名", icon: "disc" }, { value: "singer", label: "按歌手名", icon: "mic" }],
+];
+const directions = [{ value: "asc", label: "正序", icon: "arrow-up" }, { value: "desc", label: "倒序", icon: "arrow-down" }];
+const hasKey = computed((): boolean => ["name", "album", "singer"].includes(props.sortKey));
+const rows = computed(() => hasKey.value ? [...fields, directions] : fields);
+const choiceHeight = computed((): number => Math.max(qtOptionChipMinHeightPx(), layout.isWide ? 44 : qtRpx(88)));
+const gap = computed((): number => layout.isWide ? 8 : qtRpx(16));
+const bodyHeight = computed((): number => rows.value.length * (choiceHeight.value + gap.value) + gap.value * 2 + (hasKey.value ? gap.value + 1 : 0));
+const dividerStyle = computed((): string => "border-top-width:1px;border-top-style:solid;border-top-color:" + theme.skin.divider + ";padding-top:" + gap.value + "px;");
+function selected(value: string): boolean {
+  if (value == "asc" || value == "desc") return (value == "desc") == props.sortDesc;
+  return value == props.sortKey;
+}
+function choiceStyle(value: string): string {
+  return "min-height:" + choiceHeight.value + "px;" + (selected(value) ? "" : qtControlTrackStyle(theme.skin));
 }
 function onVisibleChange(value: boolean): void { emit("update:visible", value); }
-function hasKey(): boolean { return SORT_KEYS.includes(props.sortKey); }
-// 点选只改变排序，不关闭；再次点当前键回 none。
-function tapKey(key: string): void { emit("select", props.sortKey == key ? "none" : key); }
-function tapDir(dir: string): void {
-  if (!hasKey()) return;
-  emit("desc", dir == "desc");
+function pick(value: string): void {
+  if (value == "asc" || value == "desc") {
+    if (hasKey.value && !selected(value)) emit("desc", value == "desc");
+    return;
+  }
+  if (value == "none" && props.sortKey == "none") return;
+  emit("select", props.sortKey == value ? "none" : value);
 }
 </script>
 <style>
-.qt-sort-body { padding: 0 28rpx 28rpx; }
-.qt-sort-body-wide { padding: 0 20px 20px; }
-.qt-sort-row { margin-top: 26rpx; flex-direction: row; align-items: center; }
-.qt-sort-row-wide { margin-top: 18px; }
-/* 标题已说明排序用途；三个方式占满一行，给最大字号保留完整标签宽度。 */
-.qt-sort-keys { justify-content: space-between; flex-wrap: nowrap; }
-.qt-sort-key-slot { flex-shrink: 0; }
-.qt-sort-label { width: 128rpx; flex-shrink: 0; }
-.qt-sort-label-wide { width: 72px; }
-.qt-sort-chips { flex: 1; flex-direction: row; flex-wrap: nowrap; }
-.qt-sort-chip-slot { margin-right: 16rpx; margin-bottom: 12rpx; }
-.qt-sort-chip-slot-wide { margin-right: 10px; margin-bottom: 8px; }
-.qt-sort-hint { margin-top: 20rpx; }
-.qt-sort-hint-wide { margin-top: 12px; }
+.qt-sort-body { padding: 8rpx 32rpx 24rpx; }
+.qt-sort-body-wide { padding: 4px 20px 12px; }
+.qt-sort-row { flex-direction: row; margin-top: 16rpx; }
+.qt-sort-row-wide { margin-top: 8px; }
+.qt-sort-cell { flex: 1; min-width: 0; }
+.qt-sort-gap { margin-left: 16rpx; }
+.qt-sort-gap-wide { margin-left: 8px; }
+.qt-sort-choice { align-self: stretch; justify-content: center; }
+.qt-sort-icon { margin-right: 14rpx; flex-shrink: 0; }
+.qt-sort-icon-wide { margin-right: 8px; flex-shrink: 0; }
 </style>

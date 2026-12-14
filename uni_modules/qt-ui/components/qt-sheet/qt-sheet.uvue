@@ -1,7 +1,7 @@
 <template>
   <view v-if="visible" class="qs-mask qt-tv-skip" :class="layout.isWide ? 'qs-mask-wide' : ''" :style="maskStyle" @click.stop>
     <view class="qs-backdrop qt-tv-skip" @click.stop="close"></view>
-    <view ref="tvPanel" class="qs-panel qt-tv-skip" :class="layout.isWide ? 'qs-panel-wide' : ''" :style="panelStyle" @click.stop>
+    <view ref="tvPanel" class="qs-panel qt-tv-skip" :class="[layout.isWide ? 'qs-panel-wide' : '', bodyReady ? '' : 'qs-panel-pending']" :style="panelStyle" @click.stop>
       <view v-if="!layout.isWide && !layout.isTv" class="qs-handle-wrap">
         <view class="qs-handle" :style="'background-color:' + (theme.skin.border || theme.skin.divider || 'rgba(128,128,128,0.22)') + ';'"></view>
       </view>
@@ -13,7 +13,7 @@
         <view v-if="dismissible" class="qs-close" :class="layout.isWide ? 'qs-close-wide' : ''" data-qt-tv-id="sheet-close" :style="(theme.skin.surfaceMuted ? 'background-color:' + theme.skin.surfaceMuted + ';' : '') + (layout.isTv ? 'width:56px;height:56px;margin-left:12px;' : '')" @click.stop="close"><QtIcon name="close" :size="layout.isWide ? 18 : 28" :color="theme.skin.iconMuted" /></view>
       </view>
       <slot name="body" :height="scrollHeight">
-        <QtPopupScroll :max-height="scrollHeight" :initial-height="initialHeight" :content-key="title + ':' + subtitle + ':' + contentKey" :scroll-into-view="scrollIntoView" :tv-id="scrollId" @resize="emit('resize', $event)">
+        <QtPopupScroll :max-height="scrollHeight" :initial-height="initialHeight" :content-key="title + ':' + subtitle + ':' + contentKey" :scroll-into-view="scrollIntoView" :tv-id="scrollId" @resize="emit('resize', $event)" @ready="onScrollReady">
           <view class="qs-body">
             <view v-if="headingMetrics.titleOverflow || headingMetrics.subtitleOverflow" class="qs-full-heading" :class="layout.isWide ? 'qs-full-heading-wide' : ''">
               <text v-if="headingMetrics.titleOverflow" class="qs-title" :style="'color:' + theme.skin.text + ';' + qtFontDual(30, 16) + (layout.isTv ? 'line-height:' + Math.ceil(qtFontValuePx(16) * 1.35) + 'px;' : '')">{{ title }}</text>
@@ -68,7 +68,9 @@ const maskStyle = computed((): string => {
 // 底部弹层打开期间框架层迷你播放栏整体隐藏（qt-mini-player 读这个计数）。
 // 防重入：同一次打开只登记一次；宿主带着 open 状态卸载时也要注销，避免计数泄漏。
 let overlayRegistered = false;
+const bodyReady = ref(props.estimatedBodyHeight >= 0);
 watch((): boolean => props.visible, (open: boolean): void => {
+  if (open) bodyReady.value = props.estimatedBodyHeight >= 0;
   if (open && !overlayRegistered) {
     overlayRegistered = true;
     qtSheetOverlayOpen();
@@ -77,6 +79,9 @@ watch((): boolean => props.visible, (open: boolean): void => {
     qtSheetOverlayClose();
   }
 }, { immediate: true });
+watch((): boolean => props.estimatedBodyHeight >= 0, (hasEstimate: boolean): void => {
+  if (hasEstimate) bodyReady.value = true;
+});
 onUnmounted((): void => {
   if (overlayRegistered) {
     overlayRegistered = false;
@@ -121,6 +126,7 @@ const panelStyle = computed((): string => {
   return "width:" + width + "px;max-height:" + qtPopupHeightPx() + "px;background-color:" + theme.skin.sheetSurface + ";border-color:" + border + ";";
 });
 function close(): void { if (!props.visible || !props.dismissible) return; emit("update:visible", false); emit("close"); }
+function onScrollReady(): void { bodyReady.value = true; }
 </script>
 <style>
 /* One window-sized ancestor; never mount this inside a tiny trigger node. */
@@ -129,6 +135,7 @@ function close(): void { if (!props.visible || !props.dismissible) return; emit(
 .qs-backdrop { position: absolute; left: 0; right: 0; top: 0; bottom: 0; }
 .qs-panel { position: relative; z-index: 1; flex-direction: column; min-height: 0; border-radius: 36rpx 36rpx 0 0; border-top-width: 1px; border-top-style: solid; overflow: hidden; }
 .qs-panel-wide { border-radius: 18px; border-width: 1px; border-style: solid; }
+.qs-panel-pending { opacity: 0; }
 .qs-handle-wrap { height: 24rpx; padding-top: 12rpx; align-items: center; flex-shrink: 0; }
 .qs-handle { width: 68rpx; height: 8rpx; border-radius: 4rpx; }
 .qs-header { flex-direction: row; align-items: center; padding: 24rpx 32rpx; border-bottom-width: 1rpx; border-bottom-style: solid; flex-shrink: 0; }

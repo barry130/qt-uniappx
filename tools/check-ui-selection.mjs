@@ -2,12 +2,37 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse } from '@vue/compiler-sfc';
+import { useThemeStore } from '../uni_modules/qt-ui/stores/theme.ts';
 import { qtSelectionColor, qtSelectionIndex, qtSelectionScrollOffset } from '../uni_modules/qt-ui/composables/selection.ts';
 const read = path => readFileSync(fileURLToPath(new URL('../' + path, import.meta.url)), 'utf8');
 let cases = 0;
 const eq = (actual, expected) => { assert.equal(actual, expected); cases++; };
 eq(qtSelectionColor(false), '#d93c43');
 eq(qtSelectionColor(true), '#ff7378');
+{
+  const previous = globalThis.uni;
+  let osTheme = 'light', receive;
+  globalThis.uni = {
+    getSystemInfoSync: () => ({ osTheme }), onOsThemeChange: callback => { receive = callback; },
+    setAppTheme() {}, getStorageSync: () => '', setStorageSync() {}, removeStorageSync() {},
+  };
+  try {
+    const theme = useThemeStore();
+    theme.init();
+    const light = theme.skin.background;
+    receive({ osTheme:'dark' });
+    eq(theme.dark, true);
+    assert.notEqual(theme.skin.background, light);
+    theme.syncSystemTheme();
+    eq(theme.skin.background, light);
+    theme.setMode('light');
+    osTheme = 'dark';
+    receive({ osTheme });
+    eq(theme.dark, false);
+    theme.setMode('system');
+    eq(theme.dark, true);
+  } finally { globalThis.uni = previous; }
+}
 for (const n of [-1, -10, 0.2, 3, NaN, Infinity, -Infinity]) eq(qtSelectionIndex(n, 3), -1);
 for (const n of [0, 1, 2]) eq(qtSelectionIndex(n, 3), n);
 eq(qtSelectionIndex(0, 0), -1);
@@ -35,6 +60,20 @@ const option = read(base + 'components/qt-option/qt-option.uvue');
 const checkbox = read(base + 'components/qt-checkbox/qt-checkbox.uvue');
 const sheet = read(base + 'components/qt-action-sheet/qt-action-sheet.uvue');
 const reveal = read(base + 'composables/use-qt-selection-reveal.ts');
+assert.match(option, /props\.kind == "field" && props\.size == "sm" && layout\.isDesktop/);
+assert.match(option, /\.qo-field\s*\{[^}]*min-height:\s*88rpx/);
+assert.match(option, /\.qo-field-wide\s*\{[^}]*min-height:\s*44px[^}]*padding:\s*0 14px[^}]*border-radius:\s*8px/);
+assert.match(option, /\.qo-field-desktop\s*\{[^}]*min-height:\s*32px[^}]*padding:\s*0 12px 0 10px/);
+assert.ok(option.includes('props.fitContent ? "align-self:flex-start;flex-shrink:1;" : ""'), 'fit-content only controls content-sized alignment');
+assert.ok(option.includes('props.compact ? (layout.isWide ? "min-height:32px;padding-left:12px;padding-right:10px;border-radius:8px;" : "min-height:56rpx;padding-left:18rpx;padding-right:14rpx;border-radius:14rpx;") : ""'), 'compact dimensions require explicit opt-in');
+assert.ok(option.includes("'qo-caret-fit-wide' : 'qo-caret-fit'"), 'fit-content fields reduce the label-to-caret gap');
+assert.ok(option.includes('smallField ? 23 : compactLabel ? 26 : 28'), 'small fields keep legible 23rpx touch labels');
+assert.ok(option.includes("size == 'sm' ? (compact ? 22 : 24) : 28"), 'only explicitly compact fields use the refined touch caret');
+assert.ok(option.includes('const wideFont = desktopField ? 12 : compactLabel || smallField ? 14 : 15;'), 'desktop dropdowns use the qt-pc compact control text size while touch and TV keep their established scale');
+const settingsOverview = read(base + 'components/qt-settings-overview/qt-settings-overview.uvue');
+assert.equal((settingsOverview.match(/:compact="isCompactFieldCell\(c\.key\)"/g) || []).length, 3, 'settings overview opts its three repeated field layouts into contextual compaction');
+const sourceSwitcher = read(base + 'components/qt-source-switcher/qt-source-switcher.uvue');
+assert.doesNotMatch(sourceSwitcher, /:compact=/, 'homepage source switcher keeps the standard touch-sized field');
 assert.ok(!/name=["']check["']|[✓✔☑]|当前使用/.test(sheet), 'ordinary option menus keep their existing selection presentation');
 assert.ok(option.includes('indicator: false') && option.includes('indicator && selected'), 'visual option checks are opt-in; ordinary options keep their current appearance');
 assert.ok(!/[✓✔☑]|当前使用/.test(option), 'never append selection symbols to option labels');
@@ -154,6 +193,81 @@ const { stripTypeScriptTypes } = await import('node:module');
   unmount(); afterDispose(888, 440);
   eq(view.measuredHeight.value, 164);
   eq(events.length, eventCount);
+  eq(timers.size, 0);
+}
+{
+  const source = read(base + 'components/qt-popup-scroll/qt-popup-scroll.uvue');
+  const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
+  const runtime = stripTypeScriptTypes(script.replace(/^import .*;$/gm, ''), { mode: 'strip' });
+  const props = { maxHeight: 440, initialHeight: -1, contentKey: 'tick-0', tvId: '', scrollIntoView: '' };
+  const layout = { sizeEpoch: 0 }, fonts = { scale: 1.15 };
+  const ticks = [], timers = new Map(), queries = [], events = [];
+  let mount, unmount, refresh, timerId = 0;
+  const view = runInNewContext(runtime + '\n({viewportHeight,scrollable,measuredHeight,ready});', {
+    defineProps: () => props, withDefaults: value => value, defineEmits: () => (...args) => events.push(args),
+    ref: value => ({ value }), computed: fn => ({ get value() { return fn(); } }),
+    useQtLayout: () => layout, fontScale: fonts, qtPopupHeightPx: () => 480,
+    getCurrentInstance: () => ({ uid: 2 }),
+    onMounted: fn => { mount = fn; }, onUnmounted: fn => { unmount = fn; }, onUpdated: () => {},
+    watch: (_get, fn) => { refresh = fn; }, nextTick: fn => ticks.push(fn),
+    setTimeout: (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId; }, clearTimeout: id => timers.delete(id),
+    uni: { createSelectorQuery: () => {
+      const callbacks = [];
+      return { select() { return this; }, boundingClientRect(fn) { callbacks.push(fn); return this; },
+        exec(done) { queries.push((height, viewport) => {
+          callbacks[0]({ height }); callbacks[1]({ height: viewport }); done();
+        }); },
+      };
+    } },
+  });
+  const flush = () => { while (ticks.length) ticks.shift()(); };
+  eq(view.ready.value, false);
+  mount(); flush();
+  // First attempt zero-height retries quickly (16ms) while staying hidden until settled.
+  queries.shift()(0, 0);
+  eq(view.ready.value, false);
+  const retryEntry = [...timers.entries()].find(([, entry]) => entry.delay < 100);
+  assert.ok(retryEntry && retryEntry[1].delay <= 20, 'first retry uses fast frame cadence instead of 80ms stall');
+  timers.delete(retryEntry[0]); retryEntry[1].fn();
+  queries.shift()(140, 140);
+  eq(view.ready.value, true);
+  eq(view.viewportHeight.value, 140);
+  eq(timers.size, 0);
+  assert.ok(events.some(event => event[0] === 'ready'), 'unestimated scroll emits ready after first measurement');
+  // Live contentKey update (e.g. sleep timer subtitle tick) must keep measuredHeight instead of snapping back to 60% limit.
+  props.contentKey = 'tick-1'; refresh(); flush();
+  eq(view.viewportHeight.value, 140);
+  queries.shift()(148, 148);
+  eq(view.viewportHeight.value, 148);
+  unmount();
+  eq(timers.size, 0);
+}
+{
+  // Fallback timer guarantees an unestimated popup can never remain invisible if native query never fires.
+  const source = read(base + 'components/qt-popup-scroll/qt-popup-scroll.uvue');
+  const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
+  const runtime = stripTypeScriptTypes(script.replace(/^import .*;$/gm, ''), { mode: 'strip' });
+  const props = { maxHeight: 440, initialHeight: -1, contentKey: 'fallback', tvId: '', scrollIntoView: '' };
+  const layout = { sizeEpoch: 0 }, fonts = { scale: 1.15 };
+  const timers = new Map(), events = [];
+  let mount, unmount, timerId = 0;
+  const view = runInNewContext(runtime + '\n({ready});', {
+    defineProps: () => props, withDefaults: value => value, defineEmits: () => (...args) => events.push(args),
+    ref: value => ({ value }), computed: fn => ({ get value() { return fn(); } }),
+    useQtLayout: () => layout, fontScale: fonts, qtPopupHeightPx: () => 480,
+    getCurrentInstance: () => ({ uid: 3 }),
+    onMounted: fn => { mount = fn; }, onUnmounted: fn => { unmount = fn; }, onUpdated: () => {},
+    watch: () => {}, nextTick: () => {},
+    setTimeout: fn => { timers.set(++timerId, fn); return timerId; }, clearTimeout: id => timers.delete(id),
+    uni: { createSelectorQuery: () => ({ select() { return this; }, boundingClientRect() { return this; }, exec() {} }) },
+  });
+  mount();
+  eq(view.ready.value, false);
+  eq(timers.size, 1);
+  for (const [id, fn] of [...timers]) { timers.delete(id); fn(); }
+  eq(view.ready.value, true);
+  assert.ok(events.some(event => event[0] === 'ready'));
+  unmount();
   eq(timers.size, 0);
 }
 const service = read('services/action-sheet.ts');
@@ -293,6 +407,8 @@ assert.ok(shell.includes('const bottomInset = computed((): number => props.foote
 const confirmHost = read(base + 'components/qt-confirm-host/qt-confirm-host.uvue');
 const miniPlayer = read(base + 'components/qt-mini-player/qt-mini-player.uvue');
 assert.ok(/\.qc-mask \{[^}]*z-index: 1200/.test(confirmHost) && /z-index: 998/.test(miniPlayer), 'confirm dialogs stack above the docked player bar instead of being covered by it');
+assert.ok(confirmHost.includes(':initial-height="scrollMetrics.initialHeight"') && confirmHost.includes(':max-height="scrollMetrics.maxHeight"'), 'confirm dialog estimates first-frame body height instead of flashing at 60% screen');
+assert.ok(shell.includes('@ready="onScrollReady"') && shell.includes('.qs-panel-pending { opacity: 0; }'), 'unestimated sheets stay hidden until first measurement settles');
 for (const count of [NaN, Infinity, -1, 0.5]) eq(qtSelectionIndex(0, count), -1);
 const { QT_SLEEP_OPTIONS, QT_PLAYBACK_RATES, qtSleepSelectedIndex } = await import('../services/player-setting-options.ts');
 assert.deepEqual(QT_SLEEP_OPTIONS.map(option => option.minutes), [0, 10, 15, 20, 30, 45, 60, 90, 120, -1]);

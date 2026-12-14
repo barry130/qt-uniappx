@@ -87,9 +87,27 @@ assert.ok(pickerFooter && pickerList, 'playlist content and fixed actions occupy
 const pickerNodes = node => [node, ...(node.children ?? []).flatMap(pickerNodes)];
 assert.equal(pickerNodes(pickerRoot).filter(node => node.tag === 'scroll-view' || node.tag === 'list-view').length, 0,
   'picker never nests another scroll viewport inside the shared capped body');
-const footerButtons = pickerNodes(pickerFooter).filter(node => node.tag === 'QtButton').map(node =>
-  node.props.find(prop => prop.name === 'label')?.value?.content);
-assert.deepEqual(footerButtons, ['完成', '取消', '确定']);
+const footerButtons = pickerNodes(pickerFooter).filter(node => node.tag === 'QtButton');
+assert.equal(footerButtons.length, 3);
+assert.deepEqual(footerButtons.slice(0, 2).map(node => node.props.find(prop => prop.name === 'label')?.value?.content), ['完成', '取消']);
+function confirmState(instance) {
+  const bindings = { selectedPlaylistIds: instance.selectedPlaylistIds.value, selectedIds: instance.props.selectedIds };
+  return ['label', 'disabled'].map(name => runInNewContext(footerButtons[2].props.find(prop => prop.arg?.content === name).exp.content, bindings));
+}
+const draft = picker();
+assert.deepEqual(confirmState(draft), ['确定', false]);
+draft.togglePlaylist(draft.props.playlists[0]);
+assert.deepEqual(confirmState(draft), ['移出歌单', false]);
+draft.confirm();
+assert.equal(JSON.stringify(draft.emitted[0]), JSON.stringify(['confirm', []]));
+draft.props.selectedIds = [];
+draft.watchers[1].callback();
+draft.emitted.length = 0;
+assert.deepEqual(confirmState(draft), ['确定', true]);
+draft.confirm();
+assert.equal(draft.emitted.length, 0, 'an empty new selection cannot submit');
+draft.togglePlaylist(draft.props.playlists[0]);
+assert.deepEqual(confirmState(draft), ['确定', false]);
 for (const page of ['artist', 'daily', 'daily-recommend', 'playlist', 'player']) {
   const hosts = [...read('pages/' + page + '/index.uvue').matchAll(/<QtPlaylistPicker\b[\s\S]*?\/>/g)];
   assert.ok(hosts.length > 0);

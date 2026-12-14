@@ -10,7 +10,7 @@
   >
     <view ref="tvPanel" class="qc-card qt-tv-skip" :class="layout.isWide ? 'qc-card-wide' : ''" :style="cardStyle" @click.stop>
       <text class="qc-title" :class="layout.isWide ? 'qc-title-wide' : ''" :style="titleStyle" :max-lines="titleLines">{{ st.title.value }}</text>
-      <QtPopupScroll v-if="st.content.value.length > 0 || titleOverflow" tv-id="confirm-document" :max-height="Math.max(0, qtPopupHeightPx() - 2)" :content-key="st.title.value + ':' + st.content.value">
+      <QtPopupScroll v-if="st.content.value.length > 0 || titleOverflow" tv-id="confirm-document" :max-height="scrollMetrics.maxHeight" :initial-height="scrollMetrics.initialHeight" :content-key="st.title.value + ':' + st.content.value">
       <text v-if="titleOverflow" class="qc-full-title" :style="titleStyle">{{ st.title.value }}</text>
       <view
         v-if="st.content.value.length > 0"
@@ -55,17 +55,40 @@ const tvPanel = ref<UniElement | null>(null);
 useQtTvModal(tvPanel, (): boolean => st.visible.value, onCancel, 3000);
 
 const titleLines = computed((): number => layout.paneHeight < 500 ? 1 : 2);
-const titleOverflow = computed((): boolean => {
-  const width = (layout.isTv ? qtSheetWidth("dialog") : Math.min(layout.paneWidth - 24, layout.isWide ? 320 : layout.windowWidth * 600 / 750))
-    - 2 - (layout.isWide ? 36 : layout.windowWidth * 64 / 750);
-  const font = layout.isWide ? qtFontValuePx(18) : 32 * fontScale.scale * layout.windowWidth / 750;
-  return qtSheetTextLinesPx(st.title.value, font, width) > titleLines.value;
+const cardWidth = computed((): number =>
+  layout.isTv
+    ? Math.max(1, qtSheetWidth("dialog"))
+    : Math.max(1, Math.min(layout.paneWidth - 24, layout.isWide ? 320 : layout.windowWidth * 600 / 750))
+);
+const scrollMetrics = computed(() => {
+  const unit = layout.windowWidth / 750;
+  const innerWidth = Math.max(1, cardWidth.value - 2);
+  const titlePad = layout.isWide ? 36 : 64 * unit;
+  const titleFont = layout.isWide ? qtFontValuePx(18) : 32 * fontScale.scale * unit;
+  const titleLine = layout.isTv ? Math.ceil(titleFont * 1.35) : titleFont * 1.35;
+  const titleCount = st.title.value.length > 0 ? qtSheetTextLinesPx(st.title.value, titleFont, Math.max(1, innerWidth - titlePad)) : 0;
+  const overflow = titleCount > titleLines.value;
+  const headerHeight = (layout.isWide ? 33 : 62 * unit) + Math.min(titleLines.value, titleCount) * titleLine;
+  const buttonsHeight = layout.isTv ? 88 : layout.isWide ? 72 : 140 * unit;
+  const maxHeight = Math.max(0, Math.floor(qtPopupHeightPx() - 2 - headerHeight - buttonsHeight));
+  let bodyHeight = 0;
+  if (overflow) bodyHeight += titleCount * titleLine + 12;
+  if (st.content.value.length > 0) {
+    const contentPad = layout.isWide ? 40 : 72 * unit;
+    const contentFont = layout.isWide ? qtFontValuePx(15) : 28 * fontScale.scale * unit;
+    const contentLine = layout.isTv
+      ? Math.ceil(contentFont * 1.4)
+      : layout.isWide ? Math.max(24, contentFont * 1.4) : Math.max(44 * unit, contentFont * 1.4);
+    const contentCount = qtSheetTextLinesPx(st.content.value, contentFont, Math.max(1, innerWidth - contentPad));
+    bodyHeight += contentCount * contentLine + (layout.isWide ? 20 : 36 * unit);
+  }
+  return { titleOverflow: overflow, maxHeight, initialHeight: Math.ceil(bodyHeight) };
 });
+const titleOverflow = computed((): boolean => scrollMetrics.value.titleOverflow);
 const cardStyle = computed((): string => {
-  const width = layout.isTv ? Math.max(1, qtSheetWidth("dialog")) : Math.max(1, Math.min(layout.paneWidth - 24, layout.isWide ? 320 : layout.windowWidth * 600 / 750));
   const bg = theme.skin.sheetSurface || theme.skin.surface;
   const border = theme.skin.border || theme.skin.divider;
-  return "width:" + width + "px;max-height:" + qtPopupHeightPx() + "px;background-color:" + bg + ";border-color:" + border + ";";
+  return "width:" + cardWidth.value + "px;max-height:" + qtPopupHeightPx() + "px;background-color:" + bg + ";border-color:" + border + ";";
 });
 const titleStyle = computed((): string => {
   return "color:" + theme.skin.text + ";" + qtFontDual(32, 18) + (layout.isTv ? "line-height:" + Math.ceil(qtFontValuePx(18) * 1.35) + "px;" : "");

@@ -16,7 +16,7 @@ const props = withDefaults(defineProps<{
   tvId?: string;
   scrollIntoView?: string;
 }>(), { maxHeight: -1, initialHeight: -1, contentKey: "", tvId: "", scrollIntoView: "" });
-const emit = defineEmits<{ resize: [height: number] }>();
+const emit = defineEmits<{ resize: [height: number]; ready: [] }>();
 const layout = useQtLayout();
 const instance = getCurrentInstance();
 const contentId = "qt-popup-content-" + (instance != null ? instance.uid : 0);
@@ -24,10 +24,15 @@ const viewportId = contentId + "-viewport";
 const measuredHeight = ref(-1);
 const measuredViewport = ref(-1);
 const measuredKey = ref("");
+const ready = ref(props.initialHeight >= 0);
 const limit = computed((): number => props.maxHeight >= 0 ? Math.min(qtPopupHeightPx(), props.maxHeight) : qtPopupHeightPx());
 const measurementKey = computed((): string => props.contentKey + ":" + props.initialHeight + ":" + limit.value + ":" + layout.sizeEpoch + ":" + fontScale.scale);
-const contentHeight = computed((): number => measuredKey.value == measurementKey.value && measuredHeight.value >= 0
-  ? measuredHeight.value : props.initialHeight >= 0 ? props.initialHeight : limit.value);
+const contentHeight = computed((): number => {
+  if (measuredKey.value == measurementKey.value && measuredHeight.value >= 0) return measuredHeight.value;
+  if (props.initialHeight >= 0) return props.initialHeight;
+  if (measuredHeight.value >= 0) return measuredHeight.value;
+  return limit.value;
+});
 const viewportHeight = computed((): number => Math.max(0, Math.min(limit.value, Math.ceil(contentHeight.value))));
 const scrollable = computed((): boolean => {
   if (props.initialHeight < 0 && measuredKey.value != measurementKey.value) return true;
@@ -37,7 +42,18 @@ const scrollable = computed((): boolean => {
 let mounted = false;
 let generation = 0;
 let timer = 0;
+let readyTimer = 0;
 let pending = false;
+
+function markReady(): void {
+  if (readyTimer != 0) {
+    clearTimeout(readyTimer);
+    readyTimer = 0;
+  }
+  if (ready.value) return;
+  ready.value = true;
+  emit("ready");
+}
 
 function measure(token: number, key: string, attempt: number): void {
   if (!mounted || token != generation) return;
@@ -55,11 +71,14 @@ function measure(token: number, key: string, attempt: number): void {
       measuredHeight.value = height;
       measuredViewport.value = viewport;
       measuredKey.value = key;
+      markReady();
       if (changed) emit("resize", height);
     } else if (attempt < 3) {
-      timer = setTimeout(() => { timer = 0; measure(token, key, attempt + 1); }, 80) as number;
+      const delay = attempt == 0 ? 16 : attempt == 1 ? 32 : 64;
+      timer = setTimeout(() => { timer = 0; measure(token, key, attempt + 1); }, delay) as number;
     } else {
       pending = false;
+      markReady();
     }
   });
 }
@@ -79,12 +98,29 @@ function cancelMeasure(): void {
   timer = 0;
   pending = false;
 }
-watch(measurementKey, (): void => { cancelMeasure(); refresh(); });
-onMounted((): void => { mounted = true; refresh(); });
+watch(measurementKey, (): void => {
+  if (props.initialHeight >= 0) markReady();
+  cancelMeasure();
+  refresh();
+});
+onMounted((): void => {
+  mounted = true;
+  if (!ready.value) {
+    readyTimer = setTimeout(() => {
+      readyTimer = 0;
+      markReady();
+    }, 180) as number;
+  }
+  refresh();
+});
 onUpdated(refresh);
 onUnmounted((): void => {
   mounted = false;
   cancelMeasure();
+  if (readyTimer != 0) {
+    clearTimeout(readyTimer);
+    readyTimer = 0;
+  }
 });
 </script>
 <style>
