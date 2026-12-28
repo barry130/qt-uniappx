@@ -215,6 +215,7 @@ export type PluginState = {
   plugins: PluginSlot[];
   routes: UTSJSONObject;
   migrated: boolean;
+  legacyHandled: string[];
   revokedVersions: UTSJSONObject;
 };
 export type CheckedPlugin = { version: PluginVersion; text: string };
@@ -224,10 +225,9 @@ export const MAX_PLUGIN_BYTES = 4194304;
 export const PLUGINS_CHANGED_EVENT = "qt-source-plugins-changed";
 export const PLUGIN_MISSING_EVENT = "qt-source-plugin-missing";
 
-let state: PluginState = { schema: 4, revision: 0, plugins: [], routes: new UTSJSONObject(), migrated: false, revokedVersions: new UTSJSONObject() };
+let state: PluginState = { schema: 4, revision: 0, plugins: [], routes: new UTSJSONObject(), migrated: false, legacyHandled: [], revokedVersions: new UTSJSONObject() };
 let restoring: Promise<PluginState> | null = null;
 let restored = false;
-let legacyPresent = false;
 const issues = new Map<string, string>();
 
 export function pluginState(): PluginState { return state; }
@@ -246,7 +246,132 @@ export function pluginProblem(id: string): string {
   if (pluginRevoked(id)) return "当前版本已撤销，插件已暂停。请从官方目录恢复或等待新版本。";
   return issues.get(id) ?? "";
 }
-export function pluginNeedsMigration(): boolean { return legacyPresent && !state.migrated; }
+const OFFICIAL_PLATFORMS = ["wyy", "qq", "kw", "kg", "bili", "migu", "bd", "qs"];
+type LegacyProfile = { data: boolean; player: string; custom: boolean; overlay: UTSJSONObject | null };
+let legacy: LegacyProfile | null = null;
+
+// Only the local index and identifiers are portable. Never open an old script or follow an old URL.
+async function legacyJson(path: string): Promise<UTSJSONObject | null> {
+  try {
+    if (!(await fsExists(path))) return null;
+    const raw = await fsRead(path);
+    if (!raw || raw.length > 1048576) return null;
+    return parseJsonToUtso(raw.trim());
+  } catch (_) { return null; }
+}
+
+function activePack(old: UTSJSONObject, schema: number, field: string, kind: string): string {
+  const id = old.getString(field) ?? "";
+  const rows = old.get("packs") as UTSJSONObject[] | null;
+  if (!id || rows == null || !Array.isArray(rows)) return "";
+  return rows.some(row => row != null && row.getString("id") == id &&
+    (schema == 2 || row.getString("kind") == kind)) ? id : "";
+}
+
+async function previousInstallation(): Promise<LegacyProfile | null> {
+  const dir = fsDataDir() + "/source-bundle";
+  const old = await legacyJson(dir + "/state.json");
+  if (old == null) return null;
+  const schema = old.get("schema") == null ? 1 : old.getNumber("schema");
+  let player = "";
+  let data = false;
+  let custom = false;
+  if (schema == 1) {
+    const installed = old.get("installed");
+    if (installed == null || typeof installed != "object" || Array.isArray(installed)) return null;
+    player = "official";
+    data = true;
+  } else if (schema == 2 || schema == 3) {
+    const play = activePack(old, schema, "activeId", "play");
+    const meta = schema == 3 ? activePack(old, schema, "activeMetaId", "meta") : "";
+    if (play == (schema == 3 ? "play-official" : "official")) player = play;
+    data = meta == "meta-official" || (schema == 2 && player.length > 0);
+    custom = (play.length > 0 && !player) || (meta.length > 0 && !data);
+  }
+  if (!player && !data && !custom) return null;
+  let overlay: UTSJSONObject | null = null;
+  if (player.length > 0) {
+    overlay = await legacyJson(dir + "/install/" + player + "/chain.json");
+    if (overlay == null) overlay = await legacyJson(dir + "/chain.json");
+    if (overlay != null && overlay.get("chains") == null) overlay = null;
+  }
+  return { data, player, custom, overlay };
+}
+
+export function pendingLegacyPlatforms(snapshot: PluginState = state): string[] {
+  if (snapshot.migrated || legacy == null || (!legacy.data && !legacy.player)) return [];
+  return OFFICIAL_PLATFORMS.filter(id => !snapshot.legacyHandled.includes(id) && pluginSlot(id, snapshot) == null);
+}
+
+export function hasLegacyCustom(): boolean { return !state.migrated && legacy != null && legacy.custom; }
+export function pluginNeedsMigration(): boolean { return pendingLegacyPlatforms().length > 0 || hasLegacyCustom(); }
+
+function legacyLines(chains: UTSJSONObject, platform: string): UTSJSONObject[] {
+  const rows = chains.get(platform) as UTSJSONObject[] | null;
+  if (rows == null || !Array.isArray(rows)) return [];
+  return rows.filter(item => item != null && typeof item == "object" && !Array.isArray(item));
+}
+
+function copyLegacyOrder(rule: UTSJSONObject, platform: string, lines: UTSJSONObject[], overlay: UTSJSONObject): void {
+  const chains = overlay.get("chains") as UTSJSONObject | null;
+  if (chains == null || typeof chains != "object" || Array.isArray(chains)) return;
+  if (Array.isArray(chains.get(platform))) {
+    const order = lines.filter(line => line.get("requiresLogin") === true).map(line => line.getString("id") ?? "");
+    const disabled: string[] = [];
+    for (const row of legacyLines(chains, platform)) {
+      const id = row.getString("id") ?? "";
+      if (!id || order.includes(id) || !lines.some(line => line.getString("id") == id)) continue;
+      order.push(id);
+      if (row.get("enabled") === false) disabled.push(id);
+    }
+    if (order.length > 0) rule.set("order", order);
+    if (disabled.length > 0) rule.set("disabled", disabled);
+  }
+  const cross = overlay.get("crossSources") as UTSJSONObject | null;
+  if (cross == null || typeof cross != "object" || Array.isArray(cross)) return;
+  const targets = cross.get(platform) as string[] | null;
+  if (targets == null || !Array.isArray(targets)) return;
+  const fallback: UTSJSONObject[] = [];
+  const visited: string[] = [];
+  for (const target of targets) {
+    if (platform == "bili" || target == "bili" || target == platform || !OFFICIAL_PLATFORMS.includes(target) || visited.includes(target)) continue;
+    visited.push(target);
+    for (const row of legacyLines(chains, target)) {
+      const id = row.getString("id") ?? "";
+      if (row.get("enabled") === false || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(id) || ["constructor", "prototype"].includes(id)) continue;
+      if (fallback.length >= 128 || fallback.some(item => item.getString("platform") == target && item.getString("lineId") == id)) continue;
+      const item = new UTSJSONObject();
+      item.set("platform", target);
+      item.set("lineId", id);
+      fallback.push(item);
+    }
+  }
+  rule.set("fallback", fallback);
+}
+
+export function markLegacyHandled(next: PluginState, platform: string): void {
+  if (OFFICIAL_PLATFORMS.includes(platform) && !next.legacyHandled.includes(platform)) next.legacyHandled.push(platform);
+  if (legacy != null && !legacy.custom && pendingLegacyPlatforms(next).length == 0) next.migrated = true;
+}
+
+// Called only after the signature and manifest have been validated, for automatic and local file installs.
+export function addFirstPlugin(next: PluginState, version: PluginVersion): void {
+  const manifest = version.manifest;
+  const platform = manifest.getString("platform") ?? "";
+  const profile = legacy;
+  if (profile != null && pendingLegacyPlatforms(next).includes(platform) && next.routes.get(platform) == null) {
+    const rule = new UTSJSONObject();
+    const lines = (manifest.get("lines") as UTSJSONObject[] | null) ?? [];
+    if (!profile.data) rule.set("disabledData", ["search", "artist", "album", "charts", "hotWords", "latest", "playlists", "account", "lyric", "cover"]);
+    if (!profile.player) {
+      rule.set("disabled", lines.map(line => line.getString("id") ?? ""));
+      rule.set("fallback", []);
+    } else if (profile.overlay != null) copyLegacyOrder(rule, platform, lines, profile.overlay);
+    if (UTSJSONObject.keys(rule).length > 0) next.routes.set(platform, rule);
+  }
+  next.plugins.push({ active: version, previous: null, enabled: true, pinned: false });
+  markLegacyHandled(next, platform);
+}
 
 function root(): string {
   const base = fsDataDir();
@@ -290,7 +415,9 @@ function parseState(raw: string): PluginState {
   }
   const routes = o.get("routes") as UTSJSONObject | null;
   const revoked = o.get("revokedVersions") as UTSJSONObject | null;
-  return { schema: 4, revision, plugins, routes: routes ?? new UTSJSONObject(),
+  const handled = o.get("legacyHandled") as string[] | null;
+  const legacyHandled = handled != null && Array.isArray(handled) ? OFFICIAL_PLATFORMS.filter(id => handled.includes(id)) : [];
+  return { schema: 4, revision, plugins, legacyHandled, routes: routes ?? new UTSJSONObject(),
     migrated: o.get("migrated") === true, revokedVersions: revoked ?? new UTSJSONObject() };
 }
 
@@ -330,8 +457,10 @@ async function restore(): Promise<PluginState> {
   const dir = root();
   const path = dir + "/state.json";
   if (await fsExists(path)) state = parseState(await fsRead(path));
-  // Detect the previous installation without ever loading its scripts.
-  legacyPresent = !state.migrated && await fsExists(fsDataDir() + "/source-bundle");
+  if (!state.migrated) {
+    try { legacy = await previousInstallation(); }
+    catch (_) { legacy = null; }
+  }
   restored = true;
   return state;
 }
@@ -390,7 +519,7 @@ export async function inspectPlugin(text: string): Promise<CheckedPlugin> {
   if (!Number.isSafeInteger(version) || version < 1 || !manifest.getString("versionName")?.trim() ||
       !manifest.getString("name")?.trim() || ["constructor", "prototype"].includes(id) ||
       ["constructor", "prototype"].includes(platform)) throw new Error("插件身份或版本无效");
-  if (!script && (id.toLowerCase().startsWith("quietmusic.") || ["wyy","qq","kw","kg","bili","migu","bd","qs"].includes(platform) ||
+  if (!script && (id.toLowerCase().startsWith("quietmusic.") || OFFICIAL_PLATFORMS.includes(platform) ||
       manifest.get("auth") != null || JSON.stringify(manifest.get("permissions")) != '["network"]')) {
     throw new Error("第三方插件只能使用独立平台和匿名 HTTP 接口");
   }
@@ -419,10 +548,16 @@ export function setPluginProblem(id: string, message: string): void {
 // The caller serializes changes. A crash can leave an unused object, never an
 // index pointing at a partly written version. Failed reads keep the old index.
 export async function commitPlugins(next: PluginState, file: CheckedPlugin | null): Promise<void> {
+  await commitPluginFiles(next, file == null ? [] : [file]);
+}
+
+export async function commitPluginFiles(next: PluginState, files: CheckedPlugin[]): Promise<void> {
   if (next.revision != state.revision) throw new Error("插件状态已变化，请刷新后重试");
   const dir = root();
   if (!(await fsExists(dir)) && !(await fsMkdirs(dir))) throw new Error("创建插件目录失败");
-  if (file != null && !(await fsWriteAtomic(objectPath(file.version.sha256), file.text))) throw new Error("写入插件失败");
+  for (const file of files) {
+    if (!(await fsWriteAtomic(objectPath(file.version.sha256), file.text))) throw new Error("写入插件失败");
+  }
   const snapshot = parseState(JSON.stringify(next));
   snapshot.revision += 1;
   const json = JSON.stringify(snapshot);
