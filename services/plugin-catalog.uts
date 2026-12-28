@@ -330,6 +330,30 @@ export function changePlugin(id: string, action: string, expected: number): Prom
   });
 }
 
+// A local HTTP line can be borrowed by other platforms. Remove only references to deleted lines,
+// including preferences retained for a temporarily uninstalled plugin.
+function pruneBorrowedLines(routes: UTSJSONObject, platform: string, next: UTSJSONObject): void {
+  const before = routes.get(platform) as UTSJSONObject | null;
+  if (before == null) return;
+  const oldLines = (before.get("customLines") as UTSJSONObject[] | null) ?? [];
+  const active = (next.get("customLines") as UTSJSONObject[] | null) ?? [];
+  const removed = oldLines.map(line => line.getString("id") ?? "")
+    .filter(id => id.length > 0 && !active.some(line => line.getString("id") == id));
+  if (removed.length == 0) return;
+  for (const target of UTSJSONObject.keys(routes)) {
+    if (target == platform) continue;
+    const other = routes.get(target) as UTSJSONObject | null;
+    if (other == null) continue;
+    for (const field of ["fallback", "customOrder"]) {
+      const refs = other.get(field) as UTSJSONObject[] | null;
+      if (refs == null) continue;
+      other.set(field, refs.filter(ref => ref.getString("platform") != platform ||
+        !removed.includes(ref.getString("lineId") ?? "")));
+    }
+    routes.set(target, other);
+  }
+}
+
 export function savePlatformRoutes(platform: string, route: UTSJSONObject, expected: number): Promise<void> {
   const copy = parseJsonToUtso(JSON.stringify(route));
   return serialized(async () => {
@@ -337,6 +361,7 @@ export function savePlatformRoutes(platform: string, route: UTSJSONObject, expec
     const row = pluginSlot(platform, next);
     if (row == null || next.revision != expected || row.active.manifest.getString("platform") != platform) throw new Error("平台已变化，请重新打开");
     await validatePluginConfig(row.active.manifest, copy);
+    pruneBorrowedLines(next.routes, platform, copy);
     next.routes.set(platform, copy);
     await publish(next, null, row.enabled ? row.active.manifest.getString("id") ?? "" : "");
   });

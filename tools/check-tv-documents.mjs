@@ -11,6 +11,12 @@ import { fixtureEntry, fixtureManifest, pluginDigest, pluginFiles, pluginText } 
 
 const cases = {};
 const VIRTUAL_HOSTS = {
+  'virtual/plugin-settings.uvue': `<template><qt-page-frame><QtPluginRoutes platform="wyy" @saved="emit('saved')" /></qt-page-frame></template>
+<script setup lang="ts">
+import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
+import QtPluginRoutes from "@/uni_modules/qt-ui/components/qt-plugin-routes/qt-plugin-routes.uvue";
+const emit = defineEmits<{ saved: [] }>();
+</script>`,
   'virtual/card-host.uvue': `<template><qt-page-frame><scroll-view :style="scrollStyle"><QtCard :title="title" :description="description"><view class="fixture-existing-slot"><QtButton label="原有插槽动作" :wrap="true" @click="emit('slot-click')" /></view></QtCard></scroll-view></qt-page-frame></template>
 <script setup lang="ts">
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
@@ -280,6 +286,57 @@ async function microtasksUntil(b, predicate, label) {
   for (let i = 0; i < 30 && !predicate(); i++) await b.flush();
   assert.ok(predicate(), label);
 }
+
+cases['plugin-route-settings'] = async () => {
+  const lines = ['a','b'].map(id => ({ id, name:'线路 ' + id, qualities:['128','320'] }));
+  const b = await installFixture({
+    platforms:['wyy','qq'].map(platform => fixtureManifest(platform, { lines })),
+    engineReply:name => name === 'defaultRoutes' ? { lines:[] } : undefined,
+  });
+  try {
+    const store = b.load('services/plugin-files.uts');
+    await store.ensureLocalStateRestored();
+    let saved = 0;
+    const open = () => b.mount('virtual/plugin-settings.uvue', { onSaved:() => { saved++; } });
+    const select = async id => {
+      b.tv.qtTvRefreshFocus();
+      assert.equal(b.tv.qtTvFocus('native:custom:plugin:' + id), true, 'TV can focus ' + id);
+      assert.equal(await remote(b, 'ok'), true);
+    };
+    const titles = () => b.byClass('qt-card-title').map(textOf).filter(label => label.startsWith('线路 '));
+    await open();
+    await microtasksUntil(b, () => b.nativeBoundary.calls.some(row => row.name === 'defaultRoutes'), 'load default choices');
+    assert.deepEqual(titles(), ['线路 a','线路 b']);
+    await b.dispatch(b.option('下载'));
+    await b.dispatch(b.option('320'));
+    await b.dispatch(b.button('下移'));
+    assert.deepEqual(titles(), ['线路 b','线路 a']);
+    await b.dispatch(b.option('播放'));
+    assert.deepEqual(titles(), ['线路 a','线路 b']);
+    await select('section:fallback');
+    await select('fallback:qq/b');
+    await select('section:data');
+    const field = b.byClass('pr-toggle').find(row => textOf(row).includes('歌曲搜索'));
+    await b.dispatch(walk(field).find(node => classes(node).includes('qsw')));
+    assert.equal(store.pluginRevision(), 1, 'editing leaves the active host alone');
+    await b.dispatch(b.button('保存'));
+    await microtasksUntil(b, () => saved === 1, 'save commits and verifies the selected plugin');
+    const disk = JSON.parse(b.nativeBoundary.files.get('/owned-documents/source-plugins/state.json'));
+    assert.deepEqual(disk.routes.wyy.byPurpose, { 'download:320':['b','a'] });
+    assert.deepEqual(disk.routes.wyy.fallback, [{ platform:'qq', lineId:'b' }]);
+    assert.deepEqual(disk.routes.wyy.disabledData, ['search']);
+    assert.equal(disk.routes.qq, undefined);
+    await open();
+    await b.dispatch(b.option('下载'));
+    await b.dispatch(b.option('320'));
+    assert.deepEqual(titles(), ['线路 b','线路 a']);
+    await select('section:fallback');
+    assert.equal(b.byClass('pr-entry').length, 2);
+    assert.ok(textOf(b.byClass('pr-entry')[0]).includes('qq · 线路 b'));
+    assert.deepEqual(b.runtimeErrors, []);
+    assert.deepEqual(b.warnings, []);
+  } finally { await b.close(); }
+};
 
 cases['install-public-busy-success'] = async () => {
   let pendingDownload = null, background = 0;
