@@ -497,26 +497,26 @@ await check("source sheet opens after the trigger and coalesces repeated opening
   host.page.openPlaybackSource();
   assert.equal(host.visible.value, false, "the opening click completes before the new mask is mounted");
   host.page.openPlaybackSource("quality");
-  await Vue.nextTick();
+  await drain();
   assert.equal(host.visible.value, true); assert.equal(host.section.value, "quality");
   host.page.openPlaybackSource("source");
-  await Vue.nextTick();
+  await drain();
   assert.equal(host.section.value, "quality", "an already open panel keeps its opening snapshot");
   assert.equal(host.events.length, 0, "opening never plays or selects a source");
 });
 await check("leaving or changing playback cancels deferred source-sheet opening", async () => {
   const host = actionHost();
   host.page.openPlaybackSource(); host.selectionChanged();
-  await Vue.nextTick();
+  await drain();
   assert.equal(host.visible.value, false, "a changed playback action cannot open a stale panel");
   host.page.openPlaybackSource();
   host.pageVisible.value = false;
   host.page.closePlaybackSource();
   host.pageVisible.value = true;
-  await Vue.nextTick();
+  await drain();
   assert.equal(host.visible.value, false, "a hide/show cycle invalidates the previous opening request");
   host.pageVisible.value = false; host.page.openPlaybackSource();
-  await Vue.nextTick();
+  await drain();
   assert.equal(host.visible.value, false, "a hidden player cannot open a sheet");
 });
 await check("quality/source replacement preserves pause, queue identity, radio and progress", async () => {
@@ -551,14 +551,14 @@ for (const reason of ["song", "settings", "pause", "quality"]) await check("stal
   assert.equal(host.events.length, count, "late result cannot save preferences/quality or start playback");
 });
 await check("source panel rejects a selection made for a prior playback action", async () => {
-  const host = actionHost(); host.page.openPlaybackSource("quality"); await Vue.nextTick(); host.selectionChanged();
+  const host = actionHost(); host.page.openPlaybackSource("quality"); await drain(); host.selectionChanged();
   host.page.onPlaybackQualityPicked("eco"); assert.equal(host.events.length, 0);
 });
 await check("returning from a fallback source keeps the original song available even when search excludes it", async () => {
   const host = actionHost(song("fallback", "package_b"));
   host.player.current.url = "https://audio.invalid/fallback";
   host.page.openPlaybackSource();
-  await Vue.nextTick();
+  await drain();
   host.page.onPlaybackSourcePicked("package_a/main");
   assert.equal(host.events.length, 1);
   const detail = host.events[0];
@@ -571,12 +571,12 @@ await check("returning from a fallback source keeps the original song available 
   host.events.length = 0;
   host.page.closePlaybackSource();
   host.page.openPlaybackSource();
-  await Vue.nextTick();
+  await drain();
   host.page.onPlaybackSourcePicked("new_service/main");
   assert.deepEqual(host.events, [["search", false, "new_service", "main"]]);
   host.events.length = 0;
   host.page.closePlaybackSource();
-  host.page.openPlaybackSource(); await Vue.nextTick(); host.selectionChanged();
+  host.page.openPlaybackSource(); await drain(); host.selectionChanged();
   host.page.onPlaybackSourcePicked("package_a/main"); assert.equal(host.events.length, 0);
 });
 
