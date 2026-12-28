@@ -565,7 +565,7 @@ await check("returning from a fallback source keeps the original song available 
   assert.equal(detail[0], "detail", "the original song must not depend on a search that excludes its ID");
   assert.equal(detail[1].id, "a"); assert.equal(detail[1].platform, "package_a");
   assert.equal(detail[2].id, "a"); assert.equal(detail[2].platform, "package_a");
-  assert.equal(detail[5], "main", "the candidate must carry the exact requested route");
+  assert.equal(detail[6], "main", "the candidate must carry the exact requested route");
   assert.equal(host.player.current.url, "https://audio.invalid/fallback");
   assert.equal(host.player.progress, 37); assert.equal(host.player.playing, false);
   host.events.length = 0;
