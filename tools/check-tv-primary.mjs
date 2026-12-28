@@ -817,7 +817,7 @@ async function homeFailureCase() {
   const b = await fixture({ boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk } });
   try {
     await b.mount('pages/home/index.uvue'); await b.clock.runTimers(1000); await b.flushMeasurements();
-    assert.equal(b.load('stores/source-registry.ts').useSourceRegistryStore().ready, true); assert.equal(b.byClass('home-fail').length, 1, 'real native upstream failure reaches original Home retry banner'); assert.equal(textOf(b.byClass('home-fail-text')[0]), '部分内容没加载出来，可能是网络或音源包的问题');
+    assert.equal(b.load('stores/source-registry.ts').useSourceRegistryStore().ready, true); assert.equal(b.byClass('home-fail').length, 1, 'real native upstream failure reaches original Home retry banner'); assert.equal(textOf(b.byClass('home-fail-text')[0]), '部分内容没加载出来，可能是网络或音源插件的问题');
     assert.equal(data.calls.filter(n => n.name === 'recommendations').length, 1); assert.equal(data.calls.filter(n => n.name === 'latest').length, 1); assert.ok(b.byClass('wide-song-row').length > 0 && b.byClass('wide-chart-row').length > 0, 'one failed original data branch leaves the independent arrived latest/charts visible');
     const retry = b.byClass('home-fail-btn')[0]; assert.equal(b.css(retry).height, '56px', 'TV original Home retry uses explicit56px control, not native whole-window rpx'); assert.equal(b.css(retry)['min-width'], '56px');
     for (const cls of ['home-fail-text','home-fail-btn-text']) { assert.equal(b.css(b.byClass(cls)[0])['font-size'], '20px'); assert.equal(b.css(b.byClass(cls)[0])['line-height'], '28px', 'original Home failure copy uses the actual TV font line box'); }
@@ -831,22 +831,39 @@ async function homeFailureCase() {
   console.log('PASS home original partial upstream failure/retry once/cache and explicit TV action');
 }
 async function homeSourceTipCase() {
-  const data = installedDataBoundary(), requests = [], loading = [], b = await fixture({ boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk }, sdkOverrides:{ showLoading:value => loading.push({ action:'show', ...value }), hideLoading:() => loading.push({ action:'hide' }), request(request) { requests.push({ url:request.url, timeout:request.timeout }); request.success?.({ statusCode:200, data:JSON.stringify({ code:200, data:request.url.includes('/source/manifest') ? { schema:1, generatedAt:'fixture', release:null } : [] }) }); } } });
+  const data = installedDataBoundary(), requests = [];
+  data.files.clear();
+  data.files.set('/owned-fixture/source-bundle', 'legacy installation marker');
+  const b = await fixture({ boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk }, sdkOverrides:{
+    request(request) {
+      requests.push(request.url);
+      request.success?.({ statusCode:200, data:JSON.stringify({ code:200, data:[] }) });
+    }
+  } });
   try {
     await b.mount('pages/home/index.uvue'); await b.clock.runTimers(1000); await b.flushMeasurements();
-    assert.equal(b.load('stores/source-update.ts').useSourceUpdateStore().sourceMissing, true, 'original active-meta/no-play-pack boundary renders source installation action');
-    const tip = b.byClass('source-tip')[0]; assert.ok(tip); assert.equal(textOf(b.byClass('source-tip-title')[0]), '安装播放包');
-    assert.equal(textOf(b.byClass('source-tip-desc')[0]), '已经可以找歌，再装播放包就能在线听');
+    const store = b.load('stores/source-update.ts').useSourceUpdateStore();
+    assert.equal(store.missing, true, 'legacy scripts cannot substitute for a plugin');
+    assert.equal(store.migration, true);
+    assert.equal(data.calls.some(call => call.path?.includes('source-bundle/')), false);
+    const tip = b.byClass('source-tip')[0];
+    assert.ok(tip);
+    assert.equal(textOf(b.byClass('source-tip-title')[0]), '选择要迁移的平台');
+    assert.equal(textOf(b.byClass('source-tip-desc')[0]), '账号和歌单已保留，请按平台安装插件');
+    await b.dispatch(b.button('暂不'));
+    await b.flush();
     assert.ok(parseFloat(b.css(tip)['min-height'] ?? '0') >= 56, 'TV original source-tip is an explicit56px public installation action');
     assert.equal(b.css(b.byClass('source-tip-title')[0])['font-size'], '20.7px'); assert.equal(b.css(b.byClass('source-tip-title')[0])['line-height'], '29px', 'TV original source-tip title has the actual same-source font line'); assert.equal(b.css(b.byClass('source-tip-desc')[0])['font-size'], '20px'); assert.equal(b.css(b.byClass('source-tip-desc')[0])['line-height'], '28px');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); assert.equal(b.css(b.byClass('source-tip-title')[0])['line-height'], '38px'); assert.equal(b.css(b.byClass('source-tip-desc')[0])['line-height'], '30px'); b.fonts.useFontScaleStore().setTier('normal'); await b.flush();
     b.tv.qtTvRefreshFocus(); assert.ok(b.tv.qtTvFocus(b.boundary.id(tip))); const before = b.boundary.activations.length, routes = b.routes.length; await remote(b,'ok'); await remote(b,'ok',1); await b.clock.runTimers(0); await b.flush();
-    assert.equal(b.boundary.activations.length - before, 1); for (let batch = 0; batch < 10 && b.routes.length === routes; batch++) await b.flush(); assert.equal(b.routes.length - routes, 1, 'original source-tip settles the public empty-release HTTP outcome: ' + JSON.stringify(requests)); assert.equal(b.routes.at(-1).url, '/pages/source-pack/index', 'original unavailable official offer falls back to the original source-pack route once');
-    assert.equal(requests.filter(n => n.url.includes('/source/manifest')).length, 1, 'one public source-tip activation requests one real manifest'); assert.deepEqual(loading.map(n => n.action), ['show','hide'], 'original loading service pairs the real native SDK receipts');
-    assert.equal(b.load('services/plugin-install-sheet.ts').packInstallSheetState().visible.value, false);
+    assert.equal(b.boundary.activations.length - before, 1);
+    assert.equal(b.routes.length - routes, 1, 'one activation opens the platform picker');
+    assert.equal(b.routes.at(-1).url, '/pages/source-pack/index');
+    assert.equal(requests.some(url => url.includes('/source/plugins')), false, 'Home leaves catalog access to the picker');
+    assert.equal(b.load('services/plugin-install-sheet.ts').pluginInstallSheetState().visible.value, false);
     b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(b.css(b.byClass('source-tip')[0])['min-height'], undefined, 'same-mounted touch preserves the original source-tip stylesheet'); for (const cls of ['source-tip-title','source-tip-desc']) assert.equal(b.css(b.byClass(cls)[0])['line-height'], undefined, 'touch returns to original source-tip text CSS');
   } finally { await b.close(); }
-  console.log('PASS home original source-tip real offer fallback/public action once/TV56/touch');
+  console.log('PASS home legacy marker, platform picker and TV / touch navigation');
 }
 async function homeUnreadCase() {
   const center = Array.from({ length:100 }, (_, i) => ({ ...publicNotice, id:800 + i, title:'未读原通知' + (i + 1) })), data = installedDataBoundary(), requests = [];

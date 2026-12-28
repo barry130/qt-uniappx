@@ -405,7 +405,9 @@ async function sourceCase() {
   } finally { await b.close(); }
 }
 async function localMixesCase() {
-  const now = Date.parse('2026-11-15T01:00:00+08:00'), recent = Date.parse('2026-11-14T23:00:00+08:00'), old = Date.parse('2026-09-01T23:00:00+08:00');
+  // Listening mixes use local time. Keep both fixture groups inside local late-night hours.
+  const now = new Date(2026, 10, 15, 1).getTime();
+  const recent = new Date(2026, 10, 14, 23).getTime(), old = new Date(2026, 8, 1, 23).getTime();
   const songs = Array.from({ length:12 }, (_, index) => ({ platform:'local', id:'mix-' + index, name:'原本地合辑歌曲' + index, singer:'原歌手' + index, album:'原专辑', duration:180,
     picUrl:index === 0 ? '/storage/emulated/0/bare-cover.jpg' : index === 1 ? 'content://owned-art/1' : index === 2 ? 'unifile://usr/art.jpg' : index === 3 ? '/static/cover.png' : 'https://owned-cover.invalid/' + index + '.png' }));
   const stats = songs.map((song, index) => ({ song, count:16-index, effectiveCount:16-index, legacyCount:0, seconds:360, completed:2, firstPlayedAt:old-1000,

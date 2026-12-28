@@ -266,7 +266,10 @@ cases['install-public-offer-document'] = async () => {
     assert.equal(b.tv.qtTvFocus('native:custom:play-install-manual'), true); await remote(b, 'ok'); await remote(b, 'ok', 1);
     assert.deepEqual(settled, ['dismissed']); assert.deepEqual(b.routes, [{ action:'navigate', url:'/pages/source-pack/index' }]); assert.equal(b.byClass('qpis-content').length, 0);
     const manifest = b.network.find(call => call.url.includes('/source/plugins'));
-    assert.ok(manifest.url.includes('platform=1101') && manifest.url.includes('hostApiVersion=2') && manifest.url.includes('appVersionCode=1'));
+    assert.equal(manifest.method, 'GET');
+    assert.equal(manifest.data.get('platform'), 1101);
+    assert.equal(manifest.data.get('hostApiVersion'), 2);
+    assert.equal(manifest.data.get('appVersionCode'), 1);
     for (const name of ['X-App-Ut','X-App-Version','X-Device','X-OS']) assert.ok(manifest.header[name], 'original astral ' + name + ' retained');
     assert.deepEqual(b.runtimeErrors, []); assert.equal(b.warnings.length, 0);
   } finally { await b.close(); }
@@ -298,7 +301,7 @@ cases['install-public-busy-success'] = async () => {
     await microtasksUntil(b, () => settled.length > 0, 'original transactional install completes service promise');
     assert.deepEqual(settled, ['installed']); assert.equal(b.byClass('qpis-content').length, 0); assert.equal(background, 0);
     const calls = b.nativeBoundary.calls;
-    assert.equal(calls.filter(call => call.name === 'signature').length, 2, 'verify download and verify published file on load');
+    assert.equal(calls.filter(call => call.name === 'signature').length, 3, 'verify at preview, before commit and at load');
     assert.equal(calls.filter(call => call.name === 'loadBundle' && call.code.includes('/*__QT_PLUGIN__')).length, 1);
     assert.deepEqual(calls.find(call => call.name === 'pluginCheck')?.args[0], { platform:'wyy' });
     const files = b.load('services/plugin-files.uts');
@@ -337,8 +340,10 @@ cases['install-public-failures-rollback'] = async () => {
       assert.equal(files.pluginSlot('wyy'), null, scenario + ' never leaves a failed plugin installed');
       const calls = b.nativeBoundary.calls, signatures = calls.filter(call => call.name === 'signature');
       const loads = calls.filter(call => call.name === 'loadBundle' && call.code.includes('/*__QT_PLUGIN__'));
-      assert.match(b.toastCalls.at(-1).title, /安装失败/);
-      assert.equal(signatures.length, ['download','unsigned'].includes(scenario) ? 0 : scenario === 'smoke' ? 2 : 1);
+      const reason = scenario === 'download' ? '检查网络' : scenario === 'write' ? '设备存储' :
+        scenario === 'smoke' ? '已恢复' : '文件校验未通过';
+      assert.ok(b.toastCalls.at(-1).title.includes(reason), scenario + ' gives an actionable retry message');
+      assert.equal(signatures.length, ['download','unsigned'].includes(scenario) ? 0 : scenario === 'smoke' ? 3 : scenario === 'write' ? 2 : 1);
       assert.equal(b.nativeBoundary.files.has('/owned-documents/download.tmp'), false, 'temporary payload cleaned up');
       if (scenario !== 'smoke') {
         assert.equal(loads.length, 0, scenario + ' blocks execution');

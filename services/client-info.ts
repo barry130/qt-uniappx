@@ -122,7 +122,7 @@ export function buildClientHeaders(): UTSJSONObject {
 
 /**
  * 把统一客户端系统头合并进已有 header 集合，已存在的不覆盖（留给调用方特例，如反馈）。
- * 各请求收口点（http.ts / source-update.uts / music-api.ts 的上传）统一调它。
+ * 各请求收口点（http.ts / plugin-catalog.uts / music-api.ts 的上传）统一调它。
  */
 export function mergeClientHeaders(headers: UTSJSONObject): void {
   const client = buildClientHeaders();

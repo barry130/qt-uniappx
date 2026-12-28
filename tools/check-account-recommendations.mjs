@@ -499,7 +499,7 @@ async function runChecks() {
     const rejected = assert.rejects(late, /ACCOUNT_RECOMMENDATIONS_AUTH_CHANGED/); await drain();
     f.state.pack = { ...f.state.pack, updatedAt: f.state.pack.updatedAt + 1 };
     // Each verified install publishes a new revision even at the same version:
-    // services/source-update.uts:536-548,634,681,743-755; switching uses the same engine pipeline at 891.
+    // Publishing a plugin registry revision invalidates the current source-engine context.
     assert.equal(await f.engine.ensureDataEngine(), true);
     const fresh = await f.service.prepareAccountRecommendationContext('wyy', 'daily');
     assert.equal(f.service.accountRecommendationContextCurrent(old), false);

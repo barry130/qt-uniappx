@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import { createHash, createPublicKey, verify, webcrypto } from 'node:crypto';
-import { preprocessPlatform } from './platform-preprocess.mjs';
+import { UTSJSONObject, serviceJSON, loadService, pluginModule } from './plugin-services.mjs';
 
 const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const nativeRoot = 'uni_modules/qt-js-engine/utssdk/app-ios/';
@@ -66,13 +66,6 @@ class Clock {
   }
 }
 
-class UTSJSONObject {
-  get(key) { return this[key] ?? null; }
-  set(key, value) { this[key] = value; }
-  getString(key) { return this.get(key); }
-  getNumber(key) { return this.get(key); }
-  static keys(value) { return Object.keys(value); }
-}
 const bridgeJSON = {
   stringify: JSON.stringify,
   parseObject: (text) => {
@@ -287,28 +280,6 @@ async function loaded() {
   return env;
 }
 
-// Complete production services run after selecting a platform. Only imported
-// native/file/network boundaries are supplied by the same driver substitute above.
-const serviceJSON = {
-  stringify: JSON.stringify,
-  parse: (text) => JSON.parse(text, (_key, value) => {
-    if (value && typeof value === 'object' && !Array.isArray(value)) Object.setPrototypeOf(value, UTSJSONObject.prototype);
-    return value;
-  }),
-};
-function loadService(path, platform, globals = {}, extras = []) {
-  const text = preprocessPlatform(read(path), platform);
-  const names = [...text.matchAll(/^export\s+(?:async\s+)?(?:function|class|const|let)\s+(\w+)/gm)].map((match) => match[1]);
-  names.push(...extras);
-  const code = stripTypeScriptTypes(text
-    .replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"][ \t]*;?[ \t]*\r?\n/gm, '')
-    .replace(/^export /gm, ''));
-  const scope = vm.createContext({
-    JSON: serviceJSON, UTSJSONObject, console: { log() {}, warn() {}, error() {} }, ...globals,
-  });
-  vm.runInContext(code + `\n;globalThis.__api={${names.join(',')}};`, scope, { filename: path + ':' + platform });
-  return scope.__api;
-}
 function fileImports(env) {
   return {
     nativeDataDir: env.api.dataDir, pluginDigest: env.api.pluginDigest,
@@ -377,15 +348,8 @@ const plugin = (versionCode) => serviceJSON.parse(JSON.stringify({
   versionCode, versionName: String(versionCode), systems: [1102], domains: ['music.example.org'],
   permissions: ['network'], lines: [], data: { search: { url: 'https://music.example.org/search?q={keyword}', path: 'results' } },
 }));
-async function moduleFor(manifest, text) {
-  const { pluginHostSource } = loadService('services/plugin-host.uts', 'APP-IOS');
-  const scope = loadService('services/source-engine.uts', 'APP-IOS', {
-    pluginHostSource, currentPlatform: () => 1102, setPluginProblem() {}, logWarn() {},
-    pluginState: () => ({ plugins: [{ active: { manifest }, enabled: true }], routes: {} }),
-    readVerified: async version => ({ version, text }),
-    uni: { $on() {} }, PLUGINS_CHANGED_EVENT: 'changed', SOURCE_POLICY_CHANGED_EVENT: 'policy',
-  }, ['hostModule']);
-  return scope.hostModule();
+function moduleFor(manifest, text) {
+  return pluginModule([{ version:{ manifest }, text }], 1102, 'APP-IOS');
 }
 await check('插件宿主换代后只保留当前版本，非法模块无法替换可用入口', async () => {
   const env = await loaded();
