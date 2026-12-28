@@ -35,7 +35,7 @@ jobs:
           set -o pipefail
           (
             set -e
-            node tools/check-source-integrity.mjs
+            node tools/check-web-login-session.mjs
           ) 2>&1 | tee "$RUNNER_TEMP/step-2.log"
       - name: Check 3
         if: ${{ !cancelled() }}
@@ -44,7 +44,7 @@ jobs:
           set -o pipefail
           (
             set -e
-            node tools/check-ios-source-engine.mjs
+            node tools/check-source-switcher.mjs
           ) 2>&1 | tee "$RUNNER_TEMP/step-3.log"
       - name: Check 4
         if: ${{ !cancelled() }}
@@ -53,51 +53,7 @@ jobs:
           set -o pipefail
           (
             set -e
-            node --input-type=module <<'JS'
-            import ts from 'typescript'
-            import {execFileSync} from 'node:child_process'
-            import {readFileSync} from 'node:fs'
-            import {resolve,relative} from 'node:path'
-            import {preprocessPlatform} from './tools/platform-preprocess.mjs'
-            const all = execFileSync('git',['ls-files'],{encoding:'utf8'}).trim().split('\n').filter(p=>/\.(ts|uts|uvue)$/.test(p)&&!p.includes('/utssdk/')&&!p.endsWith('.d.ts'))
-            const changed=new Set(["services/plugin-host.uts","uni_modules/qt-js-engine/utssdk/interface.uts","uni_modules/qt-js-engine/utssdk/index.uts","uni_modules/qt-js-engine/utssdk/app-android/index.uts","uni_modules/qt-js-engine/utssdk/app-android/webview.uts","uni_modules/qt-js-engine/utssdk/app-ios/index.uts","uni_modules/qt-js-engine/utssdk/app-ios/bootstrap.uts","uni_modules/qt-js-engine/utssdk/app-harmony/index.uts","services/plugin-signature.uts","services/pack-signature.uts","services/source-pack-header.uts","services/pack-safety.uts","services/plugin-files.uts","services/source-bundle-fs.uts","services/source-engine.uts","services/plugin-catalog.uts","services/source-update.uts","uni_modules/qt-app-native/utssdk/app-android/index.uts","uni_modules/qt-app-native/utssdk/app-harmony/index.uts","uni_modules/qt-app-native/utssdk/interface.uts","services/app-native.uts","stores/source-update.ts","services/plugin-install-sheet.ts","services/pack-install-sheet.ts","uni_modules/qt-ui/components/qt-plugin-install-sheet/qt-plugin-install-sheet.uvue","uni_modules/qt-ui/components/qt-pack-install-sheet/qt-pack-install-sheet.uvue","uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue","uni_modules/qt-ui/components/qt-app-update-host/qt-app-update-host.uvue","App.uvue","uni_modules/qt-ui/components/qt-plugin-guide/qt-plugin-guide.uvue","uni_modules/qt-ui/components/qt-meta-pack-guide/qt-meta-pack-guide.uvue","pages/home/index.uvue","services/account-recommendation.ts","stores/player.ts","pages/search/index.uvue","stores/source-registry.ts","pages/artist/index.uvue","pages/chart/index.uvue","stores/radio.ts","pages/daily-recommend/index.uvue","pages/daily/index.uvue","pages/playlists/index.uvue","uni_modules/qt-ui/components/qt-recommendation-source-control/qt-recommendation-source-control.uvue","services/account-daily-recommend.ts","services/preferred-source.ts","services/music-api.ts","services/source-switch.ts","stores/downloads.ts","services/song-style.ts","pages/player/index.uvue","uni_modules/qt-ui/components/qt-playback-source-sheet/qt-playback-source-sheet.uvue","services/plugin-routes.ts","uni_modules/qt-ui/components/qt-plugin-routes/qt-plugin-routes.uvue","pages/source-pack/index.uvue","pages/cache/index.uvue","services/ai-assistant-local.ts","uni_modules/qt-ui/composables/qt-page-chrome.ts","uni_modules/qt-ui/composables/settings-search.ts","services/daily-recommend.ts","pages/playlist-import/index.uvue","pages/source-auth/index.uvue","services/fm-options.ts","services/playlist-follow.ts","uni_modules/qt-ui/components/qt-settings-overview/qt-settings-overview.uvue","services/source-auth.ts","services/source-policy.ts","services/source-quality.ts","services/source-sheet.ts","services/plugin-route-sync.ts","uni_modules/qt-js-engine/utssdk/app-android/prelude.uts","uni_modules/qt-js-engine/utssdk/app-ios/prelude.uts","uni_modules/qt-js-engine/utssdk/app-harmony/prelude.uts","services/client-info.ts"])
-            const vfs=new Map()
-            for(const file of all){
-             let code=readFileSync(file,'utf8')
-             if(file.endsWith('.uvue'))code=code.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1]||''
-             try { code=preprocessPlatform(code,'APP-ANDROID') }
-             catch(e){ if(changed.has(file)) throw e; console.log('Unrelated platform alternatives',file) }
-             vfs.set(resolve(file.replace(/\.uts$/,'.ts')+(file.endsWith('.uvue')?'.ts':'')),{file,code})
-            }
-            vfs.set(resolve("uts-platform-host.d.ts"), {file:"uts-platform-host.d.ts",code:`
-            declare function getCurrentPages(): any[];
-            declare function onLaunch(handler:(options:any)=>void):void;
-            declare function onShow(handler:(options:any)=>void):void;
-            declare function onHide(handler:()=>void):void;
-            declare function onError(handler:(error:any)=>void):void;
-            interface OnBackPressOptions { from: string }
-            `})
-            const opts={allowJs:false,skipLibCheck:true,noEmit:true,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ESNext,paths:{'@/*':[resolve('.')+'/*']},moduleResolution:ts.ModuleResolutionKind.Bundler}
-            const host=ts.createCompilerHost(opts)
-            const read=host.readFile,exists=host.fileExists
-            host.readFile=file=>vfs.get(file)?.code??read(file)
-            host.fileExists=file=>vfs.has(file)||exists(file)
-            const p=ts.createProgram([...vfs.keys()],opts,host)
-            let findings=0
-            for(const source of p.getSourceFiles()){
-             const file=vfs.get(source.fileName)?.file
-             if(!file||!changed.has(file))continue
-             for(const d of p.getSemanticDiagnostics(source)){
-               const msg=ts.flattenDiagnosticMessageText(d.messageText,' ')
-               if(![2304,2552,2339,2305,2554,2345,2416,2451,1005,2322,2355,2367,2393,2300,2308].includes(d.code))continue
-               if(/Cannot find name '(uni|UTS[A-Za-z]*|Uni[A-Z][A-Za-z]*|define[A-Za-z]+|withDefaults|plus|[A-Za-z]*Event|Android[A-Za-z]*)'/.test(msg))continue
-               const line=ts.getLineAndCharacterOfPosition(source,d.start).line+1
-               if(findings++<85)console.log('TYPE',file,line,d.code,msg.slice(0,133))
-             }
-            }
-            console.log('Supplemental type findings',findings)
-            if(findings) process.exitCode = 1
-          JS
+            node tools/check-empty-catch.mjs
           ) 2>&1 | tee "$RUNNER_TEMP/step-4.log"
       - name: Check 5
         if: ${{ !cancelled() }}
@@ -106,8 +62,17 @@ jobs:
           set -o pipefail
           (
             set -e
-            node tools/check-tv-documents.mjs plugin-route-settings
+            node tools/check-tv-primary.mjs --case=home-source-tip
           ) 2>&1 | tee "$RUNNER_TEMP/step-5.log"
+      - name: Check 6
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          (
+            set -e
+            node --experimental-vm-modules tools/check-ios-source-engine.mjs
+          ) 2>&1 | tee "$RUNNER_TEMP/step-6.log"
       - name: Send validation summary
         if: always()
         shell: bash
