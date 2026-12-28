@@ -55,8 +55,15 @@ function diskFixture() {
   native.listDir = (dir, cb) => cb(true, JSON.stringify([...files.keys()].filter(p => p.startsWith(dir + '/')).map(p => ({ name:p.slice(dir.length + 1), dir:false }))), '');
   const uni = { $on() {}, $emit() {}, getStorageSync: () => '', setStorageSync() {}, removeStorageSync() {} };
   const signed = new Set(), reports = [], requested = [];
+  const requests = [], downloads = new Map();
   let catalogData;
-  const http = { parseJsonToUtso: parseUtso, apiRequest: async (path, data) => {
+  const http = { parseJsonToUtso: parseUtso, downloadExternalFile({url, success, fail}) {
+    requests.push(url);
+    if (!downloads.has(url)) return fail();
+    const tempFilePath = '/app/tmp/' + requests.length;
+    files.set(tempFilePath, downloads.get(url));
+    success({statusCode:200, tempFilePath});
+  }, apiRequest: async (path, data) => {
     if (path === 'app/source/plugins') return parseUtso(JSON.stringify(catalogData));
     reports.push({ path, data });
   } };
@@ -102,12 +109,122 @@ function diskFixture() {
   const install = async (...args) => catalog.installPlugin(await catalog.previewPlugin(text(...args)));
   const change = action => catalog.changePlugin('quietmusic.wyy', action, store.pluginRevision());
   const code = () => store.pluginSlot('wyy')?.active.manifest.versionCode;
-  return { files, open, store, reports, requested, text, engine, catalog, routes, install, change, code,
+  return { files, open, store, reports, requested, requests, downloads, text, engine, catalog, routes, install, change, code,
     setCatalog: body => { catalogData = body; },
     failWrite: p => { failWrite = p; }, failRename: p => { failRename = p; } };
 }
 
 const statePath = '/app/source-plugins/state.json';
+const oldStatePath = '/app/source-bundle/state.json';
+const oldDual = { schema:3, activeId:'play-official', activeMetaId:'meta-official', packs:[
+  { id:'play-official', kind:'play', versionCode:2026122801, updateUrl:'invalid', dir:'invalid' },
+  { id:'meta-official', kind:'meta', versionCode:2026122802 },
+] };
+const chainPath = '/app/source-bundle/install/play-official/chain.json';
+const overlay = {chains:{wyy:[{id:'b',enabled:false},{id:'a',url:'never-import'}, {id:'obsolete'}],
+  kw:[{id:'a'},{id:'b',enabled:false},{id:'user:custom'}]},crossSources:{wyy:['kw','kw','wyy','bili']}};
+function legacyOffer(d, platform, code = 1, fault = false) {
+  const text = d.text(code, platform, fault);
+  const url = 'https://plugins.test/' + platform + '.qtplugin';
+  d.downloads.set(url, text);
+  return { ...JSON.parse(text.split('\n')[0].slice('/*__QT_PLUGIN__'.length,-2)), url,
+    sha256:createHash('sha256').update(text).digest('hex'), size:Buffer.byteLength(text) };
+}
+{
+  for (const item of [{installed:{sourceVersionCode:2026091801}},
+    {schema:2,activeId:'official',packs:[{id:'official',versionCode:2026122701}]},oldDual]) {
+    const d = diskFixture();
+    d.files.set(oldStatePath,JSON.stringify(item));
+    d.files.set(chainPath,JSON.stringify(overlay));
+    d.files.set('/app/source-bundle/chain.json',JSON.stringify(overlay));
+    d.files.set('/app/source-bundle/install/play-official/play-bundle.js','throw Error("retired");');
+    const platforms = ['wyy','qq','kw','kg','bili','migu','bd','qs'];
+    d.setCatalog({schema:4,hostApiVersion:2,plugins:platforms.map(id => legacyOffer(d,id))});
+    await Promise.all([d.catalog.discoverUpdatesAtStartup(),d.catalog.migrateLegacyPlugins()]);
+    assert.equal(d.store.pluginState().plugins.length,8);
+    assert.equal(d.store.pluginRevision(),1,'all eight providers share one durable publication');
+    assert.equal(d.requests.length,8);
+    assert.equal(d.store.pluginNeedsMigration(),false);
+    const persisted = JSON.parse(d.files.get(statePath));
+    assert.deepEqual(persisted.routes.wyy,{order:['b','a'],disabled:['b'],fallback:[{platform:'kw',lineId:'a'}]});
+    assert.ok(!d.files.get(statePath).includes('never-import'));
+    assert.equal(d.files.get(oldStatePath),JSON.stringify(item));
+    await d.change('uninstall');
+    await d.catalog.migrateLegacyPlugins();
+    const restart = d.open();
+    await restart.ensureLocalStateRestored();
+    assert.equal(restart.pluginSlot('wyy'),null);
+    assert.equal(restart.pluginNeedsMigration(),false);
+    assert.equal(d.requests.length,8);
+  }
+  pass('v1, v2 and v3 migrate to eight first versions once, retaining routes, user removals and the old files');
+}
+{
+  const d = diskFixture();
+  d.files.set(oldStatePath,JSON.stringify(oldDual));
+  await d.catalog.discoverUpdatesAtStartup();
+  assert.equal(d.store.pendingLegacyPlatforms().length,8);
+  const offers = ['wyy','qq','kw'].map(id => legacyOffer(d,id));
+  d.downloads.delete(offers[1].url);
+  d.downloads.set(offers[2].url,'corrupted');
+  d.setCatalog({schema:4,hostApiVersion:2,plugins:offers});
+  await d.catalog.migrateLegacyPlugins();
+  assert.equal(d.store.pluginReady('wyy'),true);
+  assert.equal(d.store.pendingLegacyPlatforms().length,7);
+  await d.change('uninstall');
+  const restart = d.open();
+  await restart.ensureLocalStateRestored();
+  assert.ok(!restart.pendingLegacyPlatforms().includes('wyy'));
+  legacyOffer(d,'qq'); legacyOffer(d,'kw');
+  await d.catalog.migrateLegacyPlugins();
+  assert.equal(d.store.pendingLegacyPlatforms().length,5);
+  assert.equal(d.requests.filter(url=>url===offers[0].url).length,1);
+  assert.equal(d.store.pluginReady('qq'),true);
+  assert.equal(d.store.pluginReady('kw'),true);
+  await assert.rejects(d.catalog.stopLegacyMigration(0),/变化/);
+  await d.catalog.stopLegacyMigration(d.store.pluginRevision());
+  const stopped = d.open();
+  await stopped.ensureLocalStateRestored();
+  assert.equal(stopped.pluginNeedsMigration(),false);
+  assert.ok(d.files.has(oldStatePath));
+  pass('offline retry, missing files, bad signatures, stale requests and manual opt-out resume only pending providers');
+}
+{
+  const d = diskFixture();
+  d.files.set(oldStatePath,JSON.stringify(oldDual));
+  d.setCatalog({schema:4,hostApiVersion:2,plugins:[legacyOffer(d,'wyy'),legacyOffer(d,'qq',1,true)]});
+  await d.catalog.migrateLegacyPlugins();
+  assert.equal(d.store.pluginReady('wyy'),true);
+  assert.equal(d.store.pluginReady('qq'),false);
+  assert.ok(d.store.pendingLegacyPlatforms().includes('qq'));
+  d.setCatalog({schema:4,hostApiVersion:2,plugins:[legacyOffer(d,'qq')]});
+  await d.catalog.migrateLegacyPlugins();
+  assert.equal(d.store.pluginReady('qq'),true);
+  pass('a failed plugin self-test rolls back, isolates the failing platform, and accepts a later retry');
+}
+{
+  for (const invalid of ['{', '{}', '{"schema":4,"installed":{}}','{"schema":3,"packs":[]}',
+      JSON.stringify({...oldDual,activeId:'',activeMetaId:''})]) {
+    const d = diskFixture(); d.files.set(oldStatePath,invalid);
+    await d.catalog.migrateLegacyPlugins();
+    assert.equal(d.store.pluginNeedsMigration(),false);
+    assert.equal(d.requests.length,0);
+  }
+  for (const active of ['activeId','activeMetaId']) {
+    const d = diskFixture(); d.files.set(oldStatePath,JSON.stringify({...oldDual,[active]:''}));
+    await d.install(1);
+    const routes = JSON.parse(d.files.get(statePath)).routes.wyy;
+    if (active === 'activeId') assert.deepEqual(routes,{disabled:['a','b'],fallback:[]});
+    else assert.ok(routes.disabledData.includes('account') && routes.disabledData.includes('search'));
+  }
+  const custom = diskFixture();
+  custom.files.set(oldStatePath,JSON.stringify({schema:3,activeId:'custom-1',packs:[{id:'custom-1',kind:'play'}]}));
+  await custom.catalog.migrateLegacyPlugins();
+  assert.equal(custom.store.hasLegacyCustom(),true);
+  assert.equal(custom.store.pendingLegacyPlatforms().length,0);
+  assert.equal(custom.requests.length,0);
+  pass('disabled and custom packs stay opt-in and local official files inherit the original data/play scope');
+}
 {
   const d = diskFixture();
   await d.install(1);
@@ -195,9 +312,9 @@ const statePath = '/app/source-plugins/state.json';
 }
 {
   const d = diskFixture();
-  d.files.set('/app/source-bundle', 'legacy directory');
+  d.files.set('/app/source-bundle', 'empty directory');
   await d.store.ensureLocalStateRestored();
-  assert.ok(d.store.pluginNeedsMigration());
+  assert.equal(d.store.pluginNeedsMigration(), false);
   await assert.rejects(d.catalog.previewPlugin('/*__QT_PACK__{}*/\nlegacy'));
   await assert.rejects(d.catalog.previewPlugin(d.text(1) + 'changed'), /not signed/);
   await d.install(1);

@@ -13,7 +13,7 @@ const textOf = node => node.text + node.children.map(textOf).join('');
 const pack = sources => ({ sources, qualities: [], sourcePolicyVersion: 1 });
 const source = (id, name, short) => ({ id, name, short, color: '#1688cc' });
 
-async function fixture({ current = 'wyy' } = {}) {
+async function fixture({ current = 'wyy', migrating = [] } = {}) {
   const host = { storage: new Map([['qt-source', current]]), writes: [], toastCalls: [] };
   const uni = {
     $on: () => {}, $off: () => {}, $emit: () => {},
@@ -38,6 +38,7 @@ async function fixture({ current = 'wyy' } = {}) {
     sourceMetaRevision: () => 'owned-package',
     sourceMetaCurrent: rev => rev === 'owned-package',
     PLUGINS_CHANGED_EVENT: 'qt-source-plugins-changed',
+    pendingLegacyPlatforms: () => migrating,
     SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed',
     ...sourcePolicyFixture(uni),
     sourcePlayLoginActive: () => false, sourceVipTierOf: () => 'none',
@@ -98,6 +99,17 @@ await (async () => {
   } finally { await b.b.close(); }
 })();
 console.log('PASS source switcher stale stored source and single validation write');
+
+await (async () => {
+  const b = await fixture({ current:'qq', migrating:['qq'] });
+  try {
+    await b.respond(pack([source('kg', '酷狗', '酷狗')]));
+    assert.equal(b.registry.ready, true);
+    assert.equal(b.source.current, 'qq', 'a partial migration preserves the current platform');
+    assert.equal(b.host.writes.length, 0);
+  } finally { await b.b.close(); }
+})();
+console.log('PASS source switcher retains an offline platform until migration is complete');
 
 await (async () => {
   const b = await fixture({ current: 'local' });

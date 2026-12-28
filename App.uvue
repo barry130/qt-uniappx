@@ -21,8 +21,8 @@ import { resolveUrl } from '@/services/http'
 import { initQtStat, qtTrack, qtTrackError, qtStatFlush } from '@/uni_modules/qt-stat'
 import { checkAppUpdate, checkOfficialVersion, setPendingUpdate } from '@/services/upgrade'
 import { prewarmSourceEngine } from '@/services/source-engine'
-import { PLUGINS_CHANGED_EVENT, PLUGIN_MISSING_EVENT, pluginReady, pluginRevoked } from '@/services/plugin-files'
-import { discoverUpdatesAtStartup, PLUGIN_UPDATES_EVENT, pluginUpdates, installOffer } from '@/services/plugin-catalog'
+import { ensureLocalStateRestored, pendingLegacyPlatforms, PLUGINS_CHANGED_EVENT, PLUGIN_MISSING_EVENT, pluginReady, pluginRevoked } from '@/services/plugin-files'
+import { discoverUpdatesAtStartup, legacyMigrationRunning, migrateLegacyPlugins, PLUGIN_UPDATES_EVENT, pluginUpdates, installOffer } from '@/services/plugin-catalog'
 import { exitApp, ensureNotificationPermission, openNotificationSettings, applyLegacyInsets, isIgnoringBatteryOptimizations, openBatteryOptimizationSettings, readBottomNavInset } from '@/services/app-native'
 import { beginLoading, finishLoading } from '@/services/ui-loading'
 import { refreshQtLayout, pauseQtLayoutWatcher, resumeQtLayoutWatcher, applyQtNativeSafeBottom } from '@/uni_modules/qt-ui/composables/use-qt-layout'
@@ -193,7 +193,6 @@ onLaunch(() => {
   const fontScaleStore = useFontScaleStore()
   fontScaleStore.init()
   fontScaleStore.ensureBuiltinFontLoaded()
-  // 酷我 Cookie 鉴权随音源包走（bundle 内惰性初始化），启动无需本端预热
   // 启动时检查/请求通知栏权限（Android 13+ 弹系统授权框，并说明用途）
   checkNotificationPermission()
   // 已登录时从服务器同步收藏：先增量拉取，再与服务器做存在性对账，本地有而
@@ -207,7 +206,10 @@ onLaunch(() => {
   runStartup()
   // 宿主装载和平台授权变化后，按启用范围恢复本机账号。
   prewarmSourceEngine()
-  void resumeStartupPlayback()
+  void resumeAfterUpgrade()
+  uni.onNetworkStatusChange((network) => {
+    if (network.isConnected && pendingLegacyPlatforms().length > 0) void migrateLegacyPlugins().catch(() => {})
+  })
   // 音源账号后台保活首检：延后 20s（等引擎装载 + 首屏渲染稳定再逐源校验/轮换，
   // QQ 短期 musickey 等凭据靠包侧 refreshCredential 续期，错过窗口就会过期）
   setTimeout(() => {
@@ -217,9 +219,7 @@ onLaunch(() => {
   setInterval(() => {
     if (checkInForeground) void runAutoSourceCheckIns().catch(() => {})
   }, 15 * 60 * 1000)
-  // 仅提示可升级且未固定的插件。
   setTimeout(() => {
-    discoverUpdatesAtStartup()
     void flushRecommendQueue().catch(() => {
       // 静默：冷启动补传失败留待下次重试
     })
@@ -233,6 +233,24 @@ onLaunch(() => {
     enqueueBootModal('source-updates', BOOT_MODAL_PRIORITY_PACK_UPDATE, () => promptPluginUpdates())
   })
 })
+
+async function resumeAfterUpgrade(): Promise<void> {
+  const player = usePlayerStore()
+  const revision = player.playbackRevision()
+  try {
+    await ensureLocalStateRestored()
+    const pending = pendingLegacyPlatforms()
+    if (pending.length > 0) {
+      const upgrade = discoverUpdatesAtStartup()
+      // Local playback and platforms already installed can resume immediately.
+      const current = player.current
+      if (current != null && pending.includes(current.platform)) await upgrade
+    } else {
+      setTimeout(() => { void discoverUpdatesAtStartup() }, 3000)
+    }
+  } catch (error) { logMsgErr('恢复插件配置', error) }
+  if (revision == player.playbackRevision()) void resumeStartupPlayback()
+}
 
 async function promptPluginUpdates(): Promise<void> {
   for (const offer of pluginUpdates()) {
@@ -286,6 +304,7 @@ function currentTopRoute(): string {
 const pluginGuideAt = new Map<string, number>()
 function showPluginMissingGuide(platform: string): void {
   if (!platform || Date.now() - (pluginGuideAt.get(platform) ?? 0) < 60000) return
+  if (legacyMigrationRunning() && pendingLegacyPlatforms().includes(platform)) return
   pluginGuideAt.set(platform, Date.now())
   const revision = usePlayerStore().playbackRevision()
   enqueueBootModal('plugin-missing', BOOT_MODAL_PRIORITY_PLAY_PACK, async () => {

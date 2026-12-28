@@ -1,6 +1,6 @@
 import { reactive } from "vue";
 import { musicApi, RegistryOfficialQuality, RegistryQuality, RegistrySort, RegistrySource } from "@/services/music-api";
-import { PLUGINS_CHANGED_EVENT } from "@/services/plugin-files";
+import { pendingLegacyPlatforms, PLUGINS_CHANGED_EVENT } from "@/services/plugin-files";
 import { useSourceStore } from "@/stores/source";
 import { SOURCE_AUTH_CHANGED_EVENT, sourcePlayLoginActive, sourceVipTierOf } from "@/services/source-auth";
 import {
@@ -346,7 +346,7 @@ class SourceRegistryStore {
    */
   private validateCurrentSource(): void {
     const store = useSourceStore();
-    if (store.current == "local") return;
+    if (store.current == "local" || pendingLegacyPlatforms().includes(store.current)) return;
     if (!this.has(store.current)) store.setSource(this.sources.length > 0 ? this.sources[0].id : "local");
   }
 }

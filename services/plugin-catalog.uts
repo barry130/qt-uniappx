@@ -1,7 +1,8 @@
 import { apiRequest, downloadExternalFile, parseJsonToUtso } from "@/services/http";
 import { getCurrentVersionCode } from "@/services/app-version";
 import { ensureDataEngine, invokeSource, lastEngineError, validatePluginConfig } from "@/services/source-engine";
-import { collectUnusedPlugins, commitPlugins, copyPluginState, currentPlatform, ensureLocalStateRestored,
+import { addFirstPlugin, collectUnusedPlugins, commitPluginFiles, commitPlugins, copyPluginState, currentPlatform,
+  ensureLocalStateRestored, markLegacyHandled, pendingLegacyPlatforms,
   inspectPlugin, MAX_PLUGIN_BYTES, pluginProblem, pluginRevision, pluginSlot, pluginState, PLUGINS_CHANGED_EVENT,
   readTextFileAt, readVerified, removeFileAt, versionRevoked, pluginRevoked } from "@/services/plugin-files";
 import type { CheckedPlugin, PluginState, PluginVersion } from "@/services/plugin-files";
@@ -164,12 +165,98 @@ export function pluginUpdates(): PluginOffer[] {
   });
 }
 
+let migration: Promise<void> | null = null;
+export function legacyMigrationRunning(): boolean { return migration != null; }
+
+async function migrationFile(offer: PluginOffer): Promise<PluginPreview | null> {
+  try {
+    const text = await downloadPlugin(offer.url);
+    return await previewPlugin(text, offer);
+  } catch (_) {
+    logWarn("PluginCatalog", "平台插件稍后重试：" + offer.platform);
+    return null;
+  }
+}
+
+async function importBatch(files: CheckedPlugin[]): Promise<void> {
+  const next = copyPluginState();
+  const ids: string[] = [];
+  for (const file of files) {
+    const meta = file.version.manifest;
+    const platform = meta.getString("platform") ?? "";
+    if (next.plugins.length >= 64 || !pendingLegacyPlatforms(next).includes(platform) ||
+        meta.getString("format") != "script" || meta.getString("id") != "quietmusic." + platform ||
+        versionRevoked("quietmusic." + platform, meta.getNumber("versionCode") ?? 0)) throw new Error("待迁移平台已变化");
+    addFirstPlugin(next, file.version);
+    ids.push("quietmusic." + platform);
+  }
+  await publishBatch(next, files, ids);
+}
+
+async function restoreLegacy(): Promise<void> {
+  await ensureLocalStateRestored();
+  if (!pendingLegacyPlatforms().length) return;
+  uni.$emit(PLUGIN_BADGE_EVENT);
+  const offers = await discoverPlugins(true);
+  const pending = pendingLegacyPlatforms();
+  const revision = pluginRevision();
+  const selected = offers.filter(item => item.official && item.format == "script" &&
+    item.id == "quietmusic." + item.platform && pending.includes(item.platform));
+  const previews: PluginPreview[] = [];
+  for (let i = 0; i < selected.length; i += 2) {
+    if (revision != pluginRevision()) return;
+    const batch = await Promise.all(selected.slice(i, i + 2).map(offer => migrationFile(offer)));
+    for (const preview of batch) {
+      if (preview != null && preview.revision == revision) previews.push(preview);
+    }
+  }
+  if (previews.length == 0) return;
+  await serialized(async () => {
+    if (revision != pluginRevision()) return;
+    const files = previews.filter(item => Date.now() <= item.expires).map(item => item.file);
+    if (files.length == 0) return;
+    try {
+      // One durable index and one engine reload for the common path.
+      await importBatch(files);
+    } catch (e) {
+      // After rollback, isolate a faulty factory so working platforms remain usable.
+      if (files.length == 1 || files.some(file => pluginSlot(file.version.manifest.getString("platform") ?? "") != null)) throw e;
+      for (const file of files) {
+        try { await importBatch([file]); }
+        catch (_) { logWarn("PluginCatalog", "平台迁移未完成：" + (file.version.manifest.getString("platform") ?? "")); }
+      }
+    }
+  });
+}
+
+export async function migrateLegacyPlugins(): Promise<void> {
+  if (migration != null) return await migration;
+  const task = restoreLegacy();
+  migration = task;
+  try { await task; }
+  finally {
+    if (migration == task) migration = null;
+    uni.$emit(PLUGIN_BADGE_EVENT);
+  }
+}
+
+export function stopLegacyMigration(expected: number): Promise<void> {
+  return serialized(async () => {
+    const next = copyPluginState();
+    if (next.revision != expected) throw new Error("插件状态已变化，请重试");
+    next.migrated = true;
+    await commitPlugins(next, null);
+    uni.$emit(PLUGINS_CHANGED_EVENT, pluginRevision());
+    uni.$emit(PLUGIN_BADGE_EVENT);
+  });
+}
+
 export async function discoverUpdatesAtStartup(): Promise<void> {
   try {
     await ensureLocalStateRestored();
     uni.$emit(PLUGIN_BADGE_EVENT);
-    if (pluginState().plugins.length == 0) return;
-    await discoverPlugins();
+    if (pendingLegacyPlatforms().length > 0) await migrateLegacyPlugins();
+    else if (pluginState().plugins.length > 0) await discoverPlugins();
     if (pluginUpdates().length > 0) uni.$emit(PLUGIN_UPDATES_EVENT);
   } catch (_) { logWarn("PluginCatalog", "暂时无法获取插件更新"); }
 }
@@ -237,23 +324,30 @@ function report(version: PluginVersion, ok: boolean): void {
   void apiRequest("app/source/report", body, "POST").catch(() => {});
 }
 
-async function publish(next: PluginState, file: CheckedPlugin | null, checkId: string): Promise<void> {
+async function publishBatch(next: PluginState, files: CheckedPlugin[], checkIds: string[]): Promise<void> {
   const old = copyPluginState();
-  await commitPlugins(next, file);
+  await commitPluginFiles(next, files);
   let error = "";
+  const checked: PluginVersion[] = [];
   try {
     if (!(await ensureDataEngine())) throw new Error(lastEngineError());
-    const target = checkId.length > 0 ? pluginSlot(checkId, next) : null;
-    if (target != null && target.enabled) {
-      if (pluginProblem(checkId).length > 0) throw new Error(pluginProblem(checkId));
-      const args = new UTSJSONObject();
-      args.set("platform", target.active.manifest.getString("platform"));
-      const verified = parseJsonToUtso(await invokeSource("pluginCheck", JSON.stringify([args]), 5000));
-      if (verified.get("ok") != true) throw new Error("插件自检失败");
-      if (verified.get("deferred") != true) report(target.active, true);
+    for (const id of checkIds) {
+      const target = pluginSlot(id, next);
+      if (target == null || !target.enabled) continue;
+      try {
+        if (pluginProblem(id).length > 0) throw new Error(pluginProblem(id));
+        const args = new UTSJSONObject();
+        args.set("platform", target.active.manifest.getString("platform"));
+        const verified = parseJsonToUtso(await invokeSource("pluginCheck", JSON.stringify([args]), 5000));
+        if (verified.get("ok") != true) throw new Error("插件自检失败");
+        if (verified.get("deferred") != true) checked.push(target.active);
+      } catch (e) {
+        report(target.active, false);
+        throw e;
+      }
     }
+    for (const version of checked) report(version, true);
   } catch (e) {
-    if (file != null) report(file.version, false);
     old.revision = pluginRevision();
     try { await commitPlugins(old, null); }
     catch (_) { throw new Error("插件加载失败，恢复配置失败，请在插件中心检查当前版本"); }
@@ -265,6 +359,10 @@ async function publish(next: PluginState, file: CheckedPlugin | null, checkId: s
     try { await collectUnusedPlugins(); } catch (_) { logWarn("PluginCatalog", "下次更新时继续清理旧版本"); }
   }
   if (error.length > 0) throw new Error(error);
+}
+
+async function publish(next: PluginState, file: CheckedPlugin | null, checkId: string): Promise<void> {
+  await publishBatch(next, file == null ? [] : [file], checkId.length > 0 ? [checkId] : []);
 }
 
 export function installPlugin(preview: PluginPreview): Promise<void> {
@@ -291,14 +389,13 @@ export function installPlugin(preview: PluginPreview): Promise<void> {
     checkVersion(file, recovery);
     const next = copyPluginState();
     const slot = pluginSlot(id, next);
-    if (slot == null) next.plugins.push({ active: file.version, previous: null, enabled: true, pinned: false });
+    if (slot == null) addFirstPlugin(next, file.version);
     else if (slot.active.sha256 != file.version.sha256) {
       if (!recovery) slot.previous = slot.active;
       else if (slot.previous != null && (slot.previous.sha256 == file.version.sha256 ||
         versionRevoked(id, slot.previous.manifest.getNumber("versionCode") ?? 0))) slot.previous = null;
       slot.active = file.version;
     }
-    next.migrated = true;
     await publish(next, file, id);
   });
 }
@@ -324,8 +421,10 @@ export function changePlugin(id: string, action: string, expected: number): Prom
       slot.pinned = true;
     } else if (action == "enable" || action == "disable") slot.enabled = action == "enable";
     else if (action == "pin" || action == "unpin") slot.pinned = action == "pin";
-    else if (action == "uninstall") next.plugins = next.plugins.filter(item => item.active.manifest.getString("id") != id);
-    else throw new Error("未知插件操作");
+    else if (action == "uninstall") {
+      next.plugins = next.plugins.filter(item => item.active.manifest.getString("id") != id);
+      markLegacyHandled(next, slot.active.manifest.getString("platform") ?? "");
+    } else throw new Error("未知插件操作");
     await publish(next, null, slot.enabled && (action == "enable" || action == "rollback") ? id : "");
   });
 }

@@ -833,7 +833,10 @@ async function homeFailureCase() {
 async function homeSourceTipCase() {
   const data = installedDataBoundary(), requests = [];
   data.files.clear();
-  data.files.set('/owned-fixture/source-bundle', 'legacy installation marker');
+  const legacy = '/owned-fixture/source-bundle/';
+  data.files.set(legacy + 'state.json', JSON.stringify({schema:3, activeId:'play-official', activeMetaId:'meta-official',
+    packs:[{id:'meta-official',kind:'meta'},{id:'play-official',kind:'play'}]}));
+  data.files.set(legacy + 'install/play-official/play-bundle.js','throw Error("retired script")');
   const b = await fixture({ boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk }, sdkOverrides:{
     request(request) {
       requests.push(request.url);
@@ -845,12 +848,13 @@ async function homeSourceTipCase() {
     const store = b.load('stores/source-update.ts').useSourceUpdateStore();
     assert.equal(store.missing, true, 'legacy scripts cannot substitute for a plugin');
     assert.equal(store.migration, true);
-    assert.equal(data.calls.some(call => call.path?.includes('source-bundle/')), false);
+    assert.equal(store.pendingCount, 8);
+    assert.deepEqual(data.calls.filter(call => call.path?.includes('source-bundle/')).map(call=>call.path), [legacy + 'state.json']);
     const tip = b.byClass('source-tip')[0];
     assert.ok(tip);
-    assert.equal(textOf(b.byClass('source-tip-title')[0]), '选择要迁移的平台');
-    assert.equal(textOf(b.byClass('source-tip-desc')[0]), '账号和歌单已保留，请按平台安装插件');
-    await b.dispatch(b.button('暂不'));
+    assert.equal(textOf(b.byClass('source-tip-title')[0]), '查看迁移进度');
+    assert.equal(textOf(b.byClass('source-tip-desc')[0]), '账号、歌单和收藏已保留，可在插件中心查看详情');
+    assert.equal(b.byClass('mg-body').length, 0,'an upgrade never opens the fresh-install prompt');
     await b.flush();
     assert.ok(parseFloat(b.css(tip)['min-height'] ?? '0') >= 56, 'TV original source-tip is an explicit56px public installation action');
     assert.equal(b.css(b.byClass('source-tip-title')[0])['font-size'], '20.7px'); assert.equal(b.css(b.byClass('source-tip-title')[0])['line-height'], '29px', 'TV original source-tip title has the actual same-source font line'); assert.equal(b.css(b.byClass('source-tip-desc')[0])['font-size'], '20px'); assert.equal(b.css(b.byClass('source-tip-desc')[0])['line-height'], '28px');
