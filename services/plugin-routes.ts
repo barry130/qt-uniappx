@@ -1,6 +1,7 @@
 import { currentPlatform, pluginReady, pluginState } from "./plugin-files";
 import { platformRoutes } from "./plugin-catalog";
 import { sourceEnabled } from "./source-policy";
+import { parseJsonToUtso } from "./http";
 
 export type LineItem = {
   id: string; name: string; platform: string; qualities: string[]; local: boolean;
@@ -210,7 +211,7 @@ export function httpDraft(line: UTSJSONObject | null): HttpDraft {
 function jsonFields(text: string): UTSJSONObject {
   if (!text.trim().startsWith("{")) throw new Error("请填写 JSON 对象");
   try {
-    const parsed = JSON.parse(text) as UTSJSONObject;
+    const parsed = parseJsonToUtso(text);
     if (parsed != null && !Array.isArray(parsed)) return parsed;
   } catch (_) {
     throw new Error("请检查 JSON 键值对的格式");

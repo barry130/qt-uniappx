@@ -85,7 +85,7 @@ function diskFixture() {
   const engine = load('services/source-engine.uts', modules, { uni });
   modules['@/services/source-engine'] = engine;
   const catalog = load('services/plugin-catalog.uts', modules, { uni });
-  const routes = load('services/plugin-routes.ts', { './plugin-files':store, './plugin-catalog':catalog }, { uni });
+  const routes = load('services/plugin-routes.ts', { './plugin-files':store, './plugin-catalog':catalog, './http':http }, { uni });
   const text = (versionCode, platform='wyy', fault=false) => {
     const lines = ['a', 'b'].map(id => ({ id, name:id, qualities:['128','320'], kind:'native' }));
     const meta = { id:'quietmusic.' + platform, platform, apiVersion:2, format:'script', versionCode, versionName:'v' + versionCode,
