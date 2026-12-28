@@ -1,7 +1,6 @@
 import { reactive } from "vue";
-import { musicApi, isPlayUrlStale } from "@/services/music-api";
-import { isEncryptedMediaUrl } from "@/services/music-api";
-import type { Source } from "@/services/music-api";
+import { musicApi, isEncryptedMediaUrl } from "@/services/music-api";
+import type { PlayUrlResult } from "@/services/source-engine";
 import { parseJsonToUtso } from "@/services/http";
 import { saveToPublicMedia, ensurePublicDirPermission, deleteMediaByPath, embedAudioTags, statLocalFile } from "@/uni_modules/qt-app-native";
 import type { EmbedTagsOptions } from "@/uni_modules/qt-app-native";
@@ -28,6 +27,7 @@ export type DownloadItem = {
 
 export type DownloadTask = {
   song: Song;
+  resolvedReferer?: string;
   status: "pending" | "downloading" | "done" | "failed" | "paused";
   path: string;
   error: string;
@@ -1051,44 +1051,24 @@ class DownloadsStore {
   private async runTaskInner(task: DownloadTask, myRun: number): Promise<void> {
     let published: QtPublishResult | null = null;
     try {
-      let url = task.song.url;
-      // 歌曲上带的地址可能已过期（平台链接带时效签名），过期/为空就重新取址再下载。
-      // 重新取址时把实际档位（平台独立 → 全局默认回落）钳到该源声明可用的档位
-      // （v5 契约，如 B 站无真无损、想要 flac 会自动落到 320），不支持的档位
-      // 不再发无效请求。
-      const wanted = musicApi.clampQualityFor(task.song.platform, this.effDownloadQualityOf(task.song));
-      // 只认 http(s)：歌曲上的 url 可能是本地落盘路径（这首歌从「已下载」列表
-      // 播放过，播放器把文件路径写回了 song.url），而 isPlayUrlStale 对非网络
-      // 地址一律返回 false（对播放是对的，对下载是错的），所以必须自己判一次，
-      // 否则会把 /storage/... 当下载地址发给 uni.downloadFile → "invalid URL"
-      if (!isRemoteUrl(url) || isPlayUrlStale(task.song)) {
-        // playUrl 的异常是**播放口径**的（弱网「网络较慢，正在重试」、坏歌
-        // 「该歌曲暂时无法播放」），直接透传到下载列表会让人以为点错了按钮
-        // ——用户要的是「为什么没下下来」，所以这里换成下载口径的说明。
-        try {
-          url = await musicApi.playUrl(task.song, wanted);
-        } catch (e) {
-          // playUrl 只抛两种：弱网「网络较慢，正在重试」与坏歌
-          // 「该歌曲暂时无法播放」。分别翻译成下载口径的原因。
-          const why = e != null ? e.toString() : "";
-          if (why.indexOf("网络") >= 0) {
-            throw new Error("网络较慢，取址失败（请稍后重试）");
-          }
-          throw new Error("取不到下载地址（音源暂无该歌曲资源）");
-        }
-        if (!this.taskIsCurrent(task, myRun)) return;
+      const wanted = this.effDownloadQualityOf(task.song);
+      let result: PlayUrlResult;
+      try {
+        result = await musicApi.resolveForPurpose(task.song, wanted, "download", null, task.retryCount > 0);
+      } catch (e) {
+        const message = e != null ? e.toString() : "";
+        if (message.indexOf("网络") >= 0) throw new Error("网络较慢，取址失败（请稍后重试）");
+        throw new Error("未找到可下载的线路，请检查平台插件、下载权限和音质");
       }
+      if (!this.taskIsCurrent(task, myRun)) return;
+      const url = result.url;
+      task.resolvedReferer = result.referer;
+      const measured = result.actualQuality || result.resolvedQuality || wanted;
       // 取址失败（音源没给链接/该档位无资源）就直接说清楚，别把空串丢给
       // uni.downloadFile——底层只会回一句 "invalid URL"，用户看不出原因
       if (!isRemoteUrl(url)) {
         throw new Error("下载地址无效（音源未返回可用链接）");
       }
-      // 排查「invalid URL」用：底层只回错误码，不说是哪个地址不合法，
-      // 这里把实际交给底层的地址留一行日志（截断，避免日志被长签名撑爆）。
-      // 走 debug 级：每次下载都会命中，平时没人看，开调试日志才落盘。
-      qtDiagDebug("[Download] 取址 " + task.song.platform + ":" + task.song.id + " len=" + url.length +
-        " → " + (url.length > 160 ? url.substring(0, 160) + "…" : url));
-      // 加密档兜底：老包会给加密地址（mflac/mgg/qmc），宿主无解密契约，不落盘
       if (isEncryptedMediaUrl(url)) {
         throw new Error("该歌曲是加密音频（宿主不支持解密），已跳过");
       }
@@ -1100,13 +1080,14 @@ class DownloadsStore {
       let tempPath = "";
       const dir = partDirOf();
       let total = 0;
-      const resourceKey = resourceKeyOf(task.song, wanted);
+      const resourceKey = JSON.stringify([resourceKeyOf(task.song, measured), result.line?.platform ?? task.song.platform,
+        result.line?.lineId ?? "", result.line?.targetSong?.id ?? task.song.id]);
       const canResume = dir != null && !this.downloadHeadersUnavailable;
       const cached = canResume ? this.readPartTotal(task.song, resourceKey, url) : 0;
       if (cached > 0) {
         total = cached;
       } else if (canResume) {
-        total = await this.headTotal(url, task.song.platform);
+        total = await this.headTotal(url, result.referer);
         if (!this.taskIsCurrent(task, myRun)) return;
       }
       // 排查续传是否真的生效：dir 为 null 说明 USER_DATA_PATH 拿不到（整下兜底），
@@ -1128,7 +1109,7 @@ class DownloadsStore {
       }
       // 下载期间被用户移除/暂停：直接丢弃，不落盘、不写已下载列表
       if (!this.taskIsCurrent(task, myRun)) return;
-      published = await this.saveToDisk(tempPath, task.song, url, wanted);
+      published = await this.saveToDisk(tempPath, task.song, url, measured);
       if (!this.taskIsCurrent(task, myRun)) {
         this.discardPublished(published);
         return;
@@ -1323,7 +1304,7 @@ class DownloadsStore {
     task.totalBytes = 0;
     this.resetSpeed(task);
     this.setProgress(task, 0);
-    const path = await this.fetchToTemp(url, task.song.platform, task, myRun, (progress: number, done: number, total: number) => {
+    const path = await this.fetchToTemp(url, task.resolvedReferer ?? "", task, myRun, (progress: number, done: number, total: number) => {
       if (task.cancelled || task.runId != myRun) return;
       this.noteBytes(task, done, total);
       this.setProgress(task, progress);
@@ -1335,7 +1316,7 @@ class DownloadsStore {
     return path;
   }
 
-  private fetchToTemp(url: string, platform: string, task: DownloadTask, myRun: number, onProgress?: (progress: number, done: number, total: number) => void): Promise<string> {
+  private fetchToTemp(url: string, referer: string, task: DownloadTask, myRun: number, onProgress?: (progress: number, done: number, total: number) => void): Promise<string> {
     // 并发消费（pump），单个底层挂起会白占一个名额：
     // 整体包一层限时，超时按失败处理让名额归还（runTaskInner 的 catch 会重试或置 failed）
     return new Promise<string>((outerResolve, outerReject) => {
@@ -1352,7 +1333,7 @@ class DownloadsStore {
           }
         }
       }, DOWNLOAD_TIMEOUT_MS) as number;
-      this.fetchToTempOnce(url, platform, task, myRun, () => !settled, onProgress).then(
+      this.fetchToTempOnce(url, referer, task, myRun, () => !settled, onProgress).then(
         (path) => {
           if (settled) {
             this.discardTemp(path);
@@ -1372,7 +1353,7 @@ class DownloadsStore {
     });
   }
 
-  private async fetchToTempOnce(url: string, platform: string, task: DownloadTask, myRun: number, isActive: () => boolean, onProgress?: (progress: number, done: number, total: number) => void): Promise<string> {
+  private async fetchToTempOnce(url: string, referer: string, task: DownloadTask, myRun: number, isActive: () => boolean, onProgress?: (progress: number, done: number, total: number) => void): Promise<string> {
     // 注册表是 Referer 的唯一来源：冷启动直接点下载时可能还没拉过注册表，
     // 先确保就绪再取头，否则会漏发本应带的 Referer（幂等、失败静默）。
     await musicApi.ensureRegistry();
@@ -1380,10 +1361,6 @@ class DownloadsStore {
     return new Promise<string>((resolve, reject) => {
       let completed = false;
       const header = new UTSJSONObject();
-      // Referer 由数据包按源声明（music-api 的 refererOf 读注册表能力自述）。
-      // 未声明就**不发**该头：老代码在这里给未知源兜底成网易云，等于冒充别的平台，
-      // 新音源接入时会被 CDN 判成盗链或取到错内容。
-      const referer = musicApi.refererOf(platform as Source);
       if (referer.length > 0) header.set("Referer", referer);
       const downloadTask = uni.downloadFile({
         url,
@@ -1455,14 +1432,7 @@ class DownloadsStore {
         if (known[j] == ext) return "." + ext;
       }
     }
-    // 实测档位（v6 取链应答带回，只降不升）：比请求档位可信。
-    // 老包/直链复用没带回时为空串，走下面的设置推断兜底。
-    // 判无损要看**整组无损档位**（flac / flac24bit / hires / master）：只认
-    // flac 会把 flac24bit 的下载存成 .mp3（QQ 等无后缀直链正是这条路径）。
-    if (song != null && quality != null && quality.length > 0) {
-      const measured = musicApi.actualQualityOf(song, quality);
-      if (measured.length > 0) return isLosslessQuality(measured) ? ".flac" : ".mp3";
-    }
+    if (quality != null && quality.length > 0) return isLosslessQuality(quality) ? ".flac" : ".mp3";
     // 实测档位缺失时的设置推断也按平台独立取（该源存过独立下载档位用之）
     if (song != null && isLosslessQuality(this.effDownloadQualityOf(song))) return ".flac";
     if (song == null && isLosslessQuality(this.downloadQuality)) return ".flac";
@@ -2047,8 +2017,8 @@ class DownloadsStore {
    * 白多一次往返。而且带 Range 时 totalBytesExpectedToWrite 报的是
    * **本次范围的长度**而不是文件总长，所以 Range 探测在原理上就拿不到总长，已删除。
    */
-  private headTotal(url: string, platform: string): Promise<number> {
-    return this.probeTotalByDownload(url, platform);
+  private headTotal(url: string, referer: string): Promise<number> {
+    return this.probeTotalByDownload(url, referer);
   }
 
   /**
@@ -2060,7 +2030,7 @@ class DownloadsStore {
    * 代价：abort 不是瞬间生效，实测会白下约 9MB 才停——所以续传路径
    * 靠 .part.meta 侧车跳过探测（见 readPartTotal），每首歌只付一次。
    */
-  private probeTotalByDownload(url: string, platform: string): Promise<number> {
+  private probeTotalByDownload(url: string, referer: string): Promise<number> {
     return new Promise<number>((resolve) => {
       let settled = false;
       let probe: any = null;
@@ -2083,7 +2053,6 @@ class DownloadsStore {
         resolve(n);
       };
       const header = new UTSJSONObject();
-      const referer = musicApi.refererOf(platform as Source);
       if (referer.length > 0) header.set("Referer", referer);
       try {
         const dt = uni.downloadFile({
@@ -2139,7 +2108,7 @@ class DownloadsStore {
    */
   private fetchChunk(
     url: string,
-    platform: string,
+    referer: string,
     start: number,
     end: number,
     total: number,
@@ -2170,7 +2139,6 @@ class DownloadsStore {
         }
       }, DOWNLOAD_CHUNK_TIMEOUT_MS) as number;
       const header = new UTSJSONObject();
-      const referer = musicApi.refererOf(platform as Source);
       if (referer.length > 0) header.set("Referer", referer);
       header.set("Range", "bytes=" + start + "-" + end);
       if (ifRange.length > 0) header.set("If-Range", ifRange);
@@ -2364,7 +2332,7 @@ class DownloadsStore {
       const end = Math.min(start + DOWNLOAD_CHUNK_BYTES, total) - 1;
       let chunk: QtChunkResult | null;
       try {
-        chunk = await this.fetchChunk(url, song.platform, start, end, total, partSize, task, myRun, ifRange);
+        chunk = await this.fetchChunk(url, task.resolvedReferer ?? "", start, end, total, partSize, task, myRun, ifRange);
       } catch (e) {
         if (task.cancelled || task.runId != myRun) return null;
         // 416：侧车记的总长与这次新链接的实际大小对不上，重试同一段永远是 416。

@@ -1,3 +1,4 @@
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -15,13 +16,14 @@ const appRadioBoundary={readRecommendationChoice:()=>({origin:'app',sourceId:''}
   canShowServerRecommend:()=>false,canUseServerRecommend:()=>false,currentRecommendAccountId:()=>'',enabledServerRecommendPlatforms:()=>[],
   fetchServerFmBatch:()=>{throw new Error('app FM must not fetch server FM');},setActivePlayAttribution:noop,
   accountRecommendationContextCurrent:()=>true,RECOMMENDATION_SOURCE_CHANGED_EVENT:'qt-recommendation-source-changed',
-  SOURCE_AUTH_CHANGED_EVENT:'qt-source-auth-changed',SOURCE_PACKS_CHANGED_EVENT:'qt-source-packs-changed',SOURCE_POLICY_CHANGED_EVENT:'qt-source-policy-changed',SONG_STYLE_ENABLED_CHANGED_EVENT:'qt-song-style-enabled-changed'};
+  SOURCE_AUTH_CHANGED_EVENT:'qt-source-auth-changed',PLUGINS_CHANGED_EVENT:'qt-source-plugins-changed',SOURCE_POLICY_CHANGED_EVENT:'qt-source-policy-changed',SONG_STYLE_ENABLED_CHANGED_EVENT:'qt-song-style-enabled-changed'};
 const song=(id,platform='wyy',url='')=>({id,platform,url,name:'Song '+id,singer:'Artist',album:'',picUrl:'',duration:200});
 class Json {get(k){return this[k]??null;}set(k,v){this[k]=v;}static keys(o){return Object.keys(o);}}
 const storage=new Map();let files=new Set(),downloads=[],library=[],network='4g';const calls=[];
 const context=vm.createContext({console,collectionStorageKey:k=>k,UTSJSONObject:Json,parseJsonToUtso:t=>Object.assign(new Json(),JSON.parse(t)),
   uni:{getStorageSync:k=>storage.get(k)??(k.includes('local-audio')?library:''),setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),getNetworkType:o=>o.success({networkType:network}),$emit:noop},
   useDownloadsStore:()=>({items:downloads,find:s=>downloads.find(d=>d.song.id===s.id&&d.song.platform===s.platform)}),
+  ...pluginFixture(),preferredIdentity:()=>'',musicApi:{playConfigEpoch:()=>0,warmForPreload:async()=>true},
   statLocalFile:p=>files.has(p)?100:-1,logMsg:noop,logMsgWarn:noop,qtShowToast:noop,preferredSource:()=>null,
   STATE_KEY:'state',PROGRESS_KEY:'progress',DEFAULT_FAV_KEY:'fav',PRELOAD_TTL_MS:300000,RADIO_RESUME_KEY:'qt-radio-resume-on-restart',
   audioPlayer:{setRepeatMode:n=>calls.push(['repeat',n]),stop:()=>calls.push(['stop']),getGapless:()=>true,preloadTrack:p=>calls.push(['preload',p])},
@@ -80,8 +82,8 @@ await check('favorites preserve new local URI and repair old favorites before ti
 await check('mobile gapless does not fetch next online audio; Wi-Fi uses one guarded preload; local never preloads online',async()=>{
   const p=host();p.playing=true;const next=song('remote');calls.length=0;
   p.warmNextOnlineUrl(next);assert.equal(calls.length,0);
-  network='wifi';p.warmNextOnlineUrl(next);assert.equal(calls.filter(x=>x[0]==='preload').length,1);
-  p.warmNextOnlineUrl(song('2'));assert.equal(calls.filter(x=>x[0]==='preload').length,1);
+  network='wifi';p.warmNextOnlineUrl(next);await Promise.resolve();assert.equal(calls.filter(x=>x[0]==='preload').length,1);
+  p.warmNextOnlineUrl(song('2'));await Promise.resolve();assert.equal(calls.filter(x=>x[0]==='preload').length,1);
 });
 for(const empty of [false,true])await check('FM cold start keeps its queue and position paused; exit restores ordinary snapshot, empty='+empty,()=>{
   const p=host();const a=song('ordinary');p.current=empty?null:a;p.queue=empty?[]:[a];p.progress=empty?0:37.5;p.duration=200;p.playing=true;p.lockedNextMid='wyy:later';
@@ -146,10 +148,11 @@ await check('lyrics prefer embedded over cached online words, suppress mixed tra
   const ensure=between(src,'  private async ensureLyric(', '  /** ensureLyric 的实际取词步骤');
   const lyricKey=between(src,'  private lyricKeyOf(', '  // ==================== 引擎调用');
   const preferred=between(src,'function enabledPreferredSource(', '/**');
-  const ctx=vm.createContext({readSongEmbedded:async()=>embedded,readLyricDisk:()=>'',writeLyricDisk:noop,qtDiag:noop,LYRIC_EMPTY_TTL_MS:60000,preferredSource:()=>null,...sourcePolicyFixture(context.uni)});
+  const ctx=vm.createContext({explicitDataOrder:()=>false,pluginRevision:()=>1,readSongEmbedded:async()=>embedded,readLyricDisk:()=>'',writeLyricDisk:noop,qtDiag:noop,LYRIC_EMPTY_TTL_MS:60000,preferredSource:()=>null,...sourcePolicyFixture(context.uni)});
   vm.runInContext(compile(preferred+'\nclass Music {\n'+methods+cacheMethods+ensure+lyricKey+'\n}\nglobalThis.Music=Music;'),ctx);
-  const api=Object.assign(new ctx.Music(),{lyricCache:new Json(),lyricAsked:new Map(),lyricInflight:new Map(),pickedLyricOf:()=>null,fetchLyricFor:async function(_s,k){fetches++;this.lyricCache.set(k,'online');}});
-  api.lyricCache.set('wyy:a','stale-online');api.lyricCache.set('wyy:a:tr','stale-translation');
+  const api=Object.assign(new ctx.Music(),{activeLyricTargets:new Map(),lyricCache:new Json(),lyricAsked:new Map(),lyricInflight:new Map(),pickedLyricOf:()=>null,fetchLyricFor:async function(_s,k){fetches++;this.lyricCache.set(k,'online');}});
+  const key=api.lyricKeyOf(song('a'));
+  api.lyricCache.set(key,'stale-online');api.lyricCache.set(key+':tr','stale-translation');
   assert.equal(await api.lyrics(song('a')),'embedded');assert.equal(await api.lyricTranslation(song('a')),'');assert.equal(fetches,0);
   embedded=null;assert.equal(await api.lyrics(song('a')),'stale-online');assert.equal(fetches,0);
   assert.equal(await api.lyrics(song('b')),'online');assert.equal(fetches,1);

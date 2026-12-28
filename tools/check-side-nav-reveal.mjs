@@ -200,7 +200,7 @@ function harness() {
       switchTab: (options) => navigate('switchTab', options), reLaunch: (options) => navigate('reLaunch', options),
       navigateTo: (options) => navigate('navigateTo', options), navigateBack: (options = {}) => navigate('navigateBack', options),
     },
-    SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed',
+    PLUGINS_CHANGED_EVENT: 'qt-source-plugins-changed', SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed',
     logWarn() {}, // Native logging boundary; no playback/quality operation is invoked by the rail.
   };
   for (const path of ['stores/source.ts', 'stores/source-registry.ts', 'uni_modules/qt-ui/stores/theme.ts',

@@ -14,7 +14,7 @@ import {
 } from "@/stores/recommendation-source";
 import type { RecommendationChoice } from "@/stores/recommendation-source";
 import { SOURCE_AUTH_CHANGED_EVENT } from "./source-auth";
-import { SOURCE_PACKS_CHANGED_EVENT } from "./source-update";
+import { PLUGINS_CHANGED_EVENT } from "./plugin-files";
 import { SOURCE_POLICY_CHANGED_EVENT } from "./source-policy";
 import { localDateKey } from "./recommend-text";
 import { parseJsonToUtso } from "./http";
@@ -334,7 +334,7 @@ export async function generateAccountDailyRecommend(options: GenerateOptions, ch
 
 // A play-only toggle keeps the meta context current and therefore keeps this slot.
 uni.$on(SOURCE_AUTH_CHANGED_EVENT, () => { pruneCache(); });
-uni.$on(SOURCE_PACKS_CHANGED_EVENT, () => { pruneCache(); });
+uni.$on(PLUGINS_CHANGED_EVENT, () => { pruneCache(); });
 uni.$on(SOURCE_POLICY_CHANGED_EVENT, () => { pruneCache(); });
 uni.$on(RECOMMENDATION_SOURCE_CHANGED_EVENT, (payload: any) => {
   if (payload != null && payload.kind == "daily") {

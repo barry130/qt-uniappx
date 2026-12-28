@@ -2,7 +2,7 @@
  * qt-js-engine 安卓端实现（系统 WebView 的 V8 引擎）
  *
  * 引擎：系统 WebView（`android.webkit.WebView`）里的 V8/JIT，实现在 ./webview.uts。
- * 为什么不用内嵌 JS 解释器：远程下发的音源包里有 jsjiami 系列混淆脚本，同一段 init
+ * 为什么不用内嵌 JS 解释器：远程下发的音源插件里有 jsjiami 系列混淆脚本，同一段 init
  * 在 V8 上约 84ms，在 QuickJS 解释器上要 6361ms（×75.7），一条 8-9s 的 init 会独占
  * 引擎线程并吃光整链预算。方案与验证见《qt-uniappx-V8引擎方案.md》。
  *
@@ -48,6 +48,7 @@ import HandlerThread from 'android.os.HandlerThread'
 import Looper from 'android.os.Looper'
 import Runnable from 'java.lang.Runnable'
 import StringBuilder from 'java.lang.StringBuilder'
+import MessageDigest from 'java.security.MessageDigest'
 import System from 'java.lang.System'
 import Thread from 'java.lang.Thread'
 import URL from 'java.net.URL'
@@ -70,7 +71,6 @@ import {
 	v8Stop,
 	v8EvalSync,
 	v8LoadBundle,
-	v8LoadPlayBundle,
 	v8Version,
 	v8LastError,
 	v8RenderGone,
@@ -89,7 +89,6 @@ import type {
 	QtJsEvaluate,
 	QtJsIsRunning,
 	QtJsLoadBundle,
-	QtJsLoadPlayBundle,
 	QtJsInvoke,
 	QtJsDropOp,
 	QtJsIsHealthy,
@@ -115,7 +114,7 @@ import type {
 } from '../interface.uts'
 
 /** 宿主契约版本：request + 定时器 + __qtEntries 入口注册 */
-const HOST_API_VERSION = 1
+const HOST_API_VERSION = 2
 /** 引擎线程名 */
 const ENGINE_THREAD_NAME = 'qt-js-engine'
 /** pump 轮询间隔：一次 HTTP 往返最多多花这么久 */
@@ -406,7 +405,7 @@ function evalString(code: string): string {
  * 2026-09-23 真机踩过的坑：旧的双后端实现里这里曾按 `gCtx == null` 判就绪，而 V8 模式下
  * 根本没有 QuickJS 上下文（gCtx 恒为 null），导致 `LoadBundleTask` 之外的四条路径
  * （InvokeTask / PumpTask / FireTimerTask / ResolveHttpTask）把每一次求值静默挡掉，
- * 表现为「bundle 装载成功，但 chain.json 装载失败：引擎未启动」。现在只有 V8 一条路径，
+ * 表现为「模块装载成功，后续调用却提示引擎未启动」。现在只有 V8 一条路径，
  * 判据就是「已启动且未被隔离」。
  */
 function engineEvalReady(): boolean {
@@ -557,34 +556,6 @@ class LoadBundleTask implements Runnable {
 		}
 		// 落盘 → 页面动态 import（语法错在 reject 里且顶层零执行）→ 数入口
 		const v8err = v8LoadBundle(this.code)
-		deliverVoid(this.callback, v8err.length == 0, v8err)
-	}
-}
-
-/**
- * 装载播放包。与 LoadBundleTask 同形，差别只在落点：
- * 走 v8LoadPlayBundle（独立文件 + 独立状态 + 认 __qtPlayPackFactory），
- * 不碰 __qtEntries，因此不会把已装的 meta 冲掉。
- */
-class LoadPlayBundleTask implements Runnable {
-	private code: string
-	private callback: QtJsVoidCallback
-
-	constructor(code: string, callback: QtJsVoidCallback) {
-		this.code = code
-		this.callback = callback
-	}
-
-	override run(): void {
-		if (!gStarted) {
-			deliverVoid(this.callback, false, '引擎未启动')
-			return
-		}
-		if (gPoisoned) {
-			deliverVoid(this.callback, false, '引擎已停用，需重启音源引擎')
-			return
-		}
-		const v8err = v8LoadPlayBundle(this.code)
 		deliverVoid(this.callback, v8err.length == 0, v8err)
 	}
 }
@@ -895,7 +866,7 @@ function readAll(input: InputStream, charset: string): string {
 /**
  * 读干一条流：先拿原始字节，再按 charset 解码成字符串。
  *
- * 必须**先留着字节**：音源包要按字节偏移解析 FLAC STREAMINFO 判位深（24bit vs 16bit），
+ * 必须**先留着字节**：音源插件要按字节偏移解析 FLAC STREAMINFO 判位深（24bit vs 16bit），
  * 而 `String(bytes, charset)` 对非法 UTF-8 序列会替换成 U+FFFD——替换前后字符数与
  * 字节数不再相等，解码后的字符串索引就是错的。PC 侧 Rust 宿主（commands.rs 的
  * `flac_bits_of`）也是同一个理由：先 `res.bytes()` 再 `from_utf8_lossy`。
@@ -1115,7 +1086,7 @@ class HttpTask implements Runnable {
 				if (enc != null && enc.toLowerCase().indexOf('gzip') >= 0) {
 					input = new GZIPInputStream(stream!)
 				}
-				// 先读成字节再解码：音源包要按**字节偏移**解析 FLAC STREAMINFO
+				// 先读成字节再解码：音源插件要按**字节偏移**解析 FLAC STREAMINFO
 				// 判位深（24bit vs 16bit），而解码成字符串后 UTF-8 替换字符会让
 				// 索引与真实字节偏移错位 —— 位深必须在解码前嗅探。
 				// 位深以 `x-qt-flac-bits` 响应头回传（与 PC Rust 宿主同契约），
@@ -1257,7 +1228,7 @@ export const evaluate: QtJsEvaluate = function (code: string, callback: QtJsEval
 	h.post(new EvalTask(code, callback))
 }
 
-/** 装载音源包脚本（compile 校验 + execute） */
+/** 装载音源插件脚本（compile 校验 + execute） */
 export const loadBundle: QtJsLoadBundle = function (code: string, callback: QtJsVoidCallback) {
 	const h = engineHandler()
 	if (h == null) {
@@ -1265,19 +1236,6 @@ export const loadBundle: QtJsLoadBundle = function (code: string, callback: QtJs
 		return
 	}
 	h.post(new LoadBundleTask(code, callback))
-}
-
-/**
- * 装载播放包脚本。与 loadBundle 分槽（独立文件/状态/校验对象），
- * 走「落盘 + 动态 import」快通道：1.4MB 源码不再经 evaluateJavascript 传输。
- */
-export const loadPlayBundle: QtJsLoadPlayBundle = function (code: string, callback: QtJsVoidCallback) {
-	const h = engineHandler()
-	if (h == null) {
-		deliverVoid(callback, false, '引擎未启动')
-		return
-	}
-	h.post(new LoadPlayBundleTask(code, callback))
 }
 
 /** 调用 bundle 入口（回调式，内部走 pump 协议） */
@@ -1316,9 +1274,9 @@ export const isHealthy: QtJsIsHealthy = function (): boolean {
 	return true
 }
 
-// ==================== 音源包文件读写（java.io，不依赖 uni.getFileSystemManager） ====================
+// ==================== 音源插件文件读写（java.io，不依赖 uni.getFileSystemManager） ====================
 
-/** 应用私有目录绝对路径（音源包就放这儿） */
+/** 应用私有目录绝对路径（音源插件就放这儿） */
 export const dataDir: QtJsDataDir = function (): string {
 	const ctx = UTSAndroid.getAppContext()
 	if (ctx == null) return ''
@@ -1639,6 +1597,52 @@ class VerifyPackTask implements Runnable {
   }
 }
 
+function pluginBytes(content: string): ByteArrayOutputStream {
+  const payload = new ByteArrayOutputStream();
+  // UTF-8 与发布端 Buffer.from(text, 'utf8') 保持一致。
+  for (let i = 0; i < content.length; i++) {
+    let cp: number = content.charCodeAt(i) ?? 0xfffd;
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < content.length) {
+      const low: number = content.charCodeAt(i + 1) ?? 0;
+      if (low >= 0xdc00 && low <= 0xdfff) { cp = (cp - 0xd800) * 1024 + low - 0xdc00 + 0x10000; i++; }
+    }
+    if (cp >= 0xd800 && cp <= 0xdfff) cp = 0xfffd;
+    if (cp < 0x80) payload.write(cp.toInt());
+    else if (cp < 0x800) { payload.write((0xc0 | (cp >> 6)).toInt()); payload.write((0x80 | (cp & 63)).toInt()); }
+    else if (cp < 0x10000) { payload.write((0xe0 | (cp >> 12)).toInt()); payload.write((0x80 | ((cp >> 6) & 63)).toInt()); payload.write((0x80 | (cp & 63)).toInt()); }
+    else { payload.write((0xf0 | (cp >> 18)).toInt()); payload.write((0x80 | ((cp >> 12) & 63)).toInt()); payload.write((0x80 | ((cp >> 6) & 63)).toInt()); payload.write((0x80 | (cp & 63)).toInt()); }
+  }
+  return payload;
+}
+
+class PluginDigestTask implements Runnable {
+  private content: string;
+  private callback: QtJsEvalCallback;
+  constructor(content: string, callback: QtJsEvalCallback) {
+    this.content = content;
+    this.callback = callback;
+  }
+  override run(): void {
+    try {
+      const bytes = pluginBytes(this.content).toByteArray();
+      const digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+      const digits = "0123456789abcdef";
+      let hex = "";
+      for (let i = 0; i < digest.size; i++) {
+        const value = digest[i].toInt() & 255;
+        hex += digits.charAt(value >> 4) + digits.charAt(value & 15);
+      }
+      deliverEval(this.callback, true, hex + ":" + bytes.size, "");
+    } catch (e) {
+      deliverEval(this.callback, false, "", "插件摘要计算失败");
+    }
+  }
+}
+
+export function pluginDigest(content: string, callback: QtJsEvalCallback): void {
+  new Thread(new PluginDigestTask(content, callback)).start();
+}
+
 function verifyPackSignatureNative(content: string, signatureBase64: string, publicKeyHex: string, callback: QtJsEvalCallback): void {
   try {
     const encoded = publicKeyHex;
@@ -1647,21 +1651,7 @@ function verifyPackSignatureNative(content: string, signatureBase64: string, pub
     const key = new Ed25519PublicKeyParameters(bytes.toByteArray(), 0);
     const verifier = new Ed25519Signer();
     verifier.init(false, key);
-    const payload = new ByteArrayOutputStream();
-    // UTF-8 与发布端 Buffer.from(text, 'utf8') 保持一致。
-    for (let i = 0; i < content.length; i++) {
-      let cp: number = content.charCodeAt(i) ?? 0xfffd;
-      if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < content.length) {
-        const low: number = content.charCodeAt(i + 1) ?? 0;
-        if (low >= 0xdc00 && low <= 0xdfff) { cp = (cp - 0xd800) * 1024 + low - 0xdc00 + 0x10000; i++; }
-      }
-      if (cp >= 0xd800 && cp <= 0xdfff) cp = 0xfffd;
-      if (cp < 0x80) payload.write(cp.toInt());
-      else if (cp < 0x800) { payload.write((0xc0 | (cp >> 6)).toInt()); payload.write((0x80 | (cp & 63)).toInt()); }
-      else if (cp < 0x10000) { payload.write((0xe0 | (cp >> 12)).toInt()); payload.write((0x80 | ((cp >> 6) & 63)).toInt()); payload.write((0x80 | (cp & 63)).toInt()); }
-      else { payload.write((0xf0 | (cp >> 18)).toInt()); payload.write((0x80 | ((cp >> 12) & 63)).toInt()); payload.write((0x80 | ((cp >> 6) & 63)).toInt()); payload.write((0x80 | (cp & 63)).toInt()); }
-    }
-    const message = payload.toByteArray();
+    const message = pluginBytes(content).toByteArray();
     verifier.update(message, 0, message.size);
     const valid = verifier.verifySignature(Base64.decode(signatureBase64, Base64.DEFAULT));
     deliverEval(callback, true, valid ? "ok" : "bad", "");

@@ -20,16 +20,9 @@ import { desktopLyric } from '@/services/desktop-lyric'
 import { resolveUrl } from '@/services/http'
 import { initQtStat, qtTrack, qtTrackError, qtStatFlush } from '@/uni_modules/qt-stat'
 import { checkAppUpdate, checkOfficialVersion, setPendingUpdate } from '@/services/upgrade'
-import { prewarmSourceEngine, PLAY_PACK_MISSING_EVENT } from '@/services/source-engine'
-import {
-  discoverUpdatesAtStartup,
-  SOURCE_UPDATE_FOUND_EVENT,
-  offersFromJson,
-  applyUpdate,
-  pickSmokeSongs,
-  offerLabel,
-} from '@/services/source-update'
-import type { PackUpdateOffer } from '@/services/source-update'
+import { prewarmSourceEngine } from '@/services/source-engine'
+import { PLUGINS_CHANGED_EVENT, PLUGIN_MISSING_EVENT, pluginReady, pluginRevoked } from '@/services/plugin-files'
+import { discoverUpdatesAtStartup, PLUGIN_UPDATES_EVENT, pluginUpdates, installOffer } from '@/services/plugin-catalog'
 import { exitApp, ensureNotificationPermission, openNotificationSettings, applyLegacyInsets, isIgnoringBatteryOptimizations, openBatteryOptimizationSettings, readBottomNavInset } from '@/services/app-native'
 import { beginLoading, finishLoading } from '@/services/ui-loading'
 import { refreshQtLayout, pauseQtLayoutWatcher, resumeQtLayoutWatcher, applyQtNativeSafeBottom } from '@/uni_modules/qt-ui/composables/use-qt-layout'
@@ -41,10 +34,10 @@ import { prepareCachedAvatar } from '@/services/avatar-cache'
 import { initLogger, flushLogs, logLine, logMsgErr, LOG_ERROR, LOG_INFO } from '@/services/logger'
 import { qtConfirm } from '@/services/confirm'
 import { enqueueBootModal, BOOT_MODAL_PRIORITY_PLAY_PACK, BOOT_MODAL_PRIORITY_BATTERY, BOOT_MODAL_PRIORITY_PACK_UPDATE, BOOT_MODAL_PRIORITY_NOTIFICATION } from '@/services/boot-modal-queue'
-import { openPackInstallSheet, PACK_SHEET_UNAVAILABLE, PACK_SHEET_INSTALLED } from '@/services/pack-install-sheet'
-// 音源账号登录态注入：import 即注册「meta 装载成功」钩子（服务模块级副作用）
+import { openPluginInstallSheet, PLUGIN_SHEET_UNAVAILABLE, PLUGIN_SHEET_INSTALLED } from '@/services/plugin-install-sheet'
+// Each new host generation needs fresh account grants.
 // + 凭据轮换/后台保活（启动 20s 首检 + 每次回前台 24h 节流，见 services/source-auth.ts）
-import { SOURCE_AUTH_CHANGED_EVENT, ensureSourceAuthInjected, keepaliveSourceAccounts } from '@/services/source-auth'
+import { SOURCE_AUTH_CHANGED_EVENT, keepaliveSourceAccounts } from '@/services/source-auth'
 import { recoverPlaylistFollow, refreshDuePlaylistFollows, playlistFollowForeground } from '@/services/playlist-follow'
 import { runAutoSourceCheckIns } from '@/services/source-checkin'
 
@@ -59,7 +52,14 @@ import { isSongStyleEnabled } from '@/services/song-style'
 uni.$on(SOURCE_AUTH_CHANGED_EVENT, () => { musicApi.clearPlayUrlCache(); clearSourceSwitchCache() })
 uni.$on(SOURCE_AUTH_CHANGED_EVENT, () => { void runAutoSourceCheckIns(true).catch(() => {}) })
 uni.$on(SOURCE_QUALITIES_CHANGED_EVENT, () => { musicApi.clearPlayUrlCache(); clearSourceSwitchCache() })
-uni.$on('qt-source-packs-changed', () => { clearSourceSwitchCache() })
+uni.$on(PLUGINS_CHANGED_EVENT, () => {
+  musicApi.clearPlayUrlCache()
+  clearSourceSwitchCache()
+  if (checkInForeground) {
+    const player = usePlayerStore()
+    player.retryAfterPluginInstall(player.playbackRevision())
+  }
+})
 uni.$on('qt-aggregate-sources-changed', () => { clearSourceSwitchCache() })
 
 // 最近一次已写入日志的诊断串（''=还没记过）：只记录变化，避免每次回前台刷屏；
@@ -205,10 +205,8 @@ onLaunch(() => {
   refreshMe().catch(() => {})
   // 启动顺序：1.官方校验 → 2.检查更新 → 3.加载公告
   runStartup()
-  // 音源引擎预热：恢复本地状态 → 起 WebView(V8) 引擎 → 装已安装的音源包（未安装则直接返回，全程失败静默）
+  // 宿主装载和平台授权变化后，按启用范围恢复本机账号。
   prewarmSourceEngine()
-  // 音源账号登录态对账重灌（引擎未就绪则静默；装载成功钩子会兜底重放）
-  ensureSourceAuthInjected().catch(() => {})
   void resumeStartupPlayback()
   // 音源账号后台保活首检：延后 20s（等引擎装载 + 首屏渲染稳定再逐源校验/轮换，
   // QQ 短期 musickey 等凭据靠包侧 refreshCredential 续期，错过窗口就会过期）
@@ -219,8 +217,7 @@ onLaunch(() => {
   setInterval(() => {
     if (checkInForeground) void runAutoSourceCheckIns().catch(() => {})
   }, 15 * 60 * 1000)
-  // 启动时发现音源包更新（各包自管 updateUrl + astral manifest，4 小时节流）：
-  // 只发现不安装——发现到新版后弹「仅提示」的确认框，用户点了「更新」才下载生效
+  // 仅提示可升级且未固定的插件。
   setTimeout(() => {
     discoverUpdatesAtStartup()
     void flushRecommendQueue().catch(() => {
@@ -230,42 +227,25 @@ onLaunch(() => {
   // 首屏守卫：部分机型（如三星 S24 Ultra 全屏）首页视图树可能一直不挂载，
   // 8s 后仍未挂载则上报 boot-guard 并重建首页，见 services/boot-guard.ts
   installBootGuard()
-  // 在线播放需要「播放音源包」（不内置，版权风险由用户自行安装）：
-  // 引擎在「要取链但没有生效播放包」时广播该事件（引擎侧 10s 节流），
-  // 这里走半屏直装引导（1 分钟节流 + 启动弹窗队列），详见 showPlayPackMissingGuide
-  uni.$on(PLAY_PACK_MISSING_EVENT, showPlayPackMissingGuide)
+  uni.$on(PLUGIN_MISSING_EVENT, showPluginMissingGuide)
   uni.$on('qt-first-audio-playing', queueBatteryGuide)
-  // 启动更新发现拿到「可用更新」清单：逐条弹「仅提示」确认框（绝不自动安装），
-  // 用户点「更新」才下载 → 校验 → 替换 → 生效；点「暂不」保留红点进设置页处理。
-  // 走启动弹窗队列（优先级最低）：免责声明/首页全屏弹窗退场后才弹，且与电池
-  // 引导/播放包引导串行——qtConfirm 是单槽弹窗，并发调用会把在展弹窗顶掉
-  uni.$on(SOURCE_UPDATE_FOUND_EVENT, (payload: string) => {
-    enqueueBootModal('source-updates', BOOT_MODAL_PRIORITY_PACK_UPDATE, () => {
-      return promptPackUpdates(offersFromJson(payload))
-    })
+  uni.$on(PLUGIN_UPDATES_EVENT, () => {
+    enqueueBootModal('source-updates', BOOT_MODAL_PRIORITY_PACK_UPDATE, () => promptPluginUpdates())
   })
 })
 
-/**
- * 逐条提示可用更新（仅提示、手动确认；meta 先于 play——数据面先就绪）。
- * 确认后走 applyUpdate（下载 → 头校验 → 替换 → 生效/回滚），结果 toast。
- */
-async function promptPackUpdates(offers: PackUpdateOffer[]): Promise<void> {
-  const sorted = offers
-    .filter((o) => o.kind == 'meta' || o.kind == 'play')
-    .sort((a, b) => (a.kind == 'meta' ? -1 : 1))
-  for (let i = 0; i < sorted.length; i++) {
-    const offer = sorted[i]
+async function promptPluginUpdates(): Promise<void> {
+  for (const offer of pluginUpdates()) {
+    if (!pluginUpdates().some(item => item.sha256 == offer.sha256)) continue
+    const recovery = pluginRevoked(offer.id)
     const confirmed = await qtConfirm({
-      title: '音源包更新',
-      content:
-        offerLabel(offer) +
-        (offer.notes.length > 0 ? '\n' + offer.notes : '') +
-        '\n是否现在下载并更新？',
-      confirmText: '更新',
+      title: (recovery ? '恢复 ' : '更新 ') + offer.name,
+      content: (recovery ? '当前版本已撤销。确认安装官方恢复版本 ' : '版本 ') + offer.version + ' · ' + (offer.permissions.includes('account') ? '联网、按授权访问本平台账号' : '联网') +
+        (offer.notes ? '\n' + offer.notes : ''),
+      confirmText: recovery ? '恢复' : '更新',
       cancelText: '暂不',
     })
-    if (!confirmed) continue
+    if (!confirmed || !pluginUpdates().some(item => item.sha256 == offer.sha256)) continue
     // 用户在确认框弹出后可能已离开当时的前台页面。框架的 uni-showLoading 绑定
     // 「调用时的前台页面」，对已销毁页面调 show/hide 会抛内部空指针
     // （NativeLoading.updateUI index.kt:84）。这里记下确认框弹出时的路由，
@@ -273,13 +253,13 @@ async function promptPackUpdates(offers: PackUpdateOffer[]): Promise<void> {
     const routeAtPrompt = currentTopRoute()
     const token = beginLoading('正在更新…')
     try {
-      const songs = await pickSmokeSongs()
-      const result = await applyUpdate(offer, songs)
+      await installOffer(offer)
       if (routeAtPrompt != currentTopRoute()) continue
-      qtShowToast({ title: result.message, icon: 'none', duration: 3000 })
+      qtShowToast({ title: offer.name + ' 已更新', icon: 'none' })
     } catch (e) {
       // 单条更新链路意外失败不拦住后续 offer：落日志、继续弹下一条
-      logMsgErr('[App] 音源包更新失败: ' + (e != null ? String(e) : 'unknown'))
+      logMsgErr('[App] 插件更新失败: ' + offer.id)
+      if (routeAtPrompt == currentTopRoute()) qtShowToast({ title: '安装失败，请在插件中心重试', icon: 'none' })
     } finally {
       // beginLoading/finishLoading 必须配对：ui-loading 只防页面销毁/跨页错位，
       // 不兜业务异常，漏收口就是永久 loading
@@ -303,40 +283,20 @@ function currentTopRoute(): string {
   return ""
 }
 
-/** 播放包缺失引导的弹窗节流：1 分钟内最多一次（引导是同一件事，重复弹只会打扰） */
-let lastPlayPackGuideAt = 0
-
-function showPlayPackMissingGuide(): void {
-  const now = Date.now()
-  if (now - lastPlayPackGuideAt < 60000) return
-  lastPlayPackGuideAt = now
+const pluginGuideAt = new Map<string, number>()
+function showPluginMissingGuide(platform: string): void {
+  if (!platform || Date.now() - (pluginGuideAt.get(platform) ?? 0) < 60000) return
+  pluginGuideAt.set(platform, Date.now())
   const revision = usePlayerStore().playbackRevision()
-  // 走启动弹窗队列（优先级最高——用户刚点歌失败，必须最先解释）：
-  // 免责声明/首页全屏弹窗退场后才弹，且与电池引导/更新提示串行，不再互顶
-  enqueueBootModal('play-pack-missing', BOOT_MODAL_PRIORITY_PLAY_PACK, () => {
-    return runPlayPackGuide(revision)
+  enqueueBootModal('plugin-missing', BOOT_MODAL_PRIORITY_PLAY_PACK, async () => {
+    if (pluginReady(platform) || revision != usePlayerStore().playbackRevision()) return
+    const result = await openPluginInstallSheet(platform)
+    if (result == PLUGIN_SHEET_INSTALLED && checkInForeground) usePlayerStore().retryAfterPluginInstall(revision)
+    if (result != PLUGIN_SHEET_UNAVAILABLE) return
+    const ok = await qtConfirm({ title: '平台插件未启用', content: '请安装或启用这首歌所属平台的插件。',
+      confirmText: '插件中心', cancelText: '暂不' })
+    if (ok) uni.navigateTo({ url: '/pages/source-pack/index?platform=' + encodeURIComponent(platform) })
   })
-}
-
-/**
- * 播放包缺失引导本体：优先弹半屏直装（拉官方包首装 offer，一键安装，
- * 见 services/pack-install-sheet.ts）；拿不到 offer（离线/无发布/版本被拉黑）
- * 时，退回原来的指路确认框。半屏宿主挂在 qt-page-frame 全站一份
- * （2026-10-27 由首页挪入，此前的首页路由门控已随之移除）。
- */
-async function runPlayPackGuide(revision: number): Promise<void> {
-  const result = await openPackInstallSheet()
-  if (result == PACK_SHEET_INSTALLED && checkInForeground) usePlayerStore().retryAfterPackInstall(revision)
-  // 半屏已承接（装好或用户主动关掉）；unavailable 才需要指路兜底
-  if (result != PACK_SHEET_UNAVAILABLE) return
-  const ok = await qtConfirm({
-    title: '未安装播放音源包',
-    content: '在线播放需要在 设置 → 音源包管理 安装并启用播放音源包。本地音乐播放不受影响。',
-    confirmText: '去安装',
-    cancelText: '暂不',
-  })
-  if (!ok) return
-  uni.navigateTo({ url: '/pages/source-pack/index' })
 }
 
 // 进入前台时发送 show 事件（统计回前台）；已登录时增量拉取收藏变更（多端同步，LIKE_SYNC_DESIGN.md）

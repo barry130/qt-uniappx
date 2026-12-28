@@ -2,6 +2,7 @@
 // facade and real PlayerStore queue/persistence methods. Only Vue/Pinia, owned
 // storage/events/time, source-engine/auth and audio-play resource boundaries are synthetic.
 // No networking, real credentials, native compilation or copied radio implementation.
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -105,7 +106,7 @@ export function environmentFixture(host) {
   Object.assign(registry, { catalog, sources: catalog, ready: true, accountMetaRevision: metaRevision() });
   const sourceBoundary = {
     ...policy, ...host.timers, uni: host.uni, useSourceRegistryStore: () => registry,
-    activeMetaPack: () => state.pack, ensureLocalStateRestored: async () => { if (state.prepareGate) await state.prepareGate.promise; },
+    ...pluginFixture(() => state.pack), ensureLocalStateRestored: async () => { if (state.prepareGate) await state.prepareGate.promise; },
     ensureDataEngine: async () => true, sourceEngineEpoch: () => state.epoch,
     sourceMetaRevision: metaRevision, sourceMetaCurrent: revision => revision === metaRevision(),
     readSourceMetaAuthIdentity: identity, sourceMetaAuthCurrent: identityCurrent,
@@ -130,9 +131,9 @@ export function environmentFixture(host) {
     else if (type === 'logout') { state.loggedIn = false; state.authRevision++; }
     else if (type === 'meta') { state.useMeta = !state.useMeta; state.metaAuthRevision++; }
     else if (type === 'play') state.usePlay = !state.usePlay;
-    else if (type === 'pack') { state.pack = { ...state.pack, updatedAt: state.pack.updatedAt + 1 }; registry.accountMetaRevision = metaRevision(); event = 'qt-source-packs-changed'; }
+    else if (type === 'pack') { state.pack = { ...state.pack, updatedAt: state.pack.updatedAt + 1 }; registry.accountMetaRevision = metaRevision(); event = 'qt-source-plugins-changed'; }
     else if (type === 'policy') { policy.toggleSource('wyy', ['wyy', 'kg', 'qq']); return; }
-    else if (type === 'epoch') { state.epoch += '-next'; registry.accountMetaRevision = metaRevision(); event = 'qt-source-packs-changed'; }
+    else if (type === 'epoch') { state.epoch += '-next'; registry.accountMetaRevision = metaRevision(); event = 'qt-source-plugins-changed'; }
     else throw new Error(`unknown fixture mutation ${type}`);
     if (emit) host.uni.$emit(event);
   }
@@ -182,7 +183,7 @@ export function radioFixture({ choice = { origin: 'account', sourceId: 'wyy' }, 
     loadPreference: () => { throw new Error('account mode must not load app preference'); }, readTaste: () => 'heart', saveTaste: noop, logMsg: noop, logMsgWarn: noop,
     canShowServerRecommend: () => false, canUseServerRecommend: () => false, currentRecommendAccountId: () => '', enabledServerRecommendPlatforms: () => [],
     fetchServerFmBatch: () => { throw new Error('account mode must not fetch server FM'); }, setActivePlayAttribution: noop,
-    SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed', SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: 'qt-source-policy-changed', SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
+    SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed', PLUGINS_CHANGED_EVENT: 'qt-source-plugins-changed', SOURCE_POLICY_CHANGED_EVENT: 'qt-source-policy-changed', SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
   }, 'stores/radio.ts');
   function respond(index, ids, extra = {}) {
     const request = env.requests[index]; assert.ok(request, `owned request ${index} exists`);
@@ -216,7 +217,7 @@ async function nativeRadioFixture({ holdStartDispatch = false } = {}) {
     prepareAccountRecommendationContext: (...args) => native.service.prepareAccountRecommendationContext(...args).then(context => {
       facts.context = context; if (holdStartDispatch) native.state.restoreGate = deferred(); return context;
     }),
-    SOURCE_AUTH_CHANGED_EVENT: native.auth.SOURCE_AUTH_CHANGED_EVENT, SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: native.policy.SOURCE_POLICY_CHANGED_EVENT, SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
+    SOURCE_AUTH_CHANGED_EVENT: native.auth.SOURCE_AUTH_CHANGED_EVENT, PLUGINS_CHANGED_EVENT: 'qt-source-plugins-changed', SOURCE_POLICY_CHANGED_EVENT: native.policy.SOURCE_POLICY_CHANGED_EVENT, SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
   }, 'stores/radio.ts');
   return { native, facts, base, radio: useRadioStore(), calls: () => native.state.calls.filter(entry => entry.name === 'accountFmNext'),
     cleanup: () => useRadioStore().stop(false) };

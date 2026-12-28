@@ -10,7 +10,7 @@ import { QT_JS_PRELUDE } from './prelude.uts'
 import { QT_IOS_BOOTSTRAP } from './bootstrap.uts'
 import type {
   QtJsStart, QtJsStop, QtJsEvaluate, QtJsIsRunning, QtJsLoadBundle,
-  QtJsLoadPlayBundle, QtJsInvoke, QtJsDropOp, QtJsIsHealthy, QtJsDataDir,
+  QtJsInvoke, QtJsDropOp, QtJsIsHealthy, QtJsDataDir,
   QtJsReadTextFile, QtJsWriteTextFile, QtJsAppendTextFile, QtJsRenamePath,
   QtJsExists, QtJsRemove, QtJsMkdirs, QtJsListDir, QtJsReadAssetText,
   QtJsSpikeNativeTimer, QtJsVerifyPackSignature, QtJsStartOptions,
@@ -18,7 +18,7 @@ import type {
   QtJsSpikeTimerCallback, QtJsEngineInfo, QtJsEvalResult, QtJsVoidResult,
 } from '../interface.uts'
 
-const HOST_API_VERSION = 1
+const HOST_API_VERSION = 2
 const ENGINE_NAME = 'webkit-jsc'
 const PAGE_TIMEOUT_MS = 10000
 const EVAL_TIMEOUT_MS = 15000
@@ -458,7 +458,7 @@ export const evaluate: QtJsEvaluate = function (code: string, callback: QtJsEval
   }, (error: string) => deliverEval(callback, false, '', error))
 }
 
-function loadModule(slot: string, code: string, callback: QtJsVoidCallback): void {
+function loadModule(code: string, callback: QtJsVoidCallback): void {
   enqueueOperation((done: () => void) => {
     const error = readyError()
     if (error.length > 0) {
@@ -467,7 +467,7 @@ function loadModule(slot: string, code: string, callback: QtJsVoidCallback): voi
       return
     }
     const generation = gGeneration
-    QtJsEngineNative.provideModule(slot, code, (url: string, nativeError: string) => {
+    QtJsEngineNative.provideModule('plugins', code, (url: string, nativeError: string) => {
       if (generation != gGeneration) return
       if (nativeError.length > 0) {
         done()
@@ -475,8 +475,8 @@ function loadModule(slot: string, code: string, callback: QtJsVoidCallback): voi
         return
       }
       const deadline = Date.now() + LOAD_TIMEOUT_MS
-      const importName = slot == 'meta' ? '__qtImportMeta' : '__qtImportPlay'
-      const statusName = slot == 'meta' ? '__qtMetaLoadStatus' : '__qtPlayLoadStatus'
+      const importName = '__qtImportPlugins'
+      const statusName = '__qtPluginLoadStatus'
       let settled = false
       const finish = (ok: boolean, loadError: string): void => {
         if (settled || generation != gGeneration) return
@@ -489,7 +489,7 @@ function loadModule(slot: string, code: string, callback: QtJsVoidCallback): voi
         if (settled || generation != gGeneration || !gHealthy) return
         if (Date.now() >= deadline) {
           QtJsEngineNative.releaseModule(url)
-          poison('音源包装载超时，音源引擎已隔离')
+          poison('音源插件装载超时，音源引擎已隔离')
           return
         }
         evaluateEnvelope('__qtEnv(function () { return String(globalThis.' + statusName + '); })', (status: string, pollError: string) => {
@@ -511,11 +511,7 @@ function loadModule(slot: string, code: string, callback: QtJsVoidCallback): voi
 }
 
 export const loadBundle: QtJsLoadBundle = function (code: string, callback: QtJsVoidCallback): void {
-  loadModule('meta', code, callback)
-}
-
-export const loadPlayBundle: QtJsLoadPlayBundle = function (code: string, callback: QtJsVoidCallback): void {
-  loadModule('play', code, callback)
+  loadModule(code, callback)
 }
 
 export const invoke: QtJsInvoke = function (name: string, argsJson: string, timeoutMs: number, callback: QtJsEvalCallback): void {
@@ -642,6 +638,13 @@ export const verifyPackSignature: QtJsVerifyPackSignature = function (
   content: string, signatureBase64: string, publicKeyHex: string, callback: QtJsEvalCallback
 ): void {
   QtJsEngineNative.verifyPackSignature(content, signatureBase64, publicKeyHex, (ok: string, value: string, error: string) => {
+    const result: QtJsEvalResult = { ok: ok == '1', value: value, error: error }
+    callback(result)
+  })
+}
+
+export function pluginDigest(content: string, callback: QtJsEvalCallback): void {
+  QtJsEngineNative.pluginDigest(content, (ok: string, value: string, error: string) => {
     const result: QtJsEvalResult = { ok: ok == '1', value: value, error: error }
     callback(result)
   })

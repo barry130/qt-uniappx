@@ -1,3 +1,4 @@
+import { pluginFixture } from './plugin-fixture.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { sourcePolicyFixture } from './source-policy-fixture.mjs';
@@ -8,7 +9,7 @@ const compile=s=>stripTypeScriptTypes(s.replace(/^import[\s\S]*?\bfrom\s*["'][^"
 const storage=new Map(),ref=value=>({value});
 const song=(platform,id='1',name='稻香')=>({id,platform,name,singer:'周杰伦',album:'魔杰座',picUrl:'',duration:220});
 const ctx=vm.createContext({ref,Set,Map,uni:{getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v)},songFromJson:JSON.parse,songToJson:JSON.stringify});
-vm.runInContext(compile(read('services/preferred-source.ts'))+'\nglobalThis.pref={savePreferredSource,preferredSource};',ctx);
+vm.runInContext(compile(read('services/preferred-source.ts'))+'\nglobalThis.pref={savePreferredSource,preferredSource,preferredIdentity,preferredLine,clearPreferredSource};',ctx);
 const a=song('qq'),b=song('wyy'),c=song('kw');
 ctx.pref.savePreferredSource(a,{...b,url:'https://expired',pids:['other']});assert.equal(ctx.pref.preferredSource(a).platform,'wyy');
 assert.equal(ctx.pref.preferredSource(a).url,undefined);assert.equal(ctx.pref.preferredSource(a).pids,undefined);
@@ -120,12 +121,13 @@ assert.equal(localHost.likedSongs[0].url,local.url);
 // Use the actual timeline builder: local file wins, remote cache key follows the preference.
 storage.clear();ctx.pref.savePreferredSource(a,b);
 const itemStart=player.indexOf('  private buildTimelineItem('),itemEnd=player.indexOf('\n  /**',itemStart);
-const timeline=vm.createContext({preferredSource:ctx.pref.preferredSource});
+const timeline=vm.createContext({ ...pluginFixture(), ...ctx.pref, sourcePolicyRevision:()=>1 });
 vm.runInContext(compile('class Timeline {\n'+player.slice(itemStart,itemEnd)+'\n}\nglobalThis.build=Timeline.prototype.buildTimelineItem;'),timeline);
 const timelineHost={mediaIdOf:s=>s.platform+':'+s.id,localPathByMid:new Map(),effQualityOf:s=>s.platform==='wyy'?'128':'320'};
 const remoteItem=timeline.build.call(timelineHost,a);
 assert.equal(remoteItem.mediaId,'qq:1');
-assert.ok(remoteItem.uri.includes('source=wyy%3A1')&&remoteItem.uri.includes('q=128'));
+assert.match(remoteItem.uri, /q=320/);
+assert.equal(new URL(remoteItem.uri).searchParams.get('choice'),ctx.pref.preferredIdentity(a));
 timelineHost.localPathByMid.set('qq:1','file:///music/download.flac');
 timeline.isLocalAudioPath=()=>false;
 assert.equal(timeline.build.call(timelineHost,a).uri,'file:///music/download.flac');
@@ -138,8 +140,13 @@ class Utso{
 }
 const disk=new Map(),engineCalls=[];
 const music=vm.createContext({
-  UTSJSONObject:Utso,preferredSource:ctx.pref.preferredSource,sourcePlayQualityOf:()=> '320',
-  getPlayUrlByEngineResult:async s=>{engineCalls.push(s.platform);return {url:'https://audio/'+s.platform,line:null,actualQuality:'320',size:10,stalled:false};},
+  UTSJSONObject:Utso,...pluginFixture(),...ctx.pref,sourcePlayQualityOf:()=> '320',
+  getPlayUrlByEngineResult:async (s, quality, purpose, preference)=>{
+    assert.equal(s.platform,'qq'); assert.equal(purpose,'play');
+    const id=preference?.get('platform')??s.platform;
+    engineCalls.push(id);
+    return {url:'https://audio/'+id,line:{id:'cross:'+id,platform:id,kind:'cross',name:id,lineId:'line',targetSong:ctx.pref.preferredSource(s)},actualQuality:quality,referer:'',size:10,stalled:false};
+  },
   uni:{getStorageSync:()=>'',setStorageSync:()=>{},$emit:()=>{}},readSongEmbedded:async()=>null,
   readLyricDisk:k=>disk.get(k)??'',writeLyricDisk:(k,v)=>disk.set(k,v),removeLyricDisk:k=>disk.delete(k),
   qtDiag:()=>{},Map,Set,
@@ -148,12 +155,14 @@ Object.assign(music, sourcePolicyFixture(music.uni), { readAggregateSources: () 
 vm.runInContext(compile(read('services/music-api.ts'))+'\nglobalThis.api=musicApi;',music);
 const musicApi=music.api;
 musicApi.urlCacheSet('qq:1:320','https://old-source');
-const resolved=await musicApi.resolvePlayUrl(a,'320','qq:1:320');
-assert.equal(resolved.url,'https://audio/wyy');
-assert.equal((await musicApi.resolvePlayUrl(a,'320','qq:1:320')).url,resolved.url);
+musicApi.normalizeOfficialQuality=(_platform,quality)=>quality;
+musicApi.ensureCrossLyric=async()=>{};
+const resolved=await musicApi.playUrl(a,'320');
+assert.equal(resolved,'https://audio/wyy');
+assert.equal(await musicApi.playUrl(a,'320'),resolved);
 assert.equal(engineCalls.join(','),'wyy');
 ctx.pref.savePreferredSource(a,c);
-assert.equal((await musicApi.resolvePlayUrl(a,'320','qq:1:320')).url,'https://audio/kw');
+assert.equal(await musicApi.playUrl(a,'320'),'https://audio/kw');
 disk.set('qq:1','wrong old lyric');disk.set('qq:1:wbw','wrong old karaoke');
 assert.equal(musicApi.cachedLyric(a),'');
 musicApi.engineInvoke=async()=>new Utso({lyric:'[00:01]chosen lyric',translation:'',wordByWord:'',romanization:''});
@@ -168,10 +177,12 @@ let finishOld;
 music.getPlayUrlByEngineResult=()=>new Promise(resolve=>{finishOld=resolve;});
 musicApi.normalizeOfficialQuality=(_platform,quality)=>quality;
 const racingUrl=musicApi.playUrl(racing,'320');
+while (!finishOld) await new Promise(resolve=>setImmediate(resolve));
 ctx.pref.savePreferredSource(racing,racingPick);
 music.getPlayUrlByEngineResult=async()=>({url:'https://audio/latest',line:null,actualQuality:'320',size:10,stalled:false});
 finishOld({url:'https://audio/late-old',line:null,actualQuality:'320',size:10,stalled:false});
-assert.equal(await racingUrl,'https://audio/latest');
+await assert.rejects(racingUrl,/配置已变化/);
+assert.equal(await musicApi.playUrl(racing,'320'),'https://audio/latest');
 // Persistent preferences are not an evictable URL cache. Exercise a cold-start restore.
 storage.clear();ctx.pref.savePreferredSource(a,b);
 for(let i=0;i<600;i++)ctx.pref.savePreferredSource(song('qq','bulk-'+i),song('wyy','bulk-'+i));

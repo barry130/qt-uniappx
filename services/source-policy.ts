@@ -3,7 +3,7 @@ export type SourcePolicy = { version: number; enabled: string[] | null; order: s
 export const SOURCE_POLICY_KEY = "source.platformPolicy.v1";
 export const SOURCE_POLICY_CHANGED_EVENT = "qt-source-policy-changed";
 export const SOURCE_POLICY_CHANGED_MESSAGE = "音乐源设置已变化，请重试";
-export const SOURCE_POLICY_UPGRADE_MESSAGE = "当前音源包不支持平台总开关，请到音源包管理更新";
+export const SOURCE_POLICY_UPGRADE_MESSAGE = "音乐源设置未生效，请在插件中心检查插件状态";
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 function idsOf(value: any): string[] {
   if (!Array.isArray(value)) throw new Error("音乐源设置格式无效");
@@ -41,7 +41,7 @@ let policy: SourcePolicy = { version: 1, enabled: null, order: [] };
 let loaded = false;
 let revision = 0;
 let error = "";
-/** 音源包平台总开关能力：null=尚未探测，false=当前包不支持（此时一律视为全部平台开启） */
+/** 平台插件平台总开关能力：null=尚未探测，false=当前包不支持（此时一律视为全部平台开启） */
 let capability: boolean | null = null;
 export function setSourcePolicyCapability(supported: boolean | null): void { capability = supported; }
 function load(): void {
@@ -77,7 +77,7 @@ export function sourcePolicyConfigured(): boolean {
 export function sourceEnabled(id: string): boolean {
   load();
   if (id == "local" || id == "podcast") return true;
-  // 当前音源包不支持平台总开关时，旧偏好不再生效：默认全部平台开启。
+  // 当前平台插件不支持平台总开关时，旧偏好不再生效：默认全部平台开启。
   if (capability === false) return true;
   return error.length == 0 && (policy.enabled == null || policy.enabled.indexOf(id) >= 0);
 }

@@ -1,10 +1,5 @@
 /**
- * 音源数据接口（安卓端）。
- *
- * 2026-09-19 起所有音源数据（搜索/歌单/专辑/歌手/榜单/歌词/封面/热词）全部
- * 从音源包（source-bundle.js，安卓侧跑在 WebView 的 V8 里）取，本文件不再保留任何平台 HTTP 实现——解析与模型
- * 映射在这里做，网络与平台逻辑都在 bundle（qt-pc/src/source-scripts，与 PC 同源）。
- * 换源修复只发新音源包，不再发版 APP。
+ * 平台插件通过统一宿主提供数据和播放线路。这里维护移动端的领域模型与缓存。
  *
  * 仍走本端网关的只有账号/收藏/签到/公告/升级等后端接口（AccountApi / banners），
  * 以及纯本地逻辑（播放地址缓存、歌单分享链接解析）。
@@ -13,9 +8,8 @@ import { apiRequest, parseJsonToUtso, resolveUrl } from "./http";
 import { parseAccountFmOptions } from "./fm-options";
 import type { AccountFmOptions } from "./fm-options";
 import { getPlayUrlByEngineResult, invokeSource } from "./source-engine";
-import type { PlayUrlLine } from "./source-engine";
-import { activeMetaPack, ensureLocalStateRestored, localState, packs } from "./source-bundle-fs";
-import type { SourcePackMeta } from "./source-bundle-fs";
+import type { PlayUrlLine, PlayUrlResult } from "./source-engine";
+import { pluginReady, pluginRevision, pluginState, pluginFingerprint, ensureLocalStateRestored, PLUGINS_CHANGED_EVENT } from "./plugin-files";
 import { ttlRead, ttlReadUtso, ttlWrite } from "./ttl-store";
 import { isLoggedIn } from "./auth";
 import { qtDiag } from "./diag";
@@ -27,9 +21,9 @@ import type { AggregateSongBatch } from "./aggregate-merge";
 import { sourcePlayLoginActive, sourceVipTierOf } from "./source-auth";
 import { cachedQualityProfileOf, PROFILE_MODE_OFFICIAL, sourcePlayQualityOf } from "./source-quality";
 import { readSongEmbedded } from "./local-media";
-import { preferredSource } from "./preferred-source";
+import { preferredSource, preferredLine, preferredIdentity } from "./preferred-source";
 import { readLyricDisk, writeLyricDisk, removeLyricDisk, clearLyricDisk } from "./lyric-disk-cache";
-import { sourceEnabled, assertSourceEnabled, orderedSourceIds, sourcePolicyConfigured, sourcePolicyFingerprint,
+import { sourceEnabled, assertSourceEnabled, orderedSourceIds, sourcePolicyFingerprint,
   sourcePolicyRevision, assertSourcePolicyCurrent, SOURCE_POLICY_CHANGED_EVENT } from "./source-policy";
 
 
@@ -37,7 +31,7 @@ import { sourceEnabled, assertSourceEnabled, orderedSourceIds, sourcePolicyConfi
  * URL 是否指向 QMC 加密容器（扩展名判定，不联网）。
  *
  * 与 qt-sources/src/actions/play-guard.ts 的 isEncryptedMediaUrl 同口径，宿主侧
- * 防御性兜底：老音源包会直接给出加密地址（mflac/mgg/qmc/tkm），播放器/下载器
+ * 防御性兜底：老平台插件会直接给出加密地址（mflac/mgg/qmc/tkm），播放器/下载器
  * 拿它当普通音频会静默失败——这里在进播放器/下载器之前拦掉，按内容失败处理
  * （换下一首/不落盘）。新包已在 play-guard 拦截，走不到这里。
  */
@@ -68,7 +62,7 @@ export function isEncryptedMediaUrl(url: string): boolean {
 }
 
 /**
- * 内容失败（音源没这首 / 未装播放包）的异常文案。弱网走另一句「网络较慢，正在重试」。
+ * 内容失败（音源没这首 / 未装平台插件）的异常文案。弱网走另一句「网络较慢，正在重试」。
  *
  * 弱网修复（2026-10-03）的分流约定：player 的取链 catch 用 isContentFailError()
  * 判定 —— 内容失败 → stalled:false（坏歌，走重取/自动切歌路径），
@@ -129,6 +123,19 @@ function isRemotePlayUrl(url: string | null): boolean {
   return lower.indexOf("http://") == 0 || lower.indexOf("https://") == 0;
 }
 
+export type RouteOption = { platform: string; lineId: string; platformName: string; name: string; quality: string };
+
+function playIdentity(song: Song): string {
+  return JSON.stringify([sourcePolicyFingerprint(), pluginRevision(), preferredIdentity(song)]);
+}
+
+function explicitDataOrder(song: Song, entry: string): boolean {
+  const route = pluginState().routes.get(song.platform) as UTSJSONObject | null;
+  const order = route?.get("dataOrder") as UTSJSONObject | null;
+  const disabled = route?.get("disabledData") as string[] | null;
+  return order?.get(entry) != null || (disabled != null && disabled.indexOf(entry) >= 0);
+}
+
 /**
  * 判断歌曲上已有的 url 是否需要重新获取：
  * 空地址、缺少取址时间（如从本地存储恢复的旧数据）或超过 PLAY_URL_TTL 都视为已过期。
@@ -138,21 +145,20 @@ export function isPlayUrlStale(song: Song): boolean {
   const url = song.url;
   if (url == null || url.length == 0) return true;
   if (!isRemotePlayUrl(url)) return false;
-  if (song.platform != "podcast" && (song.urlSourcePolicy != null || sourcePolicyConfigured()) &&
-    song.urlSourcePolicy != sourcePolicyFingerprint()) return true;
+  if (song.platform != "podcast" && song.urlSourcePolicy != playIdentity(song)) return true;
   const at = song.urlFetchedAt;
   if (at == null || at <= 0) return true;
   return Date.now() - at > PLAY_URL_TTL;
 }
 
 /**
- * 音源 id。清单不再内置：由数据包经 `__qtEntries.sourceRegistry()` 动态声明
- * （见 stores/source-registry.ts），新增/下线音源只发新数据包。这里保持 string
+ * 音源 id。清单不再内置：由平台插件经 `__qtEntries.sourceRegistry()` 动态声明
+ * （见 stores/source-registry.ts），新增/下线音源只发新平台插件。这里保持 string
  * 别名是为了让存量代码继续以 Source 语义传递 id。
  */
 export type Source = string;
 /**
- * 数据包注册表里的一个音源（展示名沿用匿名口径，由包声明）。
+ * 平台插件注册表里的一个音源（展示名沿用匿名口径，由包声明）。
  *
  * 后两个字段是包侧的**能力自述**（registry.ts 的 SourceCaps，v3 契约起下发），
  * 宿主不再写死「哪些源能翻页」「哪个源每页最多几条」「下载带哪个 Referer」：
@@ -200,7 +206,7 @@ export type RegistrySource = {
   /** 账号登录能力（v9 起下发；未声明 = 该源不支持账号登录，不显示登录入口） */
   auth?: RegistryAuthCaps;
 };
-/** 数据包注册表里的歌单排序选项（v5 契约；id 原样透传给 recommendations） */
+/** 平台插件注册表里的歌单排序选项（v5 契约；id 原样透传给 recommendations） */
 export type RegistrySort = { id: string; name: string };
 /** 某源的账号登录能力自述（v9 契约）：methods 含 qrcode/cookie，domains 为注入域后缀；
  *  officialQualities（v11）非空 = 登录态下音质选择整体切官方清单（id=官方 level，
@@ -214,14 +220,14 @@ export type RegistryOfficialQuality = { id: string; name: string; min: string };
  *  y.qq.com 的 qm_keyst 必须精确到登录域才读得到），note=展示给用户的一句话说明 */
 export type RegistryWebLogin = { url: string; cookieMarkers: string[]; note: string; captureUrls: string[] };
 export type RegistryAuthCaps = { methods: string[]; domains: string[]; officialQualities?: RegistryOfficialQuality[]; qrHint?: string; webLogin?: RegistryWebLogin; dailyCheckIn?: boolean };
-/** 数据包注册表里的一个音质档位 */
+/** 平台插件注册表里的一个音质档位 */
 export type RegistryQuality = { id: string; name: string };
-/** 数据包注册表（音源清单 + 音质档位；宿主 UI 选项的唯一来源） */
+/** 平台插件注册表（音源清单 + 音质档位；宿主 UI 选项的唯一来源） */
 export type SourceRegistry = { sources: RegistrySource[]; qualities: RegistryQuality[]; sourcePolicyVersion?: number };
 
 function enabledPreferredSource(song: Song): Song | null {
   const preferred = preferredSource(song);
-  return preferred != null && sourceEnabled(preferred.platform) ? preferred : null;
+  return preferred != null && pluginReady(preferred.platform) && sourceEnabled(preferred.platform) ? preferred : null;
 }
 /**
  * 搜索/歌手/专辑类接口的每页条数兜底上限。
@@ -308,9 +314,10 @@ export class MusicApi {
   private urlCacheAt = new Map<string, number>();
   private urlEpoch = 0;
   private urlVersions = new Map<string, number>();
-  private urlTasks = new Map<string, Promise<{ url: string; crossTarget: Song | null }>>();
+  private urlTasks = new Map<string, Promise<PlayUrlResult>>();
+  private activeLyricTargets = new Map<string, Song>();
   /**
-   * 每条播放地址是音源包里**哪条源**取到的（cacheKey 同 urlCache）。
+   * 每条播放地址是平台插件里**哪条源**取到的（cacheKey 同 urlCache）。
    *
    * 与地址同生命周期：地址被缓存 10 分钟、被复用、被作废，这条记录跟着走，
    * 否则管理端「当前播放地址」只能显示最后一次取链的线路，命中缓存时就是错的。
@@ -321,7 +328,7 @@ export class MusicApi {
   private urlSelection = new Map<string, string>();
   private urlCrossTarget = new Map<string, Song>();
   /** Snapshot the resolved source and quality; later preferences cannot relabel the old audio. */
-  private urlPlaybackInfo = new Map<string, { source: Song; quality: string }>();
+  private urlPlaybackInfo = new Map<string, { source: Song; quality: string; referer: string; lineId: string }>();
   /**
    * 每条播放地址的**实测档位**（cacheKey 同 urlCache；空串 = 未测出/老包）。
    *
@@ -335,14 +342,14 @@ export class MusicApi {
   /**
    * 每条播放地址的**实测字节数**（cacheKey 同 urlCache；缺失 = 包没测出来）。
    *
-   * 音源包取链时会用 Range 预检量到文件总字节数（`PlayUrlResult.size`），
+   * 平台插件取链时会用 Range 预检量到文件总字节数（`PlayUrlResult.size`），
    * 播放页的「xxx kbps」就靠它 ÷ 时长算出来（口径同 qt-pc 的
    * `measured_bitrate_kbps`）。**必须跟地址同生命周期**：地址复用 10 分钟、
    * 换包后整表清空，字节数留着就会配到另一条地址上，算出假码率。
    */
   private urlSize = new Map<string, number>();
   /**
-   * 宿主侧 HEAD 探测的去重标记：老音源包不回报 size（null）时，宿主自己用
+   * 宿主侧 HEAD 探测的去重标记：老平台插件不回报 size（null）时，宿主自己用
    * HEAD 量一次 Content-Length 兜底（qt-pc 是引擎侧从流里实测，包没做
    * Range 预检时 uniappx 端只能这么补）。同一条地址只探一次，失败不重试。
    */
@@ -397,7 +404,7 @@ export class MusicApi {
    */
   private registryQualities: RegistryQuality[] = [];
   /**
-   * 清单是否已过期（音源包变更后由 clearPlayUrlCache 置位，成功重取后清位）。
+   * 清单是否已过期（平台插件变更后由 clearPlayUrlCache 置位，成功重取后清位）。
    *
    * 只置位、不清空 registrySources：换包后引擎要重载，重取会有一段空窗，
    * 若那时把清单清成空数组，分页会当场退化成兜底值（每页 50、不发 Referer），
@@ -447,42 +454,19 @@ export class MusicApi {
 
   // ==================== 本地持久缓存（TTL，跨启动） ====================
   // 与上面 60s 内存缓存互补：内存层保「同一次会话里来回切页面」的秒开，
-  // 持久层保「杀进程重进」也不重拉。键里带音源包指纹——换包/升级包即整体失效。
+  // 持久层保「杀进程重进」也不重拉。键里带平台插件指纹——换包/升级包即整体失效。
   private static readonly TTL_1H = 60 * 60 * 1000;
   private static readonly TTL_12H = 12 * 60 * 60 * 1000;
   private static readonly TTL_7D = 7 * 24 * 60 * 60 * 1000;
 
-  /** 音源包指纹（id@versionCode 逗号连接）。不复用 source-update 的
-   *  packsFingerprint 是为了避免与该模块互相 import 形成环；这里只需
-   * 「包集合或版本变化 → 键变化」这一性质，公式内部一致即可。 */
-  private packFp(): string {
-    const list = packs();
-    const parts: string[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const p = list[i] as SourcePackMeta;
-      parts.push(p.id + "@" + p.versionCode.toString());
-    }
-    return parts.join(",") + "|policy:" + sourcePolicyFingerprint();
+  private pluginCacheIdentity(): string {
+    return JSON.stringify([pluginFingerprint(), sourcePolicyFingerprint()]);
   }
-
-  /** 换包/清缓存的进程纪元，不进入跨启动的持久键。 */
   private chartCacheEpoch = 0;
-
-  /** 排行榜持久身份包含两个生效位及全部安装包版本；JSON 编码避免 ID 分隔符碰撞。 */
-  private chartPackIdentity(): string {
-    const state = localState();
-    const parts: string[] = [];
-    for (let i = 0; i < state.packs.length; i++) {
-      const p = state.packs[i] as SourcePackMeta;
-      parts.push(JSON.stringify([p.id, p.versionCode.toString()]));
-    }
-    parts.sort();
-    return JSON.stringify({ activeMetaId: state.activeMetaId, activeId: state.activeId, packs: parts, policy: sourcePolicyFingerprint() });
-  }
 
   /** 页面/loader 与 API 共用的 opaque 身份；调用方先等待本地状态恢复。 */
   chartCacheIdentity(): string {
-    return this.chartPackIdentity() + "|epoch:" + this.chartCacheEpoch.toString();
+    return this.pluginCacheIdentity() + "|epoch:" + this.chartCacheEpoch.toString();
   }
 
   /** 读持久缓存并同步回填内存层（命中持久层时内存层也秒开）；调用方自行 as 收窄 */
@@ -567,12 +551,13 @@ export class MusicApi {
     this.urlSelection.delete(key);
     this.urlCrossTarget.delete(key);
     this.urlPlaybackInfo.delete(key);
+    this.urlSizeProbed.delete(key);
     const at = this.urlCacheKeys.indexOf(key);
     if (at >= 0) this.urlCacheKeys.splice(at, 1);
   }
 
   /**
-   * 清空全部播放地址缓存。音源包生效/回退后调用（方案 §2.4）：整条链路换了一套，
+   * 清空全部播放地址缓存。平台插件生效/回退后调用（方案 §2.4）：整条链路换了一套，
    * 旧地址在 10 分钟 TTL 内仍会被复用，会让人误以为新包没生效。
    *
    * 同时把注册表清单标记为过期：换包后新包声明的 searchPageMax / referer /
@@ -591,11 +576,12 @@ export class MusicApi {
     this.urlSelection.clear();
     this.urlCrossTarget.clear();
     this.urlPlaybackInfo.clear();
+    this.activeLyricTargets.clear();
     this.urlActualQuality = new Map<string, string>();
     this.urlSize = new Map<string, number>();
     this.urlSizeProbed.clear();
     this.urlCacheKeys = [];
-    // 列表短缓存一并清掉：未装数据包期间 engineInvoke 会给空应答，而 latest/
+    // 列表短缓存一并清掉：未装平台插件期间 engineInvoke 会给空应答，而 latest/
     // recommendations 等会把这份空列表 dataSet 进 60s 短缓存；不清的话用户装完包
     // 回到页面重拉，命中的仍是那份空值，表现成「装了包还是空的」。
     this.dataCache = new Map<string, any>();
@@ -609,14 +595,9 @@ export class MusicApi {
    */
   invalidatePlayUrl(song: Song, quality: string = "320"): void {
     if (this.urlVersions.size >= 512) this.clearPlayUrlCache();
-    const base = song.platform + ":" + song.id;
-    const qualities = [quality, this.normalizeOfficialQuality(song.platform, quality)];
-    for (let i = 0; i < qualities.length; i++) {
-      const key = base + ":" + qualities[i];
-      this.urlVersions.set(key, (this.urlVersions.get(key) ?? 0) + 1);
-      this.urlCacheRemove(key);
-      this.urlCacheRemove(base + ":native:" + qualities[i]);
-    }
+    const key = this.playbackKey(song, quality);
+    this.urlVersions.set(key, (this.urlVersions.get(key) ?? 0) + 1);
+    this.urlCacheRemove(key);
   }
 
   /**
@@ -632,14 +613,16 @@ export class MusicApi {
     this.lyricCacheRemove(key + ":wbw");
     this.lyricCacheRemove(key + ":roma");
     this.lyricAsked.delete(key);
+    this.activeLyricTargets.delete(key);
   }
 
   /** 手选播放源有独立的歌词缓存命名空间，重启和 A→B→C 都不会读回旧源的词。 */
   private lyricKeyOf(song: Song): string {
     const key = song.platform + ":" + song.id;
     if (this.pickedLyricOf(song) != null) return key;
-    const preferred = enabledPreferredSource(song);
-    return preferred != null ? key + ":source:" + preferred.platform + ":" + preferred.id : key;
+    const target = this.activeLyricTargets.get(key);
+    const resource = target != null && !explicitDataOrder(song, "lyric") ? key + ":source:" + target.platform + ":" + target.id : key;
+    return song.platform == "local" ? key : resource + ":plugins:" + pluginRevision().toString() + ":" + sourcePolicyFingerprint();
   }
 
   // ==================== 引擎调用与契约映射 ====================
@@ -651,43 +634,21 @@ export class MusicApi {
    * 把应答树重建为 UTSJSONObject；.uts 文件里的 JSON.parse 才会被编译成 UTS.JSON.parse。
    */
   private async engineInvoke(name: string, args: UTSJSONObject): Promise<UTSJSONObject> {
-    const local = ["sourceRegistry", "bundleInfo", "setAuth", "clearAuth", "getSourceQualities", "parseSheet"].indexOf(name) >= 0;
+    const local = ["sourceRegistry", "pluginInfo", "setAuth", "clearAuth", "getSourceQualities", "parseSheet"].indexOf(name) >= 0;
     const policyToken = sourcePolicyRevision();
     const source = args.getString("source");
     if (!local && source != null) {
       if (source == "local") return new UTSJSONObject();
       assertSourceEnabled(source);
     }
-    // 未安装数据包时**根本不发请求**，直接给空应答。
-    //
-    // 为什么必须在这里挡：本方法是全部数据入口（搜索/歌单/榜单/歌手/歌词/封面）
-    // 的唯一咽喉。数据包不内置，未装时 invokeSource 会抛「音源引擎未就绪：未安装
-    // 数据包…」，各页面 catch 后无条件 showToast —— 启动时首页/榜单页自动挂载并
-    // 拉数据，于是「什么都没装」反而先弹一个「加载失败」，用户看到的正是这个。
-    // 抛错本身是引擎侧的设计（调用方要能区分），但调用方不该把「没装包」当成
-    // 「加载失败」：没装就是没有数据面，空列表 + 各页既有空态 + 首页引导才是对的。
-    //
-    // 先 await 本地状态恢复再判定：恢复是异步的，页面 onMounted 完全可能赶在
-    // 预热之前，此时 activeMetaPack() 还是 null —— 直接判定会把「已安装」误判成
-    // 「未安装」，页面拿到空数据后又被指纹去重挡住不再重拉。ensureLocalStateRestored
-    // 是进程内单飞，首次之后只是一个已兑现的 Promise，代价可忽略。
-    //
-    // 只在「确实没有生效中的数据包」时短路：数据包装了但引擎起不来（failure=engine）
-    // 或包文件坏了（invalid）仍照常抛错，那种失败需要让用户看到。
     await ensureLocalStateRestored();
-    if (activeMetaPack() == null) {
-      return new UTSJSONObject();
-    }
+    if (name != "sourceRegistry" && !pluginReady()) return new UTSJSONObject();
     const raw = await invokeSource(name, JSON.stringify([args]));
     if (!local) assertSourcePolicyCurrent(policyToken);
     return parseJsonToUtso(raw);
   }
 
-  /**
-   * 数据包注册表（音源清单 + 音质档位）。调用方：stores/source-registry.ts。
-   * 未装数据包 / 旧版包（无 sourceRegistry 入口）/ 引擎未就绪 → null，
-   * 调用方据此把音源列表置空并引导去设置页安装，本地音乐不受影响。
-   */
+  /** 插件注册表允许空清单。引擎故障才返回 null。 */
   async sourceRegistry(): Promise<SourceRegistry | null> {
     try {
       const response = await this.engineInvoke("sourceRegistry", new UTSJSONObject());
@@ -771,7 +732,7 @@ export class MusicApi {
           if (authMethods != null && authMethods.length > 0) {
             // qrHint（v16 契约）：扫码弹层里展示的「用哪个 App 扫」。QQ 的 ptlogin
             // 通道只认手机QQ的扫一扫（2026-10-25 用户反馈「是让你下载QQ」），
-            // 这一句必须由数据包下发，宿主不硬编码平台文案。
+            // 这一句必须由平台插件下发，宿主不硬编码平台文案。
             src.auth = { methods: authMethods, domains: authDomains != null ? authDomains : [], qrHint: this.strOf(rawAuth.get("qrHint")) };
             src.auth.dailyCheckIn = rawAuth.get("dailyCheckIn") === true;
             // 官方线路档位（v11 契约，{id,name,min} 对象数组低到高）：id=官方
@@ -818,7 +779,6 @@ export class MusicApi {
         if (item == null) continue;
         qualities.push({ id: this.strOf(item.get("id")), name: this.strOf(item.get("name")) });
       }
-      if (sources.length == 0) return null;
       // 只在成功时改写进程内缓存：失败/瞬态空响应不改写，正在跑的分页不会被改成零源
       this.registrySources = sources;
       this.registryQualities = qualities;
@@ -833,7 +793,7 @@ export class MusicApi {
   /**
    * 某音源每页条数上限（搜索/歌手/专辑类接口）。
    *
-   * 数据包声明 `searchPageMax` 时用它，否则 `DEFAULT_SEARCH_PAGE_MAX`。
+   * 平台插件声明 `searchPageMax` 时用它，否则 `DEFAULT_SEARCH_PAGE_MAX`。
    * `local` 永远用兜底值——本地库没有上游翻页概念，不在注册表里。
    */
   searchPageMaxOf(source: Source): number {
@@ -855,7 +815,7 @@ export class MusicApi {
   }
 
   /**
-   * 该音源音频 CDN 要求的 Referer；数据包未声明时返回空串（调用方**不发该头**）。
+   * 该音源音频 CDN 要求的 Referer；平台插件未声明时返回空串（调用方**不发该头**）。
    *
    * 下载落盘绕过数据面直接向 CDN 取字节，拿不到包侧 utils.ts 的 platformHeaders，
    * 原先只能在宿主编一张表、未知源兜底成网易云——那等于冒充别的平台。
@@ -1192,19 +1152,53 @@ export class MusicApi {
     args.set("picUrl", song.picUrl);
     args.set("interval", song.duration != null ? song.duration : 0);
     if (song.musicId != null) args.set("musicId", song.musicId);
+    if (song.version != null) args.set("version", song.version);
+    if (song.isrc != null) args.set("isrc", song.isrc);
+    if (song.durationReliable != null) args.set("durationReliable", song.durationReliable);
     return args;
   }
 
   // ==================== 歌单广场 ====================
 
-  async sourceAvailability(song: Song, quality: string, check: boolean = false): Promise<UTSJSONObject> {
+  async routeOptions(song: Song, quality: string, purpose: string = "play"): Promise<RouteOption[]> {
+    const args = new UTSJSONObject();
+    args.set("platform", song.platform);
+    args.set("quality", this.normalizeOfficialQuality(song.platform, quality));
+    args.set("purpose", purpose);
+    const response = await this.engineInvoke("routeOptions", args);
+    const lines = response.get("lines") as UTSJSONObject[] | null;
+    if (lines == null) return [];
+    return lines.map(line => ({
+      platform: line.getString("platform") ?? "", lineId: line.getString("lineId") ?? "",
+      platformName: line.getString("platformName") ?? "", name: line.getString("name") ?? "", quality: line.getString("quality") ?? ""
+    }));
+  }
+
+  async switchCandidates(song: Song, quality: string, page: number, size: number, target: string): Promise<Song[]> {
+    const args = new UTSJSONObject();
+    args.set("platform", song.platform);
+    args.set("song", this.songArgsOf(song));
+    args.set("quality", this.normalizeOfficialQuality(song.platform, quality));
+    if (target) args.set("target", target);
+    args.set("page", page);
+    args.set("size", size);
+    const response = await this.engineInvoke("switchCandidates", args);
+    const batches = response.get("batches") as UTSJSONObject[] | null;
+    const out: Song[] = [];
+    if (batches == null) return out;
+    for (const batch of batches) {
+      const id = batch.getString("source") ?? "";
+      if (id && (!target || id == target)) out.push(...this.songsOf(batch, id));
+    }
+    return out;
+  }
+
+  async sourceAvailability(song: Song, quality: string, check: boolean = false, preferred: UTSJSONObject | null = null): Promise<UTSJSONObject> {
     const args = this.songArgsOf(song);
     args.set("platform", song.platform);
     args.set("duration", song.duration != null ? song.duration : 0);
-    if (song.version != null) args.set("version", song.version);
-    if (song.isrc != null) args.set("isrc", song.isrc);
-    if (song.durationReliable != null) args.set("durationReliable", song.durationReliable);
     args.set("quality", quality);
+    if (preferred != null) args.set("preferred", preferred);
     args.set("check", check);
     return await this.engineInvoke("sourceAvailability", args);
   }
@@ -1217,7 +1211,7 @@ export class MusicApi {
     // 歌单分类：本地持久缓存 7 天（分类集合基本不变，是最稳定的一份数据）。
     // 读必须走 ttlReadUtso：调用方拿 UTSJSONObject 用 .get 取字段，而普通
     // JSON.parse 读出的是无 .get 的纯对象（真机已踩：item.get is not a function）。
-    const ttlKey = "plcats:v2:" + this.packFp() + ":" + source;
+    const ttlKey = "plcats:v2:" + this.pluginCacheIdentity() + ":" + source;
     const stored = ttlReadUtso(ttlKey, MusicApi.TTL_7D) as UTSJSONObject[] | null;
     if (stored != null && stored.length > 0) return stored;
     const args = new UTSJSONObject();
@@ -1250,7 +1244,7 @@ export class MusicApi {
     return this.dedupe(cacheKey, async (): Promise<Playlist[]> => {
     // 歌单广场列表（含对应 tag/排序的每一页）：本地持久缓存 12 小时。
     // 翻页维度已含在键里（source/category/page/sort 逐页各存一条），互不覆盖。
-    const ttlKey = "rec:" + this.packFp() + ":" + cacheKey;
+    const ttlKey = "rec:" + this.pluginCacheIdentity() + ":" + cacheKey;
     const stored = this.ttlHit(ttlKey, MusicApi.TTL_12H, cacheKey) as Playlist[] | null;
     if (stored != null && stored.length > 0) return stored;
     const args = new UTSJSONObject();
@@ -1282,7 +1276,7 @@ export class MusicApi {
       // 新歌列表：本地持久缓存 12 小时。单次响应 ~400KB，跨运行时搬运要占引擎线程
       // ~1.2s（期间所有点击/渲染排队，真机上就是「宽屏点击卡顿」的主源），且原生层
       // 搬运大字符串有概率踩中 libext_component 的 memcpy 段错误 —— 冷启动能不拉就不拉
-      const ttlKey = "latest:" + this.packFp() + ":" + source + ":" + limit + ":" + offset;
+      const ttlKey = "latest:" + this.pluginCacheIdentity() + ":" + source + ":" + limit + ":" + offset;
       const stored = this.ttlHit(ttlKey, MusicApi.TTL_12H, cacheKey) as Song[] | null;
       if (stored != null && stored.length > 0) return stored;
       const args = new UTSJSONObject();
@@ -1310,7 +1304,7 @@ export class MusicApi {
     const currentSource = sourceName(source);
     if (currentSource == "local" || !sourceEnabled(currentSource)) return [];
     const identity = this.chartCacheIdentity();
-    const ttlKey = "charts:" + this.chartPackIdentity() + ":" + currentSource;
+    const ttlKey = "charts:" + this.pluginCacheIdentity() + ":" + currentSource;
     const cacheKey = "charts:" + identity + ":" + currentSource;
     const flying = this.inflight.get(cacheKey);
     if (!force && flying != null) return flying as Promise<Chart[]>;
@@ -1342,7 +1336,7 @@ export class MusicApi {
 
   /** 四源榜单合并（单源失败 bundle 内跳过） */
   async allCharts(): Promise<Chart[]> {
-    const ttlKey = "allcharts:" + this.packFp();
+    const ttlKey = "allcharts:" + this.pluginCacheIdentity();
     const stored = ttlRead(ttlKey, MusicApi.TTL_12H) as Chart[] | null;
     if (stored != null && stored.length > 0) return stored;
     const response = await this.engineInvoke("allCharts", new UTSJSONObject());
@@ -1384,7 +1378,7 @@ export class MusicApi {
    *
    * 不用 bundle 的 allLatest 入口——它返回的 MusicInfo 不带 platform，合并后无法
    * 区分来源；这里保留逐源调用 + 交错逻辑。音源清单与「哪些源支持 offset 翻页」
-   * 都来自数据包注册表（不再写死四源），顺序即注册表顺序，也是交错节奏。
+   * 都来自平台插件注册表（不再写死四源），顺序即注册表顺序，也是交错节奏。
    */
   async allLatest(limit: number, offset: number): Promise<Song[]> {
     const policyToken = sourcePolicyRevision();
@@ -1557,7 +1551,7 @@ export class MusicApi {
   }
 
   /**
-   * 聚合搜索——跨源合并去重、按相关性排序的单列表（v7 数据包入口 `searchMerged`）。
+   * 聚合搜索——跨源合并去重、按相关性排序的单列表（v7 平台插件入口 `searchMerged`）。
    *
    * 优先走包内合并（唯一真源，服务端排序）；包没有该入口 / 调用抛错时降级为
    * searchAll 拿批次 + mergeAggregateSongs 本地合并（规则与包内逐字一致）。
@@ -1575,7 +1569,7 @@ export class MusicApi {
     preferSource: string
   ): Promise<{ songs: Song[]; full: boolean }> {
     if (sources != null && sources.length == 0) return { songs: [], full: false };
-    if (activeMetaPack() != null) {
+    if (pluginReady()) {
       try {
         const args = new UTSJSONObject();
         args.set("keyword", keyword);
@@ -1730,18 +1724,16 @@ export class MusicApi {
     args.set("id", id);
     const response = await this.engineInvoke("albumDetail", args);
     const detail = response.get("detail") as UTSJSONObject | null;
-    // 空应答有两种来源，必须分开说：未装数据包（engineInvoke 给了空对象，此时
+    // 空应答有两种来源，必须分开说：未装平台插件（engineInvoke 给了空对象，此时
     // 判成「专辑不存在」会把用户引到错误方向——换个专辑试还是打不开）与真的
     // 取不到该专辑。engineInvoke 已 await 过本地状态恢复，这里同步判定是准的。
     if (detail == null) throw new Error(this.detailMissingMessage("专辑"));
     return this.playlistDetailFromContract(detail, s);
   }
 
-  /** 详情入口取不到数据时的文案：未装数据包给指路，其余保持原语义 */
+  /** 详情入口取不到数据时的文案：未装平台插件给指路，其余保持原语义 */
   private detailMissingMessage(what: string): string {
-    if (activeMetaPack() == null) {
-      return `未安装数据包：在线${what}不可用，请在 设置 → 音源包管理 安装`;
-    }
+    if (!pluginReady()) return "请先在插件中心安装相应平台插件，再查看" + what;
     return `${what}不存在`;
   }
 
@@ -1749,7 +1741,7 @@ export class MusicApi {
     await ensureLocalStateRestored();
     const s = chart.platform;
     const identity = this.chartCacheIdentity();
-    const ttlKey = "chartdetail:" + this.chartPackIdentity() + ":" + s + ":" + chart.id;
+    const ttlKey = "chartdetail:" + this.pluginCacheIdentity() + ":" + s + ":" + chart.id;
     const cacheKey = "chartdetail:" + identity + ":" + s + ":" + chart.id;
     const flying = this.inflight.get(cacheKey);
     if (!force && flying != null) return flying as Promise<Song[]>;
@@ -1787,7 +1779,7 @@ export class MusicApi {
    * 支持直接粘贴分享链接（按域名自动识别平台），也支持纯数字 id
    *（此时必须给 fallback 平台，否则无法判断归属）。返回 null 表示无法识别。
    *
-   * 解析的权威实现已**下沉到音源包**（qt-sources/src/actions/sheet-import.ts，
+   * 解析的权威实现已**下沉到平台插件**（qt-sources/src/actions/sheet-import.ts，
    * 入口 `parseSheet`，包侧 27 入口起才有）：此前 PC 的 lib/playlist-link.ts 与本文件
    * 各写一份且已经漂移 —— 安卓这份缺 kg 原生 ID（collection_/gcid_）、缺显式 `?id=`
    * 提取、缺 kg `.html` 还原，且 `?chain=` 查询参数式酷狗短链会被 lastPathSegment
@@ -1846,7 +1838,7 @@ export class MusicApi {
   }
 
   /**
-   * **老包回退路径**：内联的旧解析实现，权威实现已下沉到音源包的 parseSheet 入口
+   * **老包回退路径**：内联的旧解析实现，权威实现已下沉到平台插件的 parseSheet 入口
    * （见上方 parseSheetInput）。只在「拿不到包的答案」时被调用，保持原样不动，
    * 以保证老包环境下解析结果逐 case 与下沉前一致。新逻辑请改包侧，不要在这里加。
    */
@@ -1967,147 +1959,147 @@ export class MusicApi {
 
   // ==================== 播放/歌词/封面地址 ====================
 
-  /**
-   * 获取可播放地址。命中内存缓存时直接返回（缓存有 PLAY_URL_TTL 时效），
-   * 并把「该地址真正的取址时间」写回歌曲对象，供播放器判断 song.url 是否已过期。
-   * 注意用缓存条目自身的时间戳而非当前时间，否则反复命中缓存会把有效期无限延长。
-   */
-  async playUrl(song: Song, quality: string = "320", preferenceRetries: number = 2): Promise<string> {
-    // 播客 / 有声书单集：song.id 就是 RSS 里的 enclosure 直链，不经过音源引擎。
-    // 这类曲目没有对应的音源包（也不该有），走下面那条链路只会报「没有可用的
-    // 音源」；同时跳过歌词预取——播客没有版权歌词，去问引擎是白跑一趟。
+  private selectedRoute(song: Song): UTSJSONObject | null {
+    const target = enabledPreferredSource(song);
+    const lineId = preferredLine(song);
+    if (target == null && (lineId.length == 0 || preferredSource(song) != null)) return null;
+    return this.lineChoice(target?.platform ?? song.platform, lineId, target, false);
+  }
+
+  lineChoice(platform: string, lineId: string, target: Song | null, strict: boolean = true): UTSJSONObject {
+    const value = new UTSJSONObject();
+    value.set("platform", platform);
+    value.set("lineId", lineId);
+    value.set("strict", strict);
+    if (target != null) value.set("targetSong", this.songArgsOf(target));
+    return value;
+  }
+
+  /** 原曲标识贯穿整个请求。借用线路、同录音校验、用途和音质限制统一在插件宿主执行。 */
+  async resolveForPurpose(song: Song, quality: string, purpose: string, choice: UTSJSONObject | null = null,
+    refresh: boolean = false, automatic: boolean = false): Promise<PlayUrlResult> {
+    if (song.platform == "podcast") {
+      return { url: song.id, stalled: false, line: null, size: null, actualQuality: "", resolvedQuality: quality, referer: "" };
+    }
+    await ensureLocalStateRestored();
+    const epoch = this.urlEpoch;
+    const identity = playIdentity(song);
+    const preferred = automatic ? null : choice ?? this.selectedRoute(song);
+    const result = await getPlayUrlByEngineResult(song, this.normalizeOfficialQuality(song.platform, quality), purpose, preferred, refresh);
+    if (epoch != this.urlEpoch || identity != playIdentity(song)) throw new Error("播放配置已变化，请重试");
+    if (result.stalled) throw new Error("网络较慢，正在重试");
+    if (!result.url || isEncryptedMediaUrl(result.url)) throw new Error(CONTENT_FAIL_MESSAGE);
+    return result;
+  }
+
+  private playbackKey(song: Song, quality: string): string {
+    return song.platform + ":" + song.id + ":" + this.normalizeOfficialQuality(song.platform, quality);
+  }
+
+  private selectionKey(song: Song, choice: UTSJSONObject | null): string {
+    return JSON.stringify([playIdentity(song), choice]);
+  }
+
+  // 手选在调用方确认曲目、播放代数和请求序号仍然匹配后，才允许写播放缓存。
+  commitPlayback(song: Song, quality: string, result: PlayUrlResult, choice: UTSJSONObject | null): void {
+    const key = this.playbackKey(song, quality);
+    this.urlVersions.set(key, (this.urlVersions.get(key) ?? 0) + 1);
+    this.rememberPlayback(song, key, result, this.selectionKey(song, choice));
+    this.markPlayback(song, key, choice);
+  }
+
+  private rememberPlayback(song: Song, key: string, result: PlayUrlResult, selection: string): void {
+    this.urlCacheRemove(key);
+    this.urlCacheSet(key, result.url);
+    this.urlSelection.set(key, selection);
+    const actual = result.actualQuality.length > 0 ? result.actualQuality : result.resolvedQuality;
+    this.urlActualQuality.set(key, actual);
+    const crossTarget = this.rememberUrlLine(key, result.line);
+    if (crossTarget != null) this.urlCrossTarget.set(key, crossTarget);
+    this.urlPlaybackInfo.set(key, { source: crossTarget ?? song, quality: actual, referer: result.referer,
+      lineId: result.line?.lineId ?? "" });
+    if (result.size != null && result.size > 0) {
+      this.urlSize.set(key, result.size as number);
+      uni.$emit(MusicApi.URL_SIZE_EVENT, "");
+    } else this.probeUrlSize(key, result.url, result.referer);
+    uni.$emit(MusicApi.PLAY_SOURCE_EVENT, key);
+  }
+
+  private markPlayback(song: Song, key: string, choice: UTSJSONObject | null): void {
+    song.urlFetchedAt = this.urlCacheAt.get(key) ?? Date.now();
+    song.urlSourcePolicy = choice == null ? playIdentity(song) : "once";
+    const lyricKey = song.platform + ":" + song.id;
+    const cross = this.urlCrossTarget.get(key);
+    if (cross != null && !explicitDataOrder(song, "lyric")) {
+      this.activeLyricTargets.set(lyricKey, cross);
+      this.ensureCrossLyric(cross, song).catch(() => {});
+    } else {
+      this.activeLyricTargets.delete(lyricKey);
+      this.prefetchLyric(song);
+    }
+  }
+
+  // 只有完整候选计划一致时，预取的字节才能写入播放器将读取的同一个磁盘键。
+  async warmForPreload(song: Song, quality: string): Promise<boolean> {
+    const epoch = this.urlEpoch;
+    const selection = this.selectionKey(song, null);
+    const key = this.playbackKey(song, quality);
+    const version = this.urlVersions.get(key) ?? 0;
+    const args = new UTSJSONObject();
+    args.set("platform", song.platform);
+    args.set("quality", this.normalizeOfficialQuality(song.platform, quality));
+    const preferred = this.selectedRoute(song);
+    if (preferred != null) args.set("preferred", preferred);
+    args.set("purpose", "preload");
+    const preload = await this.engineInvoke("routePreview", args);
+    args.set("purpose", "play");
+    const play = await this.engineInvoke("routePreview", args);
+    const first = preload.get("lines") as UTSJSONObject[] | null;
+    const second = play.get("lines") as UTSJSONObject[] | null;
+    const compatible = first != null && second != null && first.length > 0 && first.length == second.length &&
+      first.every((item, i) => item.getString("platform") == second[i].getString("platform")
+        && item.getString("lineId") == second[i].getString("lineId") && item.getString("quality") == second[i].getString("quality"));
+    const result = await this.resolveForPurpose(song, quality, "preload");
+    if (!compatible || epoch != this.urlEpoch || selection != this.selectionKey(song, null) ||
+        version != (this.urlVersions.get(key) ?? 0)) return false;
+    if (!this.urlCacheGet(key)) this.rememberPlayback(song, key, result, selection);
+    return this.urlSelection.get(key) == selection;
+  }
+
+  async playUrl(song: Song, quality: string = "320", choice: UTSJSONObject | null = null): Promise<string> {
     if (song.platform == "podcast") {
       song.url = song.id;
       song.urlFetchedAt = Date.now();
       return song.id;
     }
-    const requestedSource = enabledPreferredSource(song) ?? song;
-    const sourceKey = requestedSource.platform + ":" + requestedSource.id;
-    // v11：官方清单生效时旧档名归一到官方 level（存量 player.quality 可能还是
-    // flac/flac24bit），否则请求档不在官方清单里、按最高档起试
-    const effQuality = this.normalizeOfficialQuality(song.platform, quality);
-    const cacheKey = song.platform + ":" + song.id + ":" + effQuality;
-    const resolved = await this.resolvePlayUrl(song, effQuality, cacheKey);
-    const latestSource = enabledPreferredSource(song) ?? song;
-    if (latestSource.platform + ":" + latestSource.id != sourceKey) {
-      if (preferenceRetries <= 0) throw new Error("音源选择已变化，请重新播放");
-      return this.playUrl(song, quality, preferenceRetries - 1);
-    }
-    const url = resolved.url;
-    if (url.length > 0) {
-      const at = this.urlCacheAt.get(cacheKey);
-      const ts = at != null ? at : 0;
-      song.urlFetchedAt = ts > 0 ? ts : Date.now();
-      song.urlSourcePolicy = sourcePolicyFingerprint();
-      // 取到地址就把这首歌的歌词一起取好。默认「URL 哪个源就用哪个源的歌词」
-      // （地址按 song.platform 取）；但跨源兜底命中时 URL 来自目标源（如 kw 救回
-      // wyy 的歌），歌词必须跟随目标源重取，否则配的是原平台的词，很可能对不上。
-      // 缓存键仍用原歌（播放页/桌面歌词读的都是原歌键）。
-      // 目标歌随本次取链结果带回，不经全局字段：取链并发时全局字段会被别的调用清掉
-      const crossTarget = resolved.crossTarget;
-      if (crossTarget != null) {
-        qtDiag(
-          "[QT URL] 跨源命中 → 歌词跟随目标源 " + crossTarget.platform + ":" + crossTarget.id +
-          " 重取（原歌 " + song.platform + ":" + song.id + "，缓存键不变）"
-        );
-        this.ensureCrossLyric(crossTarget, song).catch(() => {});
-      } else {
-        this.prefetchLyric(song);
-      }
-    }
-    return url;
-  }
-
-  private resolvePlayUrl(song: Song, quality: string, cacheKey: string): Promise<{ url: string; crossTarget: Song | null }> {
+    await ensureLocalStateRestored();
+    const key = this.playbackKey(song, quality);
+    const selection = this.selectionKey(song, choice);
     const epoch = this.urlEpoch;
-    const version = this.urlVersions.get(cacheKey) ?? 0;
-    const target = enabledPreferredSource(song) ?? song;
-    const key = JSON.stringify([epoch, version, cacheKey, target.platform, target.id, target.name, target.singer, target.version, target.isrc, target.durationReliable, sourcePlayQualityOf(target.platform, quality)]);
-    const running = this.urlTasks.get(key);
-    if (running != null) return running;
-    const task = this.fetchPlayUrl(song, quality, cacheKey, epoch, version);
-    this.urlTasks.set(key, task);
-    task.then(() => { if (this.urlTasks.get(key) == task) this.urlTasks.delete(key); }, () => { if (this.urlTasks.get(key) == task) this.urlTasks.delete(key); });
-    return task;
-  }
-
-  private async fetchPlayUrl(
-    song: Song,
-    quality: string,
-    cacheKey: string,
-    epoch: number,
-    version: number
-  ): Promise<{ url: string; crossTarget: Song | null }> {
-    const preferred = enabledPreferredSource(song);
-    const target = preferred != null ? preferred : song;
-    const selectedQuality = preferred != null ? sourcePlayQualityOf(target.platform, quality) : quality;
-    const selection = preferred != null ? preferred.platform + ":" + preferred.id + ":" + selectedQuality : "";
-    if ((this.urlSelection.get(cacheKey) ?? "") != selection) this.urlCacheRemove(cacheKey);
-    const cached = this.urlCacheGet(cacheKey);
-    if (cached.length > 0) {
-      // 老音源包污染过的加密缓存：不交付，清掉让下面的取链重新跑（新包已在
-      // play-guard 拦截，正常不会出现；这是升级过渡期的兜底）。
-      if (isEncryptedMediaUrl(cached)) {
-        this.urlCacheRemove(cacheKey);
-      } else {
-        return { url: cached, crossTarget: this.urlCrossTarget.get(cacheKey) ?? null };
-      }
+    const version = this.urlVersions.get(key) ?? 0;
+    const cached = this.urlSelection.get(key) == selection ? this.urlCacheGet(key) : "";
+    if (cached.length > 0 && !isEncryptedMediaUrl(cached)) {
+      this.markPlayback(song, key, choice);
+      return cached;
     }
-    // 取链只走音源引擎：仓库不内置任何音源包（数据包/播放包都由用户在设置页
-    // 从链接或本地文件安装，已装包的更新走 manifest/自管探测）后启动预热装载；
-    // 取不到（未安装/线路全灭/装载失败）就报错，不再回退 TS 原型链——两套实现难维护，
-    // 且原型链会让「链路热更新失效」这类问题被旧实现掩盖（方案 §2.6）。
-    // 失败性质、命中线路与跨源目标歌都随这次调用的返回值带回，不经全局标记：
-    // 取链是并发的，全局标记会被别的调用串味（见 isContentFailError 的说明）。
-    const result = await getPlayUrlByEngineResult(target, selectedQuality);
-    if (epoch != this.urlEpoch || version != (this.urlVersions.get(cacheKey) ?? 0)) throw new Error("播放配置已变化，请重试");
-    const currentTarget = enabledPreferredSource(song) ?? song;
-    if (currentTarget.platform != target.platform || currentTarget.id != target.id) return this.resolvePlayUrl(song, quality, cacheKey);
-    // 加密档兜底：老音源包会直接给出 mflac/mgg/qmc 加密地址（新包已在 play-guard
-    // 拦截），宿主无解密契约——不缓存、按内容失败处理（store 换下一首）。
-    if (isEncryptedMediaUrl(result.url)) {
-      throw new Error(CONTENT_FAIL_MESSAGE);
+    const taskId = JSON.stringify([key, epoch, version, selection, song.name, song.singer, song.album,
+      song.musicId, song.version, song.isrc, song.duration, song.durationReliable]);
+    let task = this.urlTasks.get(taskId);
+    if (task == null) {
+      task = this.resolveForPurpose(song, quality, "play", choice, version > 0);
+      this.urlTasks.set(taskId, task);
     }
-    if (result.url.length > 0) {
-      this.urlCacheSet(cacheKey, result.url);
-      this.urlSelection.set(cacheKey, selection);
-      // 实测档位与地址同生命周期（空串 = 未重标，保持原值不清空）
-      if (result.actualQuality.length > 0) {
-        this.urlActualQuality.set(cacheKey, result.actualQuality);
-      }
-      // 实测字节数同理，只增不清：老包不返回 size（null）时保留上一次测到的值
-      if (result.size != null && result.size > 0) {
-        this.urlSize.set(cacheKey, result.size as number);
-        // 写进表就广播。播放页的 kbps 只在「切歌 / 音质变 / playing 翻真 / 收到本事件」
-        // 这几个时刻重算，而**包内直接回报 size**这条主路径此前一个事件都不发：取链比
-        // playing 翻真晚到（弱网更明显）时那一帧算出 0，之后再没有任何触发点 → 码率行
-        // 永久只剩音质名（用户 m17489「有时后面的 kpbs 会不显示」）。
-        uni.$emit(MusicApi.URL_SIZE_EVENT, "");
-      } else {
-        // 包没量到（老包没实现 Range 预检 / CDN 没回 Content-Range）→ 宿主
-        // HEAD 兜底测一次。异步不阻塞取链，测到就广播（播放页补算 kbps）。
-        this.probeUrlSize(cacheKey, result.url);
-      }
-      // 命中线路与地址一起记：管理端要看「这条地址是音源包里哪条源取到的」，
-      // 而地址会被复用 10 分钟，线路必须跟着地址走
-      const crossTarget = this.rememberUrlLine(cacheKey, result.line);
-      const lyricTarget = crossTarget != null ? crossTarget : preferred;
-      if (lyricTarget != null) this.urlCrossTarget.set(cacheKey, lyricTarget);
-      const audioSource = crossTarget ?? target;
-      this.urlPlaybackInfo.set(cacheKey, {
-        source: audioSource,
-        quality: result.actualQuality.length > 0 ? result.actualQuality : this.clampQualityFor(audioSource.platform, selectedQuality),
-      });
-      uni.$emit(MusicApi.PLAY_SOURCE_EVENT, cacheKey);
-      return { url: result.url, crossTarget: lyricTarget };
+    try {
+      const result = await task;
+      if (epoch != this.urlEpoch || version != (this.urlVersions.get(key) ?? 0) || selection != this.selectionKey(song, choice))
+        throw new Error("播放配置已变化，请重试");
+      if (this.urlSelection.get(key) != selection || this.urlCache.get(key) != result.url)
+        this.rememberPlayback(song, key, result, selection);
+      this.markPlayback(song, key, choice);
+      return result.url;
+    } finally {
+      if (this.urlTasks.get(taskId) == task) this.urlTasks.delete(taskId);
     }
-    // 弱网（整链无响应）与「音源没这首」在此分流（2026-10-03 弱网修复）：
-    // 弱网抛错（store 视作环境问题 → 原地重试、不计熔断），
-    // 内容失败抛「该歌曲暂时无法播放」（store 视作坏歌 → 换下一首）。
-    if (result.stalled) {
-      throw new Error("网络较慢，正在重试");
-    }
-    throw new Error(CONTENT_FAIL_MESSAGE);
   }
 
   /**
@@ -2117,12 +2109,13 @@ export class MusicApi {
   private rememberUrlLine(cacheKey: string, line: PlayUrlLine | null): Song | null {
     if (line == null) return null;
     // 展示成「名称 · 机制 · 线路 id」（名称缺失时不留空档，只拼有的那几段）
-    let text = line.id;
+    let text = line.lineId ?? line.id;
+    if (line.kind == "cross") text = (line.platform ?? "") + " · " + text;
     if (line.kind.length > 0) text = line.kind + " · " + text;
     if (line.name.length > 0) text = line.name + " · " + text;
     this.urlLine.set(cacheKey, text);
     // 管理端弹窗只对 qt_admin 角色可见，排查期留一行日志：弹窗里那条文本就是它，
-    // 非管理员账号（或没登录）也能从日志核对「这条地址走的是音源包里哪条源」
+    // 非管理员账号（或没登录）也能从日志核对「这条地址走的是平台插件里哪条源」
     qtDiag("[QT URL] 命中音源线路 " + text + "（" + cacheKey + "）");
     // 跨源兜底命中（如 kw 救回 wyy 的歌）：把目标歌交回调用方，由它跟着本次地址用
     return line.kind == "cross" && line.targetSong != null ? line.targetSong : null;
@@ -2130,27 +2123,32 @@ export class MusicApi {
 
   /**
    * 某首歌某个音质「最近一次取链命中的音源线路」展示文本（未知返回空串）。
-   * 管理端「当前播放地址」用：显示这条地址是音源包里哪条源取到的。
+   * 管理端「当前播放地址」用：显示这条地址是平台插件里哪条源取到的。
    */
   playUrlLine(song: Song, quality: string = "320"): string {
-    const v = this.urlLine.get(song.platform + ":" + song.id + ":" + quality);
+    const v = this.urlLine.get(this.playbackKey(song, quality));
     return v != null ? v : "";
   }
 
   /** 当前地址实际命中源的 Referer；投屏代理与取链使用同一份注册表声明。 */
   playRefererOf(song: Song, quality: string = "320"): string {
-    return this.refererOf(this.playSourceOf(song, quality).platform as Source);
+    return this.urlPlaybackInfo.get(this.playbackKey(song, quality))?.referer ?? this.refererOf(this.playSourceOf(song, quality).platform as Source);
+  }
+
+  playbackLineId(song: Song, quality: string): string {
+    return this.urlPlaybackInfo.get(this.playbackKey(song, quality))?.lineId ?? "";
   }
 
   /** Playback metadata follows the resolved audio, including saved and cross-source matches. */
   playSourceOf(song: Song, quality: string = "320"): Song {
     const normalized = this.normalizeOfficialQuality(song.platform, quality);
     const key = song.platform + ":" + song.id + ":" + normalized;
-    return this.urlPlaybackInfo.get(key)?.source ?? this.urlCrossTarget.get(key) ?? enabledPreferredSource(song) ?? song;
+    return this.urlPlaybackInfo.get(key)?.source ?? song;
   }
 
-  /** Display fallback for older packages without actualQuality, using the same package quality rules. */
   playQualityOf(song: Song, quality: string = "320"): string {
+    const actual = this.urlPlaybackInfo.get(this.playbackKey(song, quality));
+    if (actual != null && actual.quality.length > 0) return actual.quality;
     const target = this.playSourceOf(song, quality);
     const wanted = target.platform != song.platform || target.id != song.id
       ? sourcePlayQualityOf(target.platform, quality) : quality;
@@ -2161,9 +2159,7 @@ export class MusicApi {
   playbackInfoOf(song: Song, quality: string = "320", url: string = ""): { source: Song; quality: string; size: number } {
     const normalized = this.normalizeOfficialQuality(song.platform, quality);
     let key = song.platform + ":" + song.id + ":" + normalized;
-    const preferred = enabledPreferredSource(song);
     const originalPrefix = song.platform + ":" + song.id + ":";
-    const preferredPrefix = preferred != null ? preferred.platform + ":" + preferred.id + ":" : originalPrefix;
     let resolved = url.length == 0 || this.urlCache.get(key) == url;
     if (!resolved) {
       // UTSJSONObject is not iterable. Scan only the bounded live-key list, not its tombstones.
@@ -2171,7 +2167,7 @@ export class MusicApi {
       for (let i = this.urlCacheKeys.length - 1; i >= 0; i--) {
         const candidate = this.urlCacheKeys[i];
         if (candidate != null && this.urlCache.get(candidate) == url
-          && (candidate.startsWith(originalPrefix) || candidate.startsWith(preferredPrefix))) {
+          && candidate.startsWith(originalPrefix)) {
           key = candidate;
           resolved = true;
           break;
@@ -2179,7 +2175,7 @@ export class MusicApi {
       }
     }
     const info = resolved ? this.urlPlaybackInfo.get(key) : null;
-    const source = info?.source ?? (resolved ? this.urlCrossTarget.get(key) ?? preferred ?? song : preferred ?? song);
+    const source = info?.source ?? song;
     const requested = resolved ? key.substring(key.lastIndexOf(":") + 1) : quality;
     const actual = resolved ? this.urlActualQuality.get(key) ?? "" : "";
     const fallback = source.platform != song.platform || source.id != song.id
@@ -2216,7 +2212,7 @@ export class MusicApi {
    * `kbps = round(字节数 × 8 ÷ 秒数 ÷ 1000)`。**宁可空着，也不写个 0 kbps
    * 冒充「码率极低」** —— 所以字节数、时长任一缺失或算成 0 都返回 0。
    *
-   * 数据来源是音源包取链时的 Range 预检（`PlayUrlResult.size`），不是从
+   * 数据来源是平台插件取链时的 Range 预检（`PlayUrlResult.size`），不是从
    * 流逝的字节里估算：流式播放拿不到 Content-Length 时这个值就是 0，属正常。
    */
   actualBitrateOf(song: Song, quality: string = "320"): number {
@@ -2229,7 +2225,7 @@ export class MusicApi {
   }
 
   /**
-   * 宿主侧字节数兜底探测：老音源包取链不回报 size 时，对已拿到的地址发一个
+   * 宿主侧字节数兜底探测：老平台插件取链不回报 size 时，对已拿到的地址发一个
    * HEAD 请求量 `Content-Length`（对齐 qt-pc 的实测口径；qt-pc 是引擎从流里
    * 量，uniappx 的 UTS 桥拿不到流字节数，只能 HEAD）。
    *
@@ -2240,12 +2236,15 @@ export class MusicApi {
    * - 量到后写进 `urlSize`（与地址同生命周期，随 urlCache 清空一起失效）并
    *   广播 `URL_SIZE_EVENT`，播放页听到就重算当前歌的 kbps。
    */
-  private probeUrlSize(cacheKey: string, url: string): void {
+  private probeUrlSize(cacheKey: string, url: string, referer: string): void {
     if (this.urlSizeProbed.has(cacheKey)) return;
     this.urlSizeProbed.add(cacheKey);
     const epoch = this.urlEpoch;
     const version = this.urlVersions.get(cacheKey) ?? 0;
+    const headers = new UTSJSONObject();
+    if (referer.length > 0) headers.set("Referer", referer);
     uni.request({
+      header: headers,
       url: url,
       method: "HEAD",
       timeout: 8000,
@@ -2371,7 +2370,7 @@ export class MusicApi {
   }
 
   /**
-   * 同步读已缓存的逐字歌词（音源包 `wordByWord`，QRC 行内格式）。
+   * 同步读已缓存的逐字歌词（平台插件 `wordByWord`，QRC 行内格式）。
    * 与 cachedLyric 同款：只在非空时写入，老包没有这个字段时恒为空串 → 走普通 LRC 路径。
    */
   cachedLyricWordByWord(song: Song): string {
@@ -2417,7 +2416,8 @@ export class MusicApi {
     // 缓存键仍是原歌（播放页/桌面歌词都按原歌键读），所以消费方无需知道有手选这回事。
     // 没有手选时 picked == null，行为与改动前逐字一致。
     const picked = this.pickedLyricOf(song);
-    const task = this.fetchLyricFor(picked != null ? picked : enabledPreferredSource(song) ?? song, key, trKey);
+    const target = explicitDataOrder(song, "lyric") ? song : this.activeLyricTargets.get(song.platform + ":" + song.id) ?? song;
+    const task = this.fetchLyricFor(picked ?? target, key, trKey);
     this.lyricInflight.set(key, task);
     try {
       await task;
@@ -2457,7 +2457,7 @@ export class MusicApi {
     }
     let lyric = "";
     let translation = "";
-    // 新字段（音源包 2026-10 起）：逐字（QRC 行内格式）与罗马音（普通 LRC）。
+    // 新字段（平台插件 2026-10 起）：逐字（QRC 行内格式）与罗马音（普通 LRC）。
     // 老包没有这两个字段 → strOf 返回空串 → 不写缓存 → 消费方走原来的普通 LRC 路径。
     let wordByWord = "";
     let romanization = "";
@@ -2515,15 +2515,8 @@ export class MusicApi {
   /**
    * 按「歌名 歌手」列出可供取词的候选歌曲，供播放页在无词时让用户手选。
    *
-   * 为什么不是新增一个「搜歌词」入口：包侧 `search` 入口**不读 type 参数**
-   * （见 services/music-api.ts:860 的注释与 .tmp/live/source-bundle.js 的
-   * `async search(args)`），bundle 里也没有任何「按关键词取词」的接口 ——
-   * 取词只有 `lyric` 入口，且必须给一首具体的歌。所以候选只能是搜索结果，
-   * 选中后再对那首候选走既有 `lyric` 入口（见 adoptLyricFor）。
-   *
-   * 用 allSearch（四源聚合，包侧 allSearchBatches 逐源 try/catch、单源失败跳过）
-   * 而不是逐源 search：一次调用拿全，且与「换源」用的同一份能力，
-   * 不新增任何包侧契约。
+   * 先按关键词搜索，再对选中的候选调用对应插件的 lyric 入口。
+   * allSearch 按平台开关与聚合设置收集搜索结果，允许单个平台缺席。
    *
    * 注意本方法在 services/music-api.ts 里**不能**复用 services/source-switch.ts 的
    * findSourceCandidates：那个文件反过来 import 了本文件的 musicApi，互相 import
@@ -2722,7 +2715,7 @@ export class MusicApi {
    */
   async songCover(song: Song, refresh: boolean = false): Promise<string> {
     const policyToken = sourcePolicyRevision();
-    if (!refresh && song.picUrl != null && song.picUrl.length > 0) return song.picUrl;
+    if (!refresh && !explicitDataOrder(song, "cover") && song.picUrl != null && song.picUrl.length > 0) return song.picUrl;
     // 本地歌曲没有源站主键（id 是本地路径派生出来的），cover 入口拿它去问必空手：
     // 与取词同一口径 —— 按「歌手 歌名」搜索命中，再用命中项取封面
     //（2026-11-03 真机「本地歌没有内嵌封面时也不联网取图」）。
@@ -2739,8 +2732,7 @@ export class MusicApi {
       // 静默：单源 cover 失败继续走关键词兜底
     }
     assertSourcePolicyCurrent(policyToken);
-    // 单源取不到（源站没这张图 / 该源不支持 cover）：退到关键词搜索找同名曲的封面
-    return this.coverByKeyword(song);
+    return explicitDataOrder(song, "cover") ? "" : this.coverByKeyword(song);
   }
 
   /**
@@ -2830,6 +2822,7 @@ export class MusicApi {
 
 export const musicApi = new MusicApi();
 uni.$on(SOURCE_POLICY_CHANGED_EVENT, () => { musicApi.clearPlayUrlCache(); });
+uni.$on(PLUGINS_CHANGED_EVENT, () => { musicApi.clearPlayUrlCache(); });
 
 export class AccountApi {
   login(username: string, password: string): Promise<UTSJSONObject> {

@@ -37,7 +37,7 @@ function installUtsCompilerBoundary(b) {
   for (const [key, type] of [['getString', 'string'], ['getNumber', 'number'], ['getBoolean', 'boolean']]) {
     Object.defineProperty(proto, key, { configurable:true, value(name) { const value = this.get(name); return typeof value === type ? value : null; } });
   }
-  const realms = [['services/source-pack-header.uts', 'parsePackHeader'], ['services/source-engine.uts', 'sourceEngineEpoch']].map(([path, key]) => {
+  const realms = [['services/plugin-files.uts', 'pluginRevision'], ['services/source-engine.uts', 'sourceEngineEpoch']].map(([path, key]) => {
     const exported = b.load(path)[key];
     const json = exported.constructor('return JSON')(), parse = json.parse;
     json.parse = text => http.parseJsonToUtso(text);
@@ -49,13 +49,16 @@ function installUtsCompilerBoundary(b) {
   };
 }
 function installedDataBoundary({ responses = {}, failures = {} } = {}) {
-  const calls = [], files = new Map(), id = 'meta-fixture';
-  const pack = { id, kind:'meta', name:'测试数据包', versionCode:1, versionName:'1.0', updateUrl:'', installedAt:1, updatedAt:1, skipCodes:[] };
-  files.set('/owned-fixture/source-bundle/state.json', JSON.stringify({ schema:3, packs:[pack], activeId:'', activeMetaId:id, lastCheckAt:0 }));
-  files.set('/owned-fixture/source-bundle/install/' + id + '/meta-bundle.js', '/*__QT_PACK__' + JSON.stringify(pack) + '*/\nexport default {};');
+  const calls = [], files = new Map(), id = 'test.platform';
+  const manifest = { apiVersion:2, id, platform:'example', format:'http', name:'测试插件', versionCode:1, versionName:'1',
+    systems:[1101], permissions:['network'], domains:['example.org'], lines:[], data:{search:{url:'https://example.org/search'}} };
+  const bytes = JSON.stringify(manifest), digest = 'a'.repeat(64);
+  const active = { manifest, sha256:digest, size:Buffer.byteLength(bytes) };
+  files.set('/owned-fixture/source-plugins/state.json', JSON.stringify({ schema:4,revision:1,plugins:[{enabled:true,active}],routes:{} }));
+  files.set('/owned-fixture/source-plugins/' + digest + '.qtplugin', bytes);
   const response = (name, args) => {
     if (Object.hasOwn(responses, name)) return responses[name];
-    if (name === 'bundleInfo') return { name:'meta-bundle', hostApiVersion:1, metaRevision:1, sourcePolicyVersion:1 };
+    if (name === 'pluginInfo') return { hostApiVersion:2, sourcePolicyVersion:1 };
     if (name === 'setSourcePolicy') return { ok:true, playSupported:true };
     if (name === 'sourceRegistry') return { sourcePolicyVersion:1, sources:[{ id:'wyy', name:'验证音源', short:'验', color:'#248A58', features:{ playlists:true, charts:true, latest:true }, playlistSorts:[{ id:'hot', name:'热门' }, { id:'new', name:'最新' }] }], qualities:[{ id:'320', name:'标准' }] };
     if (name === 'getSourceQualities') return { source:'wyy', mode:'platform', qualities:[{ id:'320', name:'标准' }] };
@@ -67,9 +70,10 @@ function installedDataBoundary({ responses = {}, failures = {} } = {}) {
     return {};
   };
   const sdk = { dataDir:() => '/owned-fixture',
+    pluginDigest(text, reply) { reply({ ok:true, value:digest + ':' + Buffer.byteLength(text) }); },
     readTextFile(path, reply) { calls.push({ name:'readTextFile', path }); files.has(path) ? reply(true, files.get(path), '') : reply(false, '', 'fixture file absent'); },
     exists:(path, reply) => reply(true, files.has(path) ? '1' : '0', ''),
-    start:(_options, reply) => reply({ engine:'Fixture Native Engine', version:'1', hostApiVersion:1, probe:'native callback' }, null),
+    start:(_options, reply) => reply({ engine:'Fixture Native Engine', version:'1', hostApiVersion:2, probe:'native callback' }, null),
     stop:reply => reply({ ok:true, error:'' }), isRunning:() => true, isHealthy:() => true,
     loadBundle(code, reply) { calls.push({ name:'loadBundle', code }); reply({ ok:true, error:'' }); },
     evaluate:(_code, reply) => reply({ ok:true, value:'null', error:'' }),
@@ -442,7 +446,7 @@ async function playlistsCase() {
   try {
     await b.mount('pages/playlists/index.uvue'); await b.clock.runTimers(1000); await b.flush();
     assert.equal(b.load('stores/source-registry.ts').useSourceRegistryStore().ready, true, 'real source registry is initialized through the real engine/FS services: ' + JSON.stringify({ calls:data.calls, error:b.load('services/source-engine.uts').lastEngineError(), text:b.text() }));
-    assert.equal(data.calls.filter(call => call.name === 'loadBundle').length, 1, 'real engine installs metadata once');
+    assert.equal(data.calls.filter(call => call.name === 'loadBundle').length, 1, 'real engine loads the plugin host once');
     assert.equal(b.byClass('name').length, 7, 'real response contracts pass through music-api into the production list host');
     assert.match(b.text(), /R&B/);
     assert.doesNotMatch(b.text(), /R&amp;B/);
@@ -665,7 +669,11 @@ async function homeLocalMixStyleRefreshCase() {
   const data = installedDataBoundary(), b = await fixture({ width:390, height:844, savedMode:'touch', boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk } });
   try {
     const stats = b.load('stores/listen-stats.ts').useListenStatsStore(); await stats.load();
-    const now = b.clock.now();
+    // Keep this fixture out of the time-dependent 22:00–06:00 listening mix in every timezone.
+    const noon = new Date(b.clock.now());
+    noon.setHours(12, 0, 0, 0);
+    if (noon.getTime() < b.clock.now()) noon.setDate(noon.getDate() + 1);
+    const now = b.clock.advance(noon.getTime() - b.clock.now());
     stats.songs = Array.from({ length:10 }, (_, index) => ({
       song:{ id:'mix-' + index, name:'合辑测试歌' + index, singer:'测试歌手', album:'', picUrl:'https://mix.fixture.invalid/' + index + '.jpg', platform:'wyy', duration:180 },
       count:2, effectiveCount:2, legacyCount:0, seconds:120, completed:1, firstPlayedAt:now - 1000, lastPlayedAt:now - index * 1000,
@@ -703,17 +711,8 @@ async function homeLocalMixStyleRefreshCase() {
 }
 async function homePrewarmSourceCase() {
   for (const width of [390, 1280]) {
-    const data = installedDataBoundary({ responses:{ installPlayPack:{ ok:true } } });
-    const statePath = '/owned-fixture/source-bundle/state.json';
-    const state = JSON.parse(data.files.get(statePath));
-    const play = { id:'play-fixture', kind:'play', name:'测试播放包', versionCode:1, versionName:'1.0', installedAt:1, updatedAt:1, skipCodes:[] };
-    state.packs.push(play); state.activeId = play.id;
-    data.files.set(statePath, JSON.stringify(state));
-    data.files.set('/owned-fixture/source-bundle/install/' + play.id + '/play-bundle.js', 'export default {};');
-    let finishPlay = null;
-    data.sdk.loadPlayBundle = (_code, reply) => { finishPlay = () => reply({ ok:true, error:'' }); };
-    // Hold only native transport receipts. Boot, both package loaders, registry
-    // parsing, Home and its rendered switcher all execute their production code.
+    const data = installedDataBoundary();
+    // Hold the actual unified host at its native acknowledgement, then release the catalog.
     const invoke = data.sdk.invoke, registryReplies = [];
     data.sdk.invoke = (name, args, timeout, reply) => {
       if (name === 'sourceRegistry') registryReplies.push(() => invoke(name, args, timeout, reply));
@@ -725,7 +724,7 @@ async function homePrewarmSourceCase() {
     try {
       prewarming = engine.prewarmSourceEngine();
       await b.mount('pages/home/index.uvue'); await b.clock.runTimers(0); await b.flushMeasurements();
-      assert.equal(typeof finishPlay, 'function', 'startup is still importing the installed playback package');
+      assert.equal(data.calls.filter(c => c.name === 'loadBundle').length, 1, 'one unified host load');
       assert.ok(registryReplies.length > 0, 'real registry request has reached the native boundary');
       for (const reply of registryReplies.splice(0)) reply();
       await b.clock.runTimers(0); await b.flushMeasurements();
@@ -760,19 +759,19 @@ async function homePrewarmSourceCase() {
       assert.equal(homeScroll.props['scroll-top'], 1);
       await b.dispatch(homeScroll, 'scrollend', { scrollTop: 600 });
       assert.equal(b.byClass('qt-back-to-top').length, 0);
-      assert.equal(b.byClass(width === 390 ? 'song-row' : 'wide-song-row').length, 8, 'Home has rendered the real latest-song response while playback import is pending');
+      assert.equal(b.byClass(width === 390 ? 'song-row' : 'wide-song-row').length, 8, 'Home has rendered the real latest-song response after plugin mount');
       assert.ok(b.text().includes('真实契约歌单1') && b.text().includes('真实榜单1'), 'recommendations and charts also arrived');
       const label = () => textOf(walk(b.byClass('switcher')[0]).find(node => hasClass(node, 'qo-label')));
-      assert.equal(label(), '验证音源', 'loaded Home must show the package-provided current source during playback prewarm');
+      assert.equal(label(), '验证音源', 'loaded Home must show the plugin-provided current source during playback prewarm');
       const revision = engine.sourceMetaRevision();
-      assert.equal(engine.sourceMetaCurrent(revision), true, 'the same loaded data package stays current during playback import');
-      assert.equal(engine.engineUsable(), false, 'the overall engine readiness contract still waits for playback import');
+      assert.equal(engine.sourceMetaCurrent(revision), true, 'the same loaded plugin stays current after catalog loading');
+      assert.equal(engine.engineUsable(), true, 'platform discovery and playback share one ready host');
       data.sdk.isHealthy = () => false;
       assert.equal(engine.sourceMetaCurrent(revision), false, 'an unhealthy engine still invalidates the data result');
       data.sdk.isHealthy = () => true; data.sdk.isRunning = () => false;
       assert.equal(engine.sourceMetaCurrent(revision), false, 'a stopped native engine still invalidates the data result');
       data.sdk.isRunning = () => true;
-      finishPlay(); finishPlay = null; await prewarming; await b.clock.runTimers(0);
+      await prewarming; await b.clock.runTimers(0);
       assert.equal(label(), '验证音源', 'finishing playback prewarm preserves the actual source label');
       assert.equal(b.storageWrites.filter(([key]) => key === 'qt-source').length, 0, 'startup preserves the selected source');
       if (width === 390) {
@@ -801,13 +800,13 @@ async function homePrewarmSourceCase() {
       assert.equal(b.action.qtActionSheetState().selectedIndex.value, 0, 'the actual source remains selected in the public sheet');
       await engine.shutdownEngine();
       assert.equal(engine.sourceMetaCurrent(revision), false, 'shutdown invalidates the captured data result');
-      assert.equal(engine.sourceMetaCurrent(engine.sourceMetaRevision()), false, 'a fresh token without a loaded data package is not valid');
+      assert.equal(engine.sourceMetaCurrent(engine.sourceMetaRevision()), false, 'a fresh token without a loaded plugin is not valid');
       assert.equal(await engine.ensureDataEngine(), true);
       assert.equal(engine.sourceMetaCurrent(revision), false, 'reloading the same package does not revive an old engine receipt');
       assert.equal(engine.sourceMetaCurrent(engine.sourceMetaRevision()), true);
     } finally {
       for (const reply of registryReplies.splice(0)) reply();
-      finishPlay?.(); if (prewarming) await prewarming;
+      if (prewarming) await prewarming;
       await b.close();
     }
   }
@@ -818,7 +817,7 @@ async function homeFailureCase() {
   const b = await fixture({ boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk } });
   try {
     await b.mount('pages/home/index.uvue'); await b.clock.runTimers(1000); await b.flushMeasurements();
-    assert.equal(b.load('stores/source-registry.ts').useSourceRegistryStore().ready, true); assert.equal(b.byClass('home-fail').length, 1, 'real native upstream failure reaches original Home retry banner'); assert.equal(textOf(b.byClass('home-fail-text')[0]), '部分内容没加载出来，可能是网络或音源包的问题');
+    assert.equal(b.load('stores/source-registry.ts').useSourceRegistryStore().ready, true); assert.equal(b.byClass('home-fail').length, 1, 'real native upstream failure reaches original Home retry banner'); assert.equal(textOf(b.byClass('home-fail-text')[0]), '部分内容没加载出来，可能是网络或音源插件的问题');
     assert.equal(data.calls.filter(n => n.name === 'recommendations').length, 1); assert.equal(data.calls.filter(n => n.name === 'latest').length, 1); assert.ok(b.byClass('wide-song-row').length > 0 && b.byClass('wide-chart-row').length > 0, 'one failed original data branch leaves the independent arrived latest/charts visible');
     const retry = b.byClass('home-fail-btn')[0]; assert.equal(b.css(retry).height, '56px', 'TV original Home retry uses explicit56px control, not native whole-window rpx'); assert.equal(b.css(retry)['min-width'], '56px');
     for (const cls of ['home-fail-text','home-fail-btn-text']) { assert.equal(b.css(b.byClass(cls)[0])['font-size'], '20px'); assert.equal(b.css(b.byClass(cls)[0])['line-height'], '28px', 'original Home failure copy uses the actual TV font line box'); }
@@ -832,22 +831,39 @@ async function homeFailureCase() {
   console.log('PASS home original partial upstream failure/retry once/cache and explicit TV action');
 }
 async function homeSourceTipCase() {
-  const data = installedDataBoundary(), requests = [], loading = [], b = await fixture({ boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk }, sdkOverrides:{ showLoading:value => loading.push({ action:'show', ...value }), hideLoading:() => loading.push({ action:'hide' }), request(request) { requests.push({ url:request.url, timeout:request.timeout }); request.success?.({ statusCode:200, data:JSON.stringify({ code:200, data:request.url.includes('/source/manifest') ? { schema:1, generatedAt:'fixture', release:null } : [] }) }); } } });
+  const data = installedDataBoundary(), requests = [];
+  data.files.clear();
+  data.files.set('/owned-fixture/source-bundle', 'legacy installation marker');
+  const b = await fixture({ boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk }, sdkOverrides:{
+    request(request) {
+      requests.push(request.url);
+      request.success?.({ statusCode:200, data:JSON.stringify({ code:200, data:[] }) });
+    }
+  } });
   try {
     await b.mount('pages/home/index.uvue'); await b.clock.runTimers(1000); await b.flushMeasurements();
-    assert.equal(b.load('stores/source-update.ts').useSourceUpdateStore().sourceMissing, true, 'original active-meta/no-play-pack boundary renders source installation action');
-    const tip = b.byClass('source-tip')[0]; assert.ok(tip); assert.equal(textOf(b.byClass('source-tip-title')[0]), '安装播放包');
-    assert.equal(textOf(b.byClass('source-tip-desc')[0]), '已经可以找歌，再装播放包就能在线听');
+    const store = b.load('stores/source-update.ts').useSourceUpdateStore();
+    assert.equal(store.missing, true, 'legacy scripts cannot substitute for a plugin');
+    assert.equal(store.migration, true);
+    assert.equal(data.calls.some(call => call.path?.includes('source-bundle/')), false);
+    const tip = b.byClass('source-tip')[0];
+    assert.ok(tip);
+    assert.equal(textOf(b.byClass('source-tip-title')[0]), '选择要迁移的平台');
+    assert.equal(textOf(b.byClass('source-tip-desc')[0]), '账号和歌单已保留，请按平台安装插件');
+    await b.dispatch(b.button('暂不'));
+    await b.flush();
     assert.ok(parseFloat(b.css(tip)['min-height'] ?? '0') >= 56, 'TV original source-tip is an explicit56px public installation action');
     assert.equal(b.css(b.byClass('source-tip-title')[0])['font-size'], '20.7px'); assert.equal(b.css(b.byClass('source-tip-title')[0])['line-height'], '29px', 'TV original source-tip title has the actual same-source font line'); assert.equal(b.css(b.byClass('source-tip-desc')[0])['font-size'], '20px'); assert.equal(b.css(b.byClass('source-tip-desc')[0])['line-height'], '28px');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); assert.equal(b.css(b.byClass('source-tip-title')[0])['line-height'], '38px'); assert.equal(b.css(b.byClass('source-tip-desc')[0])['line-height'], '30px'); b.fonts.useFontScaleStore().setTier('normal'); await b.flush();
     b.tv.qtTvRefreshFocus(); assert.ok(b.tv.qtTvFocus(b.boundary.id(tip))); const before = b.boundary.activations.length, routes = b.routes.length; await remote(b,'ok'); await remote(b,'ok',1); await b.clock.runTimers(0); await b.flush();
-    assert.equal(b.boundary.activations.length - before, 1); for (let batch = 0; batch < 10 && b.routes.length === routes; batch++) await b.flush(); assert.equal(b.routes.length - routes, 1, 'original source-tip settles the public empty-release HTTP outcome: ' + JSON.stringify(requests)); assert.equal(b.routes.at(-1).url, '/pages/source-pack/index', 'original unavailable official offer falls back to the original source-pack route once');
-    assert.equal(requests.filter(n => n.url.includes('/source/manifest')).length, 1, 'one public source-tip activation requests one real manifest'); assert.deepEqual(loading.map(n => n.action), ['show','hide'], 'original loading service pairs the real native SDK receipts');
-    assert.equal(b.load('services/pack-install-sheet.ts').packInstallSheetState().visible.value, false);
+    assert.equal(b.boundary.activations.length - before, 1);
+    assert.equal(b.routes.length - routes, 1, 'one activation opens the platform picker');
+    assert.equal(b.routes.at(-1).url, '/pages/source-pack/index');
+    assert.equal(requests.some(url => url.includes('/source/plugins')), false, 'Home leaves catalog access to the picker');
+    assert.equal(b.load('services/plugin-install-sheet.ts').pluginInstallSheetState().visible.value, false);
     b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(b.css(b.byClass('source-tip')[0])['min-height'], undefined, 'same-mounted touch preserves the original source-tip stylesheet'); for (const cls of ['source-tip-title','source-tip-desc']) assert.equal(b.css(b.byClass(cls)[0])['line-height'], undefined, 'touch returns to original source-tip text CSS');
   } finally { await b.close(); }
-  console.log('PASS home original source-tip real offer fallback/public action once/TV56/touch');
+  console.log('PASS home legacy marker, platform picker and TV / touch navigation');
 }
 async function homeUnreadCase() {
   const center = Array.from({ length:100 }, (_, i) => ({ ...publicNotice, id:800 + i, title:'未读原通知' + (i + 1) })), data = installedDataBoundary(), requests = [];

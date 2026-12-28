@@ -60,7 +60,7 @@ QtSegmented 的选项直接复用 `QtOption kind="segment"`，支持整组 disab
 
 ## 2026-11-28 弹窗高度与滚动
 
-应用自绘弹窗统一以 `qtPopupHeightPx()` 限制**整个面板**不超过可用窗口高度的 60%，标题、正文、按钮、边框及安全区一并计算。普通 QtSheet、确认框、公告、免责声明、更新与数据包引导共用 `qt-popup-scroll`；本地音乐菜单、头像预览、统计详情、本地合辑和播放队列的专用外壳保留原位置与业务行为，也接入相同限制。
+应用自绘弹窗统一以 `qtPopupHeightPx()` 限制**整个面板**不超过可用窗口高度的 60%，标题、正文、按钮、边框及安全区一并计算。普通 QtSheet、确认框、公告、免责声明、更新与平台插件引导共用 `qt-popup-scroll`；本地音乐菜单、头像预览、统计详情、本地合辑和播放队列的专用外壳保留原位置与业务行为，也接入相同限制。
 
 `qt-popup-scroll` 是无业务、无遮罩的内部滚动基础组件，不能取代 QtSheet 的关闭和焦点管理。它给原生 `scroll-view` 明确的 px 高度，并比较内容与实际视口高度，只在溢出时允许滚动和显示滚动条。`initialHeight` 可提供首帧内容估算，`maxHeight` 可进一步缩小预算，`contentKey` 用于异步内容重测，`scrollIntoView` 与 `tvId` 承接选中定位及遥控器文档焦点；`resize(height)` 回传实测内容高度。内边距放在滚动内容内，边框由宿主扣除。
 
@@ -252,7 +252,7 @@ Android 内置输入控件的生命周期兼容放在 `services/native-input-lif
 
 ## 音源平台管理（2026-11-13）
 
-设置入口和窄屏标题统一为“音源平台管理”，继续使用 [原管理页](<../../pages/source-auth/index.uvue>) 的 `/pages/source-auth/index` 路由和 `source-auth` 设置键。页面只有一套平台卡片：拖动右侧手柄调整优先级，点标题展开平台启用、参与聚合搜索、账号登录、meta/play 授权和播放/下载音质。[音源包管理](<../../pages/source-pack/index.uvue>) 只维护安装、更新、包激活和卸载，不重复展示平台开关。默认浏览音源仍独立选择；宽屏保持 rail | 设置总览 | 内容三栏和 `redirectTo`，页面保持 `flow` / `max-width=720`。
+设置入口和窄屏标题统一为“音源平台管理”，继续使用 [原管理页](<../../pages/source-auth/index.uvue>) 的 `/pages/source-auth/index` 路由和 `source-auth` 设置键。页面只有一套平台卡片：拖动右侧手柄调整优先级，点标题展开平台启用、参与聚合搜索、账号登录、meta/play 授权和播放/下载音质。[插件中心](<../../pages/source-pack/index.uvue>) 负责按平台安装、启停、更新、固定、回退和卸载。进入「线路与数据」配置本平台数据能力、按用途和音质排序、跨平台备用线路与借用权限。默认浏览音源仍独立选择；宽屏保持 rail | 设置总览 | 内容三栏和 `redirectTo`，页面保持 `flow` / `max-width=720`。
 
 复用 QtCard / QtSwitch / QtButton，并由通用 [QtReorderList](<components/qt-reorder-list/qt-reorder-list.uvue>) 承载可变高度卡片排序。平台卡片使用无阴影、无描边的表面容器（2026-12-01 起 QtCard 默认不画描边），避免 Android 原生命中问题。手柄与标题/登录动作分离；拖动期间禁止父滚动，松手后一次提交完整目录顺序并等待真实引擎应用，不在每帧触摸时写设置。取消或过期测量不保存，禁用平台仍可排序，遗留账号卡是不可跨越的固定锚点。原 [策略服务](<../../services/source-policy.ts>) 保留不可用 ID 与原 enabled 状态；`enabled=null` 是默认，`enabled=[]` 是在线平台全关，本地音乐和播客不受影响。关闭平台不清除账号、授权或音质，也不开始播放。
 
@@ -295,9 +295,9 @@ Android 内置输入控件的生命周期兼容放在 `services/native-input-lif
 
 宽屏日推把来源控件放到双栏上方，避免塞入 220–272px 的封面侧栏；非分栏仍位于列表首部，私人 FM 共用同一控件。下拉菜单仅列出应用算法和支持的账号来源。点击管理直接跳转账号页面，并作废等待中的菜单打开和选择回执，不改变推荐来源。相关回归源码已同步，未运行测试、构建或设备验收。
 
-账号选项只认当前数据包的严格能力声明（`accountRecommendations[kind] === true`）。2026-11-14 用户裁定对齐桌面四源口径：网易云、QQ、酷狗、咪咕的日推与私人 FM 均可声明启用（音源包侧 QQ 日推 30 首、咪咕日推 60 首与咪咕 FM 已真账号实测；KG FM 为包内只读 login 批次，不提交播放反馈）；酷我、B 站上游无账号协议，继续不出现。旧数据包没有声明或入口时提示更新。使用所选音源当前保存且允许数据授权的本人账号，先等待 meta setAuth 成功 ACK，再读取官方供给；未登录、失效、身份不符、限流或网络错误不会退回公共账号或应用算法。官方日推不补齐/重排，账号 FM 不提交喜欢、跳过、播放进度反馈，“下一首”仅本机切歌。
+账号选项只认当前平台插件的严格能力声明（`accountRecommendations[kind] === true`）。2026-11-14 用户裁定对齐桌面四源口径：网易云、QQ、酷狗、咪咕的日推与私人 FM 均可声明启用。酷我、B 站上游无账号协议，继续不出现。当前版本缺少所需能力时提示检查平台插件更新。使用所选音源当前保存且允许数据授权的本人账号，先等待 meta setAuth 成功 ACK，再读取官方供给；未登录、失效、身份不符、限流或网络错误不会退回公共账号或应用算法。官方日推不补齐/重排，账号 FM 不提交喜欢、跳过、播放进度反馈，“下一首”仅本机切歌。
 
-选择菜单捕获快照和全局请求 ID；账号/选择/包变化、取消和卸载使旧回调失效，不迟到保存或导航，不关闭其他功能的弹层。FM 行点击在 Store 内同步确认实际有序队列归属，并只使用当前队列中的曲目对象；用户删除/改序后立即让位，不等待心跳、不恢复旧快照覆盖用户队列。回归入口为 `check:account-recommendations`、`check:account-daily`、`check:account-radio`、`check:recommendation-source-ui`，并入完整 `npm run check`。本次仅应用层 services/stores/pages/Qt UI 改动，不要求重打原生基座；设备需更新具备账号动作的数据包，再由用户在 HBuilderX 重新运行验证。离线/静态门禁不是 Native 或本人真实 Cookie 验收。
+选择菜单捕获快照和全局请求 ID；账号/选择/插件变化、取消和卸载使旧回调失效，不迟到保存或导航，不关闭其他功能的弹层。FM 行点击在 Store 内同步确认实际有序队列归属，并只使用当前队列中的曲目对象；用户删除/改序后立即让位，不等待心跳、不恢复旧快照覆盖用户队列。回归入口为 `check:account-recommendations`、`check:account-daily`、`check:account-radio`、`check:recommendation-source-ui`，并入完整 `npm run check`。设备验证需要包含插件文件摘要和验签能力的新原生基座，并使用支持账号动作的平台插件。
 
 ## 首页音源选择器
 
@@ -384,7 +384,7 @@ Android 内置输入控件的生命周期兼容放在 `services/native-input-lif
 
 来源与音质面板使用 `QtOption.rowMinHeightPx=44` 与 `labelAlign="center"`，行高下限在原生根节点实现，8px 上下留白放在正文容器内；长名称、说明和大字号可自然撑高。不能给组件外壳简单叠加 `min-height:44px` 与 dense 行上下 padding，否则 Android 实际行高会涨到约 65px。左右两列的分组标题和选项标签都在各自列内居中，视口按相同行高预算，当前来源及音质继续自动露出。
 
-`qt-playback-source-sheet` 是当前播放的业务适配器，复用 QtSheet / QtOption / selection-reveal，不复制通用选择控件。`visible / source / quality / local / podcast / fileText / section` 为输入，输出 `update:visible / source(id) / quality(id)`。名称、启用顺序与音质来自音源包注册表和生效档位清单，账号或包更新会重新计算；无效 ID 不冒充选中。它与改变首页浏览来源的 `qt-source-switcher` 分开：只发出播放动作，由页面搜索所选平台并保存该歌曲的播放来源。
+`qt-playback-source-sheet` 复用 QtSheet / QtOption / selection-reveal。`original` 指向曲目所属平台，`lines` 来自宿主的可选线路，`source` 为 `平台/线路` 或 `auto`。选线与选音质分别发出 `source(id)` 和 `quality(id)`，音质始终按原曲平台计算。页面负责切换、恢复自动选线及保存单曲偏好。账号、策略或插件变化时重新获取可用线路。
 
 播放命中备用来源后，选择原曲所属平台会直接提供已知原曲的检查与播放入口，候选副本清掉备用 URL；原曲不依赖会排除自身 ID 的换源搜索结果。再次切歌或修改配置后，旧面板选择仍会失效。
 
@@ -411,7 +411,7 @@ Android 内置输入控件的生命周期兼容放在 `services/native-input-lif
 
 标签组 `qt-segmented` 的间距由可选 prop `item-gap`（px，默认 0）控制：短标签紧贴时页面显式传值拉开，未传值的既有页面样式不变（见 [`docs/design.md`](docs/design.md) §6.9）。
 
-标签组 `qt-segmented` 的标签数量不定时用可选 prop `scrollable`（默认 false）改成横向滚动：每项按内容自适应宽度，超出部分左右滑动查看；选中项被外部改动（进页面恢复、换包重算）时组件会自己把该标签滚进可视区，不需要页面额外处理（排行榜音源 tag 随数据包增减，见 [`docs/design.md`](docs/design.md) §6.10）。
+标签组 `qt-segmented` 的标签数量不定时用可选 prop `scrollable`（默认 false）改成横向滚动：每项按内容自适应宽度，超出部分左右滑动查看；选中项被外部改动（进页面恢复、更新插件后重算）时组件会自己把该标签滚进可视区，不需要页面额外处理（排行榜音源 tag 随平台插件增减，见 [`docs/design.md`](docs/design.md) §6.10）。
 
 ## 批量选择与批量管理条
 

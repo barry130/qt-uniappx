@@ -189,7 +189,7 @@ async function playerBarCase() {
   } finally { await b.close(); }
 }
 
-async function sourcePackCase() {
+async function pluginCenterCase() {
   const b = await secondaryFixture({ width:1280, height:720 });
   try {
     const reads = [];
@@ -197,13 +197,26 @@ async function sourcePackCase() {
     b.setSdk({ getClipboardData: request => reads.push(request),
       showLoading: options => loading.push(options.title), hideLoading: () => loading.push('closed') });
     await b.mount('pages/source-pack/index.uvue');
-    assert.ok(b.byClass('pack-scroll').some(node => hasClass(node, 'qt-tv-scroll')), 'source management exposes its original readonly scrolling surface to the remote');
-    assert.equal(b.byClass('guide-banner')[0].props['data-qt-tv-id'], 'source-pack:guide'); assert.equal(b.css(b.byClass('guide-banner')[0])['min-height'], '76px');
-    for (const [label,id] of [['从链接安装','install-url'],['从本地文件安装','install-file'],['检查更新','check']]) assert.equal(b.button(label).props['data-qt-tv-id'], 'source-pack:' + id);
-    for (const [cls,line] of [['guide-banner-title','27px'],['guide-banner-tag','26px'],['guide-banner-sub','26px'],['guide-banner-cta-text','26px'],['status-key','26px'],['status-value','26px'],['pack-empty-text','26px'],['check-hint','26px'],['install-hint','26px']]) for (const node of b.byClass(cls)) assert.equal(b.css(node)['line-height'],line,'original source ' + cls + ' actual glyphs reserve native lines');
-    await b.focus(b.byClass('guide-banner')[0]); await b.remote('ok'); assert.deepEqual(b.ownedNativeCalls.filter(call => call.name === 'external').map(call => call.url), [b.load('services/official-site.ts').OFFICIAL_SOURCE_SETUP_URL], 'one original tutorial action still uses its existing system-browser SDK boundary');
+    assert.ok(b.byClass('plugin-scroll').some(node => hasClass(node, 'qt-tv-scroll')), 'plugin center is scrollable with the remote');
+    const guide = b.button('查看插件安装与换源教程');
+    assert.equal(guide.props['data-qt-tv-id'], 'source-pack:guide');
+    for (const [label,id] of [['从链接安装','install-url'],['选择文件','install-file'],['检查更新','check']]) {
+      assert.equal(b.button(label).props['data-qt-tv-id'], 'source-pack:' + id);
+    }
+    assert.equal(b.button('自定义目录').props['data-qt-tv-id'], 'plugin:catalog');
+    const checkNotes = () => {
+      assert.ok(b.byClass('plugin-note').length > 0);
+      for (const node of b.byClass('plugin-note')) {
+        const style = b.css(node);
+        assert.ok(parseFloat(style['font-size']) >= 20);
+        assert.ok(parseFloat(style['line-height']) >= parseFloat(style['font-size']) * 1.25);
+      }
+    };
+    checkNotes();
+    await b.focus(guide); await b.remote('ok');
+    assert.deepEqual(b.ownedNativeCalls.filter(call => call.name === 'external').map(call => call.url), [b.load('services/official-site.ts').OFFICIAL_SOURCE_SETUP_URL]);
     await b.dispatch(b.button('从链接安装'));
-    const input = b.byClass('url-input')[0];
+    const input = b.byClass('plugin-url')[0];
     assert.ok(input, 'the complete original URL sheet renders its real input');
     assert.equal(input.props.focus, false, 'TV opening a URL sheet does not automatically summon the system IME');
     assert.equal(input.props['data-qt-tv-id'], 'source-pack:url', 'source URL retains an explicit semantic native focus identity');
@@ -211,31 +224,30 @@ async function sourcePackCase() {
     assert.equal(reads.length, 0, 'opening the page or URL editor does not read clipboard contents');
     await b.dispatch(b.button('粘贴'));
     assert.equal(reads.length, 1);
-    reads[0].success({ data:' https://fixture.example/pack.js ' }); await b.flush();
-    assert.equal(b.byClass('url-input')[0].props.value, 'https://fixture.example/pack.js');
+    reads[0].success({ data:' https://fixture.example/music.qtplugin ' }); await b.flush();
+    assert.equal(b.byClass('plugin-url')[0].props.value, 'https://fixture.example/music.qtplugin');
     await b.dispatch(b.button('粘贴'));
-    await b.dispatch(input, 'input', { value:'http://fixture.example/pack.js' });
+    await b.dispatch(input, 'input', { value:'http://fixture.example/music.qtplugin' });
     reads[1].success({ data:'https://fixture.example/old.js' }); await b.flush();
     await b.dispatch(b.button('下载并校验'));
-    assert.ok(b.text().includes('只支持 https://'), 'public input and submit retain the real original HTTPS validation');
-    assert.equal(b.css(b.byClass('url-error')[0])['line-height'],'26px');
+    assert.ok(b.text().includes('请输入 HTTPS 直链'), 'rejects HTTP and ignores a late clipboard callback');
+    assert.equal(input.props.value, 'http://fixture.example/music.qtplugin');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush();
-    for (const [cls,line] of [['guide-banner-title','36px'],['guide-banner-tag','26px'],['guide-banner-sub','29px'],['guide-banner-cta-text','29px'],['status-key','33px'],['status-value','33px'],['pack-empty-text','33px'],['check-hint','29px'],['install-hint','29px'],['url-error','29px']]) for (const node of b.byClass(cls)) assert.equal(b.css(node)['line-height'],line,'huge source ' + cls + ' keeps the original copy legible');
+    checkNotes();
     assert.equal(b.ownedNativeCalls.filter(call => call.name === 'pickJsFile').length, 0, 'URL validation does not fabricate local file access');
-    await b.dispatch(b.button('取消')); assert.equal(b.byClass('url-input').length, 0, 'original cancel dismisses the sheet without an installation');
-    await b.dispatch(b.button('从本地文件安装'));
+    await b.dispatch(b.button('取消')); assert.equal(b.byClass('plugin-url').length, 0, 'original cancel dismisses the sheet without an installation');
+    await b.dispatch(b.button('选择文件'));
     assert.equal(b.ownedNativeCalls.filter(call => call.name === 'pickJsFile').length, 1, 'file entry still invokes the real native picker adapter once');
-    assert.deepEqual(loading, ['读取音源包', 'closed']);
+    assert.equal(loading.filter(item => item === 'closed').length * 2, loading.length, 'cancelling the file picker leaves no loading overlay');
     b.tv.qtSetTvMode('touch'); b.setWindow({ windowWidth:375, windowHeight:812 }); await b.flush();
     await b.dispatch(b.button('从链接安装'));
-    assert.equal(b.byClass('url-input')[0].props.focus, true, 'touch preserves original automatic input focus');
+    assert.equal(b.byClass('plugin-url')[0].props.focus, true, 'touch preserves original automatic input focus');
     await b.dispatch(b.button('粘贴'));
     reads[2].success({ data:'unrelated text' }); await b.flush();
-    assert.equal(b.byClass('url-input')[0].props.value, '');
+    assert.equal(b.byClass('plugin-url')[0].props.value, '');
     assert.ok(b.text().includes('剪贴板中没有可用的'));
-    assert.notEqual(b.css(b.byClass('url-input')[0]).height, '56px', 'touch input returns to its original native CSS geometry');
-    assert.equal(b.css(b.byClass('guide-banner')[0])['min-height'],undefined);
-    for (const cls of ['guide-banner-title','guide-banner-tag','guide-banner-sub','guide-banner-cta-text','status-key','status-value','pack-empty-text','check-hint','install-hint']) for (const node of b.byClass(cls)) assert.equal(b.css(node)['line-height'],undefined,'same-mounted touch source ' + cls + ' remains original');
+    assert.notEqual(b.css(b.byClass('plugin-url')[0]).height, '56px', 'touch input returns to its original native CSS geometry');
+    for (const node of b.byClass('plugin-note')) assert.equal(b.css(node)['line-height'], undefined);
     await b.dispatch(b.button('取消'));
   } finally { await b.close(); }
 }
@@ -727,7 +739,7 @@ async function statsCase() {
   finally { await empty.close(); }
 }
 
-const cases = { 'download-settings':downloadSettingsCase, 'player-bar':playerBarCase, 'source-pack':sourcePackCase, dislikes:dislikesCase, user:userCase, cache:cacheCase, logs:logsCase, permissions:permissionsCase, 'share-card':shareCardCase, about:aboutCase, stats:statsCase };
+const cases = { 'download-settings':downloadSettingsCase, 'player-bar':playerBarCase, 'source-pack':pluginCenterCase, dislikes:dislikesCase, user:userCase, cache:cacheCase, logs:logsCase, permissions:permissionsCase, 'share-card':shareCardCase, about:aboutCase, stats:statsCase };
 export { secondaryFixture };
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const selected = process.argv.slice(2);

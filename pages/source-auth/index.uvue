@@ -28,7 +28,7 @@
                 <view class="src-status">
                   <text v-if="!row.orphan && !row.enabled" class="src-tag" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(21, 11)">未启用</text>
                   <text v-if="!row.orphan && row.enabled && !row.aggregate" class="src-tag" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(21, 11)">不参与聚合</text>
-                  <text v-if="row.orphan" class="src-tag" :style="('color:' + theme.skin.danger + ';') + qtFontDual(21, 11)">{{ registry.ready ? '音源包已卸载' : '音源包未就绪' }}</text>
+                  <text v-if="row.orphan" class="src-tag" :style="('color:' + theme.skin.danger + ';') + qtFontDual(21, 11)">{{ registry.ready ? '平台插件已停用或卸载' : '平台插件未就绪' }}</text>
                   <text v-if="row.logged" class="src-tag" :style="('color:' + (row.stale ? theme.skin.danger : theme.skin.textMuted) + ';') + qtFontDual(21, 11)">{{ row.stale ? '凭据已过期' : '已登录' }}</text>
                   <text v-else class="src-tag" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(21, 11)">未登录</text>
                 </view>
@@ -65,13 +65,13 @@
               </scroll-view>
             </view>
             <view v-else class="src-acc" :style="rowBorderStyle">
-              <text class="src-nick" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(23, 13)">该源当前数据包不支持账号登录</text>
+              <text class="src-nick" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(23, 13)">该平台插件不支持账号登录</text>
             </view>
 
             <view class="scope-row platform-toggle-row" :style="rowBorderStyle">
               <view class="scope-main">
                 <text class="scope-key" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)">启用平台</text>
-                <text class="scope-sub" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(23, 13)">{{ row.orphan ? '重新安装音源包后可启用' : row.details }}</text>
+                <text class="scope-sub" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(23, 13)">{{ row.orphan ? '重新启用插件即可使用保留的账号' : row.details }}</text>
               </view>
               <qt-switch :model-value="row.enabled" :disabled="row.orphan || policySaving || platformDragActive" @change="toggleMusicSource(row.id)" />
             </view>
@@ -148,15 +148,15 @@
             </view>
             <view v-else class="scope-row scope-row-last">
               <view class="scope-main">
-                <text class="scope-key" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)">音源包已卸载</text>
-                <text class="scope-sub" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(23, 13)">安装该源的音源包后恢复音质档位设置</text>
+                <text class="scope-key" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14)">平台插件已停用或卸载</text>
+                <text class="scope-sub" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(23, 13)">重新启用该平台插件后可继续设置音质</text>
               </view>
             </view>
           </view>
             </qt-card>
           </template>
         </qt-reorder-list>
-        <text v-if="sourceCards.length > 0" class="policy-note" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12)">设置与凭据只保存在本机，更新音源包会保留。平台开关不会退出账号或改变登录权限。</text>
+        <text v-if="sourceCards.length > 0" class="policy-note" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12)">设置与凭据只保存在本机，更新平台插件会保留。平台开关不会退出账号或改变登录权限。</text>
       </view>
     </scroll-view>
 
@@ -354,6 +354,7 @@ import { useQtTv } from "@/uni_modules/qt-ui/composables/use-qt-tv";
 import { qtTvTokens } from "@/uni_modules/qt-ui/composables/qt-tv-tokens";
 import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
 import { qtShowToast } from "@/services/toast";
+import { pluginRevision } from "@/services/plugin-files";
 import { sourceEnabled, sourcePolicyRevision, orderedSourceIds, toggleSource, moveSource, reorderSources, SOURCE_POLICY_CHANGED_EVENT } from "@/services/source-policy";
 import { applyEngineSourcePolicy, sourcePolicyStatus } from "@/services/source-engine";
 import type { RegistrySource } from "@/services/music-api";
@@ -378,6 +379,9 @@ import {
   authLoginByPhone,
   authLoginByPassword,
   authCheckUser,
+  canUseSourceAccount,
+  sourceAccountExpired,
+  markSourceAccountExpired,
   saveSourceAuthAccount,
   rotateSourceAuthAccount,
   sourceAuthRevision,
@@ -537,7 +541,7 @@ const downloads = useDownloadsStore();
  * 每源一张卡片（对齐 qt-pc 2026-10-25/10-27 版式）：登录、两面登录态开关与
  * 播放/下载音质全部按源独立；卡片默认折叠，点标题行展开，右上角一键全折/全展。
  * 卡片清单 = 注册表全部源（无 auth 的源如 migu 也有卡，只是没有登录行）；
- * 库里还存着凭据但注册表已没有的源补一张「残留卡」（音源包已卸载，只展示
+ * 库里还存着凭据但注册表已没有的源补一张「残留卡」（平台插件已停用或卸载，只展示
  * 账号与退出——否则用户只看到一个内部 id 不知道是什么）。
  */
 type SourceCardRow = {
@@ -637,7 +641,7 @@ const sourceCards = computed((): SourceCardRow[] => {
       aggregate: aggregate == null || aggregate.indexOf(s.id) >= 0,
       details: policyRow != null ? policyRow.details : "搜索、推荐、换源与后台刷新共用",
       logged: entry != null,
-      stale: staleIds.value.indexOf(s.id) >= 0,
+      stale: sourceAccountExpired(s.id) || staleIds.value.indexOf(s.id) >= 0,
       nickname: entry != null ? entry.account.user.nickname : "",
       qr: auth != null && auth.methods.indexOf("qrcode") >= 0,
       cookie: auth != null && auth.methods.indexOf("cookie") >= 0,
@@ -671,9 +675,9 @@ const sourceCards = computed((): SourceCardRow[] => {
       orphan: true,
       enabled: false,
       aggregate: false,
-      details: "音源包已卸载，账号凭据仍保留",
+      details: "平台插件已停用或卸载，账号凭据仍保留",
       logged: true,
-      stale: staleIds.value.indexOf(e.source) >= 0,
+      stale: sourceAccountExpired(e.source) || staleIds.value.indexOf(e.source) >= 0,
       nickname: e.account.user.nickname,
       qr: false,
       cookie: false,
@@ -692,8 +696,8 @@ const sourceCards = computed((): SourceCardRow[] => {
 });
 const authEmptyText = computed((): string => {
   void refreshTick.value;
-  if (!registry.ready) return "注册表尚未就绪：请稍候或到「设置 → 音源包管理」确认已安装数据包。";
-  return "当前数据包没有可用音源，安装数据包后这里会出现各音源的卡片。";
+  if (!registry.ready) return "正在读取平台插件，请稍候。";
+  return "请在插件中心安装并启用支持账号登录的平台插件。";
 });
 
 // ── 同一卡片清单的拖动接线；原生几何与临时预览由共享组件持有 ──
@@ -853,7 +857,7 @@ function showQualitySheet(id: string, name: string, kind: string, network: strin
     ids.unshift(current);
   }
   if (actions.length == 0) {
-    qtShowToast({ title: "该源没有可用音质档位，请先安装/更新音源包", icon: "none" });
+    qtShowToast({ title: "该源没有可用音质档位，请先安装/更新平台插件", icon: "none" });
     return;
   }
   qualitySheetTitle.value = name + " · " + (isPlay ? "播放音质" : "下载音质") + " · " + (network == NETWORK_KIND_WIFI ? "WIFI" : "移动网络");
@@ -938,7 +942,7 @@ const qrHintText = computed((): string => {
   return tv.enabled ? base + "；用手机扫描电视上的二维码，并在手机上确认登录" : base + "；没有第二台设备时点「保存二维码」，再在该 App 的「扫一扫 → 相册」里选这张图确认";
 });
 
-/** 找该源的 qrHint（数据包自述；找不到返回空串，按通用文案） */
+/** 找该源的 qrHint（平台插件自述；找不到返回空串，按通用文案） */
 function qrHintOf(id: string): string {
   const list = registry.catalog;
   for (let i = 0; i < list.length; i++) {
@@ -1566,7 +1570,7 @@ function maybeAutoSync(source: string, name: string): void {
 // ── 网页登录（v17 契约，Android 先行；鸿蒙原生 Cookie 通道未接，不显示入口）──
 function openWebLogin(source: string, name: string): void {
   if (!sourceEnabled(source)) {
-    qtShowToast("该音乐源已关闭，可在音源平台管理中启用后登录");
+    qtShowToast({ title: "该音乐源已关闭，可在音源平台管理中启用后登录", icon: "none" });
     return;
   }
   void name;
@@ -1602,12 +1606,13 @@ function validateAccounts(): void {
   const entries = readSourceAuthEntries();
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
-    if (!sourceEnabled(e.source)) continue;
+    if (!canUseSourceAccount(e.source)) continue;
+    const plugins = pluginRevision();
     const policyToken = sourcePolicyRevision();
     const revision = sourceAuthRevision(e.source);
     authCheckUser(e.source, e.account.cookie, e.account.extrasJson)
       .then((r) => {
-        if (policyToken != sourcePolicyRevision() || !sourceEnabled(e.source)) return;
+        if (policyToken != sourcePolicyRevision() || plugins != pluginRevision() || !canUseSourceAccount(e.source)) return;
         if (!sourceAuthAccountMatches(e.source, e.account, revision)) return;
         // 包侧轮换出新凭据：连同副键合并落库（引擎内存副本随保存同步注入）
         if (r.ok && r.credential.length > 0) {
@@ -1617,7 +1622,8 @@ function validateAccounts(): void {
             if (saved) refreshTick.value++;
           });
         }
-        if (r.ok && r.user != null) return;
+        if (r.ok) return;
+        void markSourceAccountExpired(e.source, e.account, revision).catch((_) => {});
         if (staleIds.value.indexOf(e.source) < 0) {
           const next = staleIds.value.slice(0);
           next.push(e.source);
@@ -1662,7 +1668,7 @@ onUnload(() => disposeAuthPage());
 // 宽屏设置内嵌页面不一定触发路由 onUnload，Vue 卸载同样必须作废扫码会话。
 onUnmounted(() => disposeAuthPage());
 
-// ── 样式常量（对齐音源包管理页的弹层口径）──
+// ── 样式常量（对齐插件中心页的弹层口径）──
 const rowBorderStyle = computed<string>(() => "border-bottom-color:" + theme.skin.divider + ";");
 const gateBorderStyle = computed<string>(() => "border-color:" + theme.skin.divider + ";");
 const cookieInputStyle = computed<string>(() => "background-color:" + theme.skin.surfaceInset + ";color:" + theme.skin.text + ";border-radius:14rpx;");

@@ -133,7 +133,7 @@ export async function previewPlaylistFollow(pid: string): Promise<FollowPreview>
   const remote = await musicApi.playlist(record.sourceId, record.source);
   assertSourcePolicyCurrent(policyRevision);
   if (epoch != getSessionEpoch()) throw new Error("账号已变化，请重新检查");
-  if (remote.complete != true || remote.name.length == 0) throw new Error("来源未返回完整歌单，本次未修改，请更新数据包或稍后重试");
+  if (remote.complete != true || remote.name.length == 0) throw new Error("来源未返回完整歌单，本次未修改，请更新平台插件或稍后重试");
   const local = usePlayerStore().songsOfPid(pid);
   const localKeys = local.map((s: Song): string => keyOf(s));
   const remoteSongs = uniqueSongs(remote.tracks ?? []);

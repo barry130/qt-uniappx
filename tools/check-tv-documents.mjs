@@ -7,9 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import * as Vue from 'vue';
 import { tvListHostFixture } from './check-tv-list-hosts.mjs';
+import { fixtureEntry, fixtureManifest, pluginDigest, pluginFiles, pluginText } from './tv-plugin-fixture.mjs';
 
 const cases = {};
 const VIRTUAL_HOSTS = {
+  'virtual/plugin-settings.uvue': `<template><qt-page-frame><QtPluginRoutes platform="wyy" @saved="emit('saved')" /></qt-page-frame></template>
+<script setup lang="ts">
+import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
+import QtPluginRoutes from "@/uni_modules/qt-ui/components/qt-plugin-routes/qt-plugin-routes.uvue";
+const emit = defineEmits<{ saved: [] }>();
+</script>`,
   'virtual/card-host.uvue': `<template><qt-page-frame><scroll-view :style="scrollStyle"><QtCard :title="title" :description="description"><view class="fixture-existing-slot"><QtButton label="原有插槽动作" :wrap="true" @click="emit('slot-click')" /></view></QtCard></scroll-view></qt-page-frame></template>
 <script setup lang="ts">
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
@@ -25,24 +32,24 @@ import QtFeedbackCard from "@/uni_modules/qt-ui/components/qt-feedback-card/qt-f
 defineProps<{ title: string; content: string; typeText: string; typeColor: string; statusText: string; statusColor: string; timeText: string; showPublic: boolean; inColumn: boolean }>();
 const emit = defineEmits<{ tap: [] }>();
 </script>`,
-  'virtual/install-host.uvue': `<template><qt-page-frame><QtButton label="打开播放包安装引导" @click="open" /><QtButton label="背景动作" @click="emit('background')" /></qt-page-frame></template>
+  'virtual/install-host.uvue': `<template><qt-page-frame><QtButton label="打开插件安装引导" @click="open" /><QtButton label="背景动作" @click="emit('background')" /></qt-page-frame></template>
 <script setup lang="ts">
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
-import { openPackInstallSheet } from "@/services/pack-install-sheet";
+import { openPluginInstallSheet } from "@/services/plugin-install-sheet";
 const emit = defineEmits<{ settled: [result: string]; background: [] }>();
 function open(): void {
-  void openPackInstallSheet().then((result: string): void => {
+  void openPluginInstallSheet("wyy").then((result: string): void => {
     emit("settled", result);
   });
 }
 </script>`,
-  'virtual/guide-host.uvue': `<template><qt-page-frame><QtButton data-qt-tv-id="fixture-open-guide" label="打开数据包指路" @click="openGuide" /><QtButton data-qt-tv-id="fixture-guide-background" label="背景动作" @click="emit('background')" /><QtMetaPackGuide v-if="!removed" :visible="visible" @go="emit('go')" @dismiss="onDismiss" /></qt-page-frame></template>
+  'virtual/guide-host.uvue': `<template><qt-page-frame><QtButton data-qt-tv-id="fixture-open-guide" label="打开插件指引" @click="openGuide" /><QtButton data-qt-tv-id="fixture-guide-background" label="背景动作" @click="emit('background')" /><QtPluginGuide v-if="!removed" :visible="visible" @go="emit('go')" @dismiss="onDismiss" /></qt-page-frame></template>
 <script setup lang="ts">
 import { ref } from "vue";
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
-import QtMetaPackGuide from "@/uni_modules/qt-ui/components/qt-meta-pack-guide/qt-meta-pack-guide.uvue";
+import QtPluginGuide from "@/uni_modules/qt-ui/components/qt-plugin-guide/qt-plugin-guide.uvue";
 const props = defineProps<{ removeOnDismiss?: boolean }>();
 const emit = defineEmits<{ go: []; dismiss: []; background: [] }>();
 const visible = ref(false);
@@ -107,19 +114,15 @@ export async function documentFixture({ width = 1280, height = 720, savedMode = 
   return { ...b, candidates, collectedRoots, activations, scrolls, highlights, network, nativeCalls };
 }
 
-// SDK callback transport only. Original package header/signature/registry,
-// manifest offer/applyUpdate/rollback and loading/settlement are not replaced.
-export function installNativeBoundary({ installedMeta = true, signReply = null, engineReply = null, fileReply = null } = {}) {
-  const files = new Map(), calls = []; let running = false;
-  const meta = { id:'meta-documents-fixture', kind:'meta', name:'原生契约数据包', versionCode:1, versionName:'1.0', updateUrl:'', installedAt:1, updatedAt:1, skipCodes:[] };
-  if (installedMeta) {
-    files.set('/owned-documents/source-bundle/state.json', JSON.stringify({ schema:3, packs:[meta], activeId:'', activeMetaId:meta.id, lastCheckAt:0 }));
-    files.set('/owned-documents/source-bundle/install/' + meta.id + '/meta-bundle.js', '/*__QT_PACK__' + JSON.stringify(meta) + '*/\nexport default {};');
-  }
+// The SDK callbacks supply storage, native signature results and the engine transport.
+// Actual catalog validation, activation, rollback and sheet settlement run in the app.
+export function installNativeBoundary({ platforms = ['wyy','qq','kg'], signReply = null, engineReply = null, fileReply = null } = {}) {
+  const files = pluginFiles('/owned-documents', platforms), calls = [];
+  let running = false;
   const sdk = {
     publicDataDir:() => '', dataDir:() => '/owned-documents', queryPermissionStates:() => [], statLocalFile:() => -1, readEmbeddedTags:() => null,
     isRunning:() => running, isHealthy:() => true,
-    start(options, reply) { running = true; calls.push({ name:'start', options }); reply({ engine:'Native callback fixture', version:'1', hostApiVersion:1, probe:'2' }, null); },
+    start(options, reply) { running = true; calls.push({ name:'start', options }); reply({ engine:'Native callback fixture', version:'1', hostApiVersion:2, probe:'2' }, null); },
     stop(reply) { running = false; calls.push({ name:'stop' }); reply?.({ ok:true, error:'' }); },
     readTextFile(path, reply) { calls.push({ name:'read', path }); files.has(path) ? reply(true, files.get(path), '') : reply(false, '', 'fixture file absent'); },
     writeTextFile(path, value, reply) { calls.push({ name:'write', path, value }); if (fileReply?.('write', path, value, reply) === 'HELD') return; files.set(path, value); reply(true, '', ''); },
@@ -130,7 +133,7 @@ export function installNativeBoundary({ installedMeta = true, signReply = null, 
     renamePath(from, to, reply) { calls.push({ name:'rename', from, to }); if (fileReply?.('rename', from, to, reply) === 'HELD') return; if (!files.has(from)) { reply(false, '', 'fixture file absent'); return; } files.set(to, files.get(from)); files.delete(from); reply(true, '', ''); },
     listDir(_path, reply) { reply(true, '[]', ''); },
     loadBundle(code, reply) { calls.push({ name:'loadBundle', code }); reply({ ok:true, error:'' }); },
-    loadPlayBundle(code, reply) { calls.push({ name:'loadPlayBundle', code }); reply({ ok:true, error:'' }); },
+    pluginDigest,
     evaluate(code, reply) { calls.push({ name:'evaluate', code }); reply({ ok:true, value:'null', error:'' }); },
     verifyPackSignature(content, signature, publicKey, reply) { const call = { name:'signature', content, signature, publicKey }; calls.push(call); if (signReply) signReply(reply, call); else reply({ ok:true, value:'ok', error:'' }); },
     invoke(name, argsJson, timeout, reply) {
@@ -138,7 +141,7 @@ export function installNativeBoundary({ installedMeta = true, signReply = null, 
       const configured = engineReply?.(name, args, reply, call); if (configured === 'HELD') return;
       let value = configured;
       if (value === undefined) {
-        if (name === 'bundleInfo') value = { name:'meta-bundle', hostApiVersion:1, metaRevision:1, sourcePolicyVersion:1 };
+        if (name === 'pluginInfo') value = { hostApiVersion:2, sourcePolicyVersion:1 };
         else if (name === 'sourceRegistry') value = { sourcePolicyVersion:1, sources:[], qualities:[] };
         else if (name === 'setSourcePolicy') value = { ok:true, playSupported:true };
         else value = { ok:true };
@@ -151,21 +154,22 @@ export function installNativeBoundary({ installedMeta = true, signReply = null, 
 
 async function installFixture({ width = 480, height = 360, savedMode = 'tv', tier = 'huge', notes = '原始发布说明'.repeat(80), release = {},
   manifestHandler = null, downloadHandler = null, ...nativeOptions } = {}) {
-  const native = installNativeBoundary(nativeOptions), downloads = [], compilerReceipts = [];
-  const releaseData = { sourceVersionCode:7, sourceVersionName:'7.0', platforms:[], hostApiVersion:1, channel:'stable', notes, publishedAt:'', rollbackTo:0, bad:false, published:true,
-    artifacts:[{ path:'play-bundle.js', version:7, url:'https://owned-artifact.invalid/play.js', packId:'play-official', packVersionCode:7, packVersionName:'7.0' }], ...release };
+  const native = installNativeBoundary({ platforms:[], ...nativeOptions }), downloads = [], compilerReceipts = [];
+  const entry = fixtureEntry(fixtureManifest('wyy'));
+  const releaseData = { ...entry.manifest, sha256:entry.sha256, size:entry.size, notes,
+    url:'https://owned-artifact.invalid/wyy.qtplugin', ...release };
   const b = await documentFixture({ width, height, savedMode, initialStorage:{ 'qt-ui-font-scale':tier }, engineOverrides:native.sdk,
     requestHandler(options) {
-      if (options.url.includes('/source/manifest')) {
+      if (options.url.includes('/source/plugins')) {
         if (manifestHandler) manifestHandler(options, releaseData);
-        else options.success?.({ statusCode:200, data:JSON.stringify({ code:200, data:{ schema:1, generatedAt:'', release:releaseData } }) });
+        else options.success?.({ statusCode:200, data:JSON.stringify({ code:200, data:{ schema:4, hostApiVersion:2, plugins:[releaseData] } }) });
       } else if (options.url.includes('/source/report')) options.success?.({ statusCode:200, data:'{"code":200,"data":null}' });
       else options.fail?.({ errMsg:'owned request not configured' });
     }, sdkOverrides:{ downloadFile:options => { downloads.push(options); if (downloadHandler) downloadHandler(options, native); else options.fail?.({ errMsg:'owned download not configured' }); } } });
   const http = b.load('services/http.ts'), prototype = Object.getPrototypeOf(http.parseJsonToUtso('{}'));
   const accessors = [['getString','string'], ['getNumber','number'], ['getBoolean','boolean']], descriptors = accessors.map(([name]) => [name, Object.getOwnPropertyDescriptor(prototype, name)]);
   for (const [name, type] of accessors) Object.defineProperty(prototype, name, { configurable:true, value(key) { const value = this.get(key); return typeof value === type ? value : null; } });
-  const realms = [['services/source-pack-header.uts','parsePackHeader'], ['services/source-engine.uts','sourceEngineEpoch']].map(([path, name]) => {
+  const realms = [['services/plugin-files.uts','pluginRevision'], ['services/source-engine.uts','sourceEngineEpoch']].map(([path, name]) => {
     const json = b.load(path)[name].constructor('return JSON')(), parse = json.parse;
     json.parse = text => http.parseJsonToUtso(text); return { json, parse };
   });
@@ -238,13 +242,13 @@ cases['feedback-full-template-tap'] = async () => {
 };
 
 cases['install-public-offer-document'] = async () => {
-  const notes = '本次官方播放音源包发布说明：原有线路、格式与故障提示保持完整。'.repeat(45);
+  const notes = '本次平台插件发布说明：原有线路、格式与故障提示保持完整。'.repeat(45);
   const b = await installFixture({ notes, height:240 }), settled = [];
   try {
     await b.mount('virtual/install-host.uvue', { onSettled:result => settled.push(result) });
-    await b.dispatch(b.button('打开播放包安装引导')); await b.flush();
+    await b.dispatch(b.button('打开插件安装引导')); await b.flush();
     assert.ok(b.byClass('qpis-content').length === 1, 'real original global service offer opens original component within production Frame');
-    assert.deepEqual(settled, []); assert.equal(textOf(b.byClass('qpis-info-notes')[0]), notes, 'real parsed manifest notes appear unchanged');
+    assert.deepEqual(settled, []); assert.equal(textOf(b.byClass('qpis-info-notes')[0]), '权限：联网、按授权访问本平台账号。' + notes, 'permissions precede full catalog notes');
     const body = b.byClass('qps-viewport')[0], footer = b.byClass('qs-footer')[0];
     assert.equal(body.tag, 'scroll-view'); assert.ok(classes(body).includes('qt-tv-scroll'), 'TV release notes use the shared native document');
     assert.ok(px(b, body, 'height') > 0 && px(b, b.byClass('qs-panel')[0], 'max-height') <= 240 * 0.6);
@@ -267,59 +271,104 @@ cases['install-public-offer-document'] = async () => {
     assert.deepEqual(b.scrolls.at(-1), ['native:custom:play-install-document','up'], 'remote up also reaches the actual native document SDK');
     assert.equal(b.tv.qtTvFocus('native:custom:play-install-manual'), true); await remote(b, 'ok'); await remote(b, 'ok', 1);
     assert.deepEqual(settled, ['dismissed']); assert.deepEqual(b.routes, [{ action:'navigate', url:'/pages/source-pack/index' }]); assert.equal(b.byClass('qpis-content').length, 0);
-    const manifest = b.network.find(call => call.url.includes('/source/manifest'));
-    assert.ok(manifest.url.includes('platform=1') && manifest.url.includes('hostApiVersion=1') && manifest.url.includes('appVersionCode=1'));
+    const manifest = b.network.find(call => call.url.includes('/source/plugins'));
+    assert.equal(manifest.method, 'GET');
+    assert.equal(manifest.data.get('platform'), 1101);
+    assert.equal(manifest.data.get('hostApiVersion'), 2);
+    assert.equal(manifest.data.get('appVersionCode'), 1);
     for (const name of ['X-App-Ut','X-App-Version','X-Device','X-OS']) assert.ok(manifest.header[name], 'original astral ' + name + ' retained');
     assert.deepEqual(b.runtimeErrors, []); assert.equal(b.warnings.length, 0);
   } finally { await b.close(); }
   assert.deepEqual(b.compilerReceipts, ['exact-uts-json-restored','exact-uts-json-restored','exact-getString-descriptor-restored','exact-getNumber-descriptor-restored','exact-getBoolean-descriptor-restored']);
 };
 
-const playPackText = (overrides = {}, signed = true) => {
-  const header = { kind:'play', id:'play-official', name:'官方播放包', versionCode:7, versionName:'7.0', updateUrl:'', ...overrides };
-  const content = '/*__QT_PACK__' + JSON.stringify(header) + '*/\nexport function __qtPlayPackFactory() { return {}; }\n';
-  return content + (signed ? '/*__QT_SIGN__' + JSON.stringify({ alg:'ed25519', sig:'A'.repeat(86) + '==' }) + '*/' : '');
-};
-const smokeSong = { id:'original-smoke-id', name:'原始候选曲目', singer:'原始歌手', album:'原始专辑', duration:180, picUrl:'' };
-function smokeEngineReply(name) {
-  if (name === 'sourceRegistry') return { sourcePolicyVersion:1, sources:[{ id:'kw', name:'候选源', short:'kw', color:'#777777' }], qualities:[{ id:'128', name:'128K', description:'' }] };
-  if (name === 'search') return { list:[smokeSong] };
-  if (name === 'getPlayUrl') return { url:'https://owned-audio.invalid/smoke.mp3', actualQuality:'128' };
-  if (name === 'verifyPlayable') return { ok:true };
-}
 async function microtasksUntil(b, predicate, label) {
   for (let i = 0; i < 30 && !predicate(); i++) await b.flush();
   assert.ok(predicate(), label);
 }
 
+cases['plugin-route-settings'] = async () => {
+  const lines = ['a','desktop','b'].map(id => ({ id, name:'线路 ' + id, qualities:['128','320'],
+    ...(id === 'desktop' ? { systems:[1103] } : {}) }));
+  const b = await installFixture({
+    platforms:['wyy','qq'].map(platform => fixtureManifest(platform, { lines })),
+    engineReply:name => name === 'defaultRoutes' ? { lines:[] } : undefined,
+  });
+  try {
+    const store = b.load('services/plugin-files.uts');
+    await store.ensureLocalStateRestored();
+    let saved = 0;
+    const open = () => b.mount('virtual/plugin-settings.uvue', { onSaved:() => { saved++; } });
+    const select = async id => {
+      b.tv.qtTvRefreshFocus();
+      assert.equal(b.tv.qtTvFocus('native:custom:plugin:' + id), true, 'TV can focus ' + id);
+      assert.equal(await remote(b, 'ok'), true);
+    };
+    const titles = () => b.byClass('qt-card-title').map(textOf).filter(label => label.startsWith('线路 '));
+    await open();
+    await microtasksUntil(b, () => b.nativeBoundary.calls.some(row => row.name === 'defaultRoutes'), 'load default choices');
+    assert.deepEqual(titles(), ['线路 a','线路 b']);
+    await b.dispatch(b.option('下载'));
+    await b.dispatch(b.option('320'));
+    await b.dispatch(b.button('下移'));
+    assert.deepEqual(titles(), ['线路 b','线路 a']);
+    await b.dispatch(b.option('播放'));
+    assert.deepEqual(titles(), ['线路 a','线路 b']);
+    await select('section:fallback');
+    await select('fallback:qq/b');
+    await select('section:data');
+    const field = b.byClass('pr-toggle').find(row => textOf(row).includes('歌曲搜索'));
+    await b.dispatch(walk(field).find(node => classes(node).includes('qsw')));
+    assert.equal(store.pluginRevision(), 1, 'editing leaves the active host alone');
+    await b.dispatch(b.button('保存'));
+    await microtasksUntil(b, () => saved === 1, 'save commits and verifies the selected plugin');
+    const disk = JSON.parse(b.nativeBoundary.files.get('/owned-documents/source-plugins/state.json'));
+    assert.deepEqual(disk.routes.wyy.byPurpose, { 'download:320':['b','desktop','a'] });
+    assert.deepEqual(disk.routes.wyy.fallback, [{ platform:'qq', lineId:'b' }]);
+    assert.deepEqual(disk.routes.wyy.disabledData, ['search']);
+    assert.equal(disk.routes.qq, undefined);
+    await open();
+    await b.dispatch(b.option('下载'));
+    await b.dispatch(b.option('320'));
+    assert.deepEqual(titles(), ['线路 b','线路 a']);
+    await select('section:fallback');
+    assert.equal(b.byClass('pr-entry').length, 2);
+    assert.ok(textOf(b.byClass('pr-entry')[0]).includes('qq · 线路 b'));
+    assert.deepEqual(b.runtimeErrors, []);
+    assert.deepEqual(b.warnings, []);
+  } finally { await b.close(); }
+};
+
 cases['install-public-busy-success'] = async () => {
   let pendingDownload = null, background = 0;
-  const b = await installFixture({ height:360, engineReply:smokeEngineReply, downloadHandler:options => { pendingDownload = options; } }), settled = [];
+  const b = await installFixture({ height:360, downloadHandler:options => { pendingDownload = options; } }), settled = [];
   try {
     await b.mount('virtual/install-host.uvue', { onSettled:result => settled.push(result), onBackground:() => { background++; } });
-    await b.dispatch(b.button('打开播放包安装引导')); await microtasksUntil(b, () => b.byClass('qpis-content').length === 1, 'public offer visible');
+    await b.dispatch(b.button('打开插件安装引导')); await microtasksUntil(b, () => b.byClass('qpis-content').length === 1, 'public offer visible');
     b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvFocus('native:custom:play-install-now'), true);
-    await remote(b, 'ok'); await microtasksUntil(b, () => pendingDownload != null, 'original pickSmokeSongs and applyUpdate reached native download boundary');
+    await remote(b, 'ok'); await microtasksUntil(b, () => pendingDownload != null, 'the selected platform download reaches its native boundary');
     assert.deepEqual(settled, []); assert.equal(b.downloads.length, 1);
     assert.ok(classes(b.button('立即安装')).includes('qt-button-disabled')); assert.ok(classes(b.button('手动管理')).includes('qt-button-disabled'));
     assert.equal(b.byClass('qs-close').length, 0, 'busy original Sheet dismissible contract removes close');
     assert.equal(await remote(b, 'ok', 1), true); assert.equal(await remote(b, 'back'), true); assert.equal(await remote(b, 'back', 1), true);
     await b.dispatch(b.byClass('qs-backdrop')[0]); await b.dispatch(b.button('手动管理')); await b.dispatch(b.button('立即安装'));
     assert.deepEqual(settled, []); assert.equal(b.downloads.length, 1); assert.equal(background, 0); assert.deepEqual(b.routes, []);
-    assert.ok(b.nativeBoundary.calls.some(call => call.name === 'loadBundle'), 'real original data engine loaded installed meta through native callback');
-    assert.deepEqual(b.nativeBoundary.calls.find(call => call.name === 'search')?.args[0], { source:'kw', keyword:'晴天', page:1, size:5 }, 'original public service picks source/search candidate, not synthetic smoke bypass');
-    assert.equal(pendingDownload.url, 'https://owned-artifact.invalid/play.js'); assert.equal(pendingDownload.header, undefined, 'third-party download has no astral client headers');
-    b.nativeBoundary.files.set('/owned-documents/download.tmp', playPackText()); pendingDownload.success({ statusCode:200, tempFilePath:'/owned-documents/download.tmp' });
+    assert.equal(b.nativeBoundary.calls.some(call => call.name === 'pluginCheck'), false, 'no execution before download and verification');
+    assert.equal(pendingDownload.url, 'https://owned-artifact.invalid/wyy.qtplugin'); assert.equal(pendingDownload.header, undefined, 'third-party download has no astral client headers');
+    b.nativeBoundary.files.set('/owned-documents/download.tmp', pluginText(fixtureManifest('wyy'))); pendingDownload.success({ statusCode:200, tempFilePath:'/owned-documents/download.tmp' });
     await microtasksUntil(b, () => settled.length > 0, 'original transactional install completes service promise');
     assert.deepEqual(settled, ['installed']); assert.equal(b.byClass('qpis-content').length, 0); assert.equal(background, 0);
-    assert.equal(b.nativeBoundary.calls.filter(call => call.name === 'signature').length, 1);
-    assert.equal(b.nativeBoundary.calls.filter(call => call.name === 'loadPlayBundle').length, 1);
-    assert.equal(b.nativeBoundary.calls.find(call => call.name === 'getPlayUrl')?.args[0].id, 'original-smoke-id');
-    assert.deepEqual(b.nativeBoundary.calls.find(call => call.name === 'verifyPlayable')?.args[0], { url:'https://owned-audio.invalid/smoke.mp3' });
-    assert.equal(b.load('services/source-bundle-fs.uts').activePack().id, 'play-official');
-    assert.equal(b.load('services/source-bundle-fs.uts').activePack().signVerified, true);
-    assert.equal(b.load('services/source-engine.uts').playPackReady(), true);
-    assert.ok(b.toastCalls.at(-1).title.includes('已安装并生效'), 'original installer result surfaced unchanged');
+    const calls = b.nativeBoundary.calls;
+    assert.equal(calls.filter(call => call.name === 'signature').length, 3, 'verify at preview, before commit and at load');
+    assert.equal(calls.filter(call => call.name === 'loadBundle' && call.code.includes('/*__QT_PLUGIN__')).length, 1);
+    assert.deepEqual(calls.find(call => call.name === 'pluginCheck')?.args[0], { platform:'wyy' });
+    const files = b.load('services/plugin-files.uts');
+    assert.equal(files.pluginSlot('wyy').active.sha256, b.releaseData.sha256);
+    assert.equal(files.pluginReady('wyy'), true);
+    assert.ok(b.toastCalls.at(-1).title.includes('已安装 验证平台 wyy'));
+    const report = b.network.find(call => call.url.includes('/source/report'));
+    assert.equal(report.data.get('result'), 'success');
+    assert.equal(report.data.get('pluginId'), 'quietmusic.wyy');
     assert.equal(b.nativeCalls.filter(call => call[0] === 'loading-show').length, b.nativeCalls.filter(call => call[0] === 'loading-hide').length, 'original loading tokens settle in pairs');
     assert.deepEqual(b.runtimeErrors, []); assert.equal(b.warnings.length, 0);
   } finally { await b.close(); }
@@ -328,36 +377,43 @@ cases['install-public-busy-success'] = async () => {
 cases['install-public-failures-rollback'] = async () => {
   for (const scenario of ['download','wrong-header','unsigned','bad-signature','write','smoke']) {
     const options = {
-      engineReply:(name, ...rest) => scenario === 'smoke' && name === 'getPlayUrl' ? { url:'' } : smokeEngineReply(name, ...rest),
+      engineReply:name => scenario === 'smoke' && name === 'pluginCheck' ? { ok:false } : undefined,
       signReply:scenario === 'bad-signature' ? reply => reply({ ok:true, value:'mismatch', error:'' }) : null,
-      fileReply:scenario === 'write' ? (operation, path, value, reply) => { if (operation === 'write' && path.includes('/play-official/play-bundle.js')) { reply(false, '', 'owned storage write failure'); return 'HELD'; } } : null,
+      fileReply:scenario === 'write' ? (operation, path, value, reply) => { if (operation === 'write' && path.includes('.qtplugin.stage-')) { reply(false, '', 'owned storage write failure'); return 'HELD'; } } : null,
       downloadHandler(options, native) {
         if (scenario === 'download') { options.fail({ errMsg:'owned download failure' }); return; }
-        native.files.set('/owned-documents/download.tmp', playPackText(scenario === 'wrong-header' ? { versionCode:6 } : {}, scenario !== 'unsigned'));
+        const manifest = fixtureManifest('wyy', scenario === 'wrong-header' ? { versionCode:6 } : {});
+        native.files.set('/owned-documents/download.tmp', pluginText(manifest, scenario !== 'unsigned'));
         options.success({ statusCode:200, tempFilePath:'/owned-documents/download.tmp' });
       },
     };
     const b = await installFixture(options), settled = [];
     try {
       await b.mount('virtual/install-host.uvue', { onSettled:result => settled.push(result) });
-      await b.dispatch(b.button('打开播放包安装引导')); await b.flush();
+      await b.dispatch(b.button('打开插件安装引导')); await b.flush();
       await b.dispatch(b.button('立即安装')); await microtasksUntil(b, () => b.toastCalls.length > 0, scenario + ' original failure toast');
       assert.deepEqual(settled, [], scenario + ' leaves original promise open for retry/manual');
       assert.equal(b.byClass('qpis-content').length, 1); assert.ok(!classes(b.button('立即安装')).includes('qt-button-disabled'));
-      assert.equal(b.load('services/source-bundle-fs.uts').activePack(), null, scenario + ' never leaves failed official pack active');
-      const toast = b.toastCalls.at(-1).title, signatures = b.nativeBoundary.calls.filter(call => call.name === 'signature'), loads = b.nativeBoundary.calls.filter(call => call.name === 'loadPlayBundle');
-      if (scenario === 'download') { assert.ok(toast.includes('下载失败')); assert.equal(signatures.length, 0); }
-      if (scenario === 'wrong-header') { assert.ok(toast.includes('文件头与发现的版本不符')); assert.equal(signatures.length, 0); }
-      if (scenario === 'unsigned') { assert.ok(toast.includes('文件缺少有效的官方签名')); assert.equal(signatures.length, 0); }
-      if (scenario === 'bad-signature') { assert.ok(toast.includes('签名不匹配')); assert.equal(signatures.length, 1); }
-      if (scenario === 'write') { assert.ok(toast.includes('落盘失败')); assert.equal(signatures.length, 1); }
-      if (scenario !== 'smoke') assert.equal(loads.length, 0, scenario + ' does not execute rejected play body');
-      else {
-        assert.ok(toast.includes('已回滚到 未安装')); assert.equal(loads.length, 1);
-        assert.ok(b.nativeBoundary.calls.filter(call => call.name === 'getPlayUrl').length >= 2, 'real original smoke tries candidate twice');
-        assert.equal(b.load('services/source-engine.uts').playPackReady(), false);
-        assert.equal(b.load('services/source-bundle-fs.uts').isPackBadVersion('play-official', 7), false, 'original first-install rollback removes the pack row; markPackBad has no retained row to tag');
-        const report = b.network.find(call => call.url.includes('/source/report')); assert.ok(report); assert.equal(report.data.get('result'), 'smoke_failed');
+      const files = b.load('services/plugin-files.uts');
+      assert.equal(files.pluginSlot('wyy'), null, scenario + ' never leaves a failed plugin installed');
+      const calls = b.nativeBoundary.calls, signatures = calls.filter(call => call.name === 'signature');
+      const loads = calls.filter(call => call.name === 'loadBundle' && call.code.includes('/*__QT_PLUGIN__'));
+      const reason = scenario === 'download' ? '检查网络' : scenario === 'write' ? '设备存储' :
+        scenario === 'smoke' ? '已恢复' : '文件校验未通过';
+      assert.ok(b.toastCalls.at(-1).title.includes(reason), scenario + ' gives an actionable retry message');
+      assert.equal(signatures.length, ['download','unsigned'].includes(scenario) ? 0 : scenario === 'smoke' ? 3 : scenario === 'write' ? 2 : 1);
+      assert.equal(b.nativeBoundary.files.has('/owned-documents/download.tmp'), false, 'temporary payload cleaned up');
+      if (scenario !== 'smoke') {
+        assert.equal(loads.length, 0, scenario + ' blocks execution');
+        assert.equal(calls.some(call => call.name === 'pluginCheck'), false);
+      } else {
+        assert.equal(loads.length, 1);
+        assert.equal(calls.filter(call => call.name === 'pluginCheck').length, 1);
+        assert.equal(files.pluginReady('wyy'), false);
+        assert.equal(JSON.parse(b.nativeBoundary.files.get('/owned-documents/source-plugins/state.json')).plugins.length, 0);
+        const report = b.network.find(call => call.url.includes('/source/report'));
+        assert.equal(report.data.get('result'), 'failed');
+        assert.equal(report.data.get('pluginId'), 'quietmusic.wyy');
       }
       b.tv.qtTvRefreshFocus(); assert.equal(await remote(b, 'back'), true); assert.equal(await remote(b, 'back', 1), true);
       assert.deepEqual(settled, ['dismissed']); assert.equal(b.byClass('qpis-content').length, 0); assert.deepEqual(b.routes, []);
@@ -382,9 +438,9 @@ cases['guide-public-modal-document'] = async () => {
     assert.ok(px(b, document, 'height') > 0 && px(b, document, 'height') <= 216, '480x360 huge guide scrolls within sixty percent of the pane');
     assert.equal(px(b, panel, 'max-height'), 216);
     assert.equal(b.css(panel).padding, '0px'); assert.equal(b.css(panel).width, '424px');
-    assert.equal(textOf(b.byClass('mg-title')[0]), '安装数据包，启用在线功能');
-    assert.equal(textOf(b.byClass('mg-sub')[0]), '在线搜索 · 歌单 · 歌词 · 封面');
-    assert.equal(textOf(b.byClass('mg-body')[0]), '应用未内置数据包：需在「音源包管理」页安装一次，支持从链接或本地文件安装。未安装时在线功能不可用（搜索/歌单/歌词/在线播放），本地音乐播放不受影响。');
+    assert.equal(textOf(b.byClass('mg-title')[0]), '选择在线音乐平台');
+    assert.equal(textOf(b.byClass('mg-sub')[0]), '在线搜索 · 歌单 · 歌词 · 播放');
+    assert.equal(textOf(b.byClass('mg-body')[0]), '在插件中心按需安装音乐平台，每个平台都可以单独更新、调整播放线路。也可以直接听本地音乐。');
     for (const name of ['mg-title','mg-sub','mg-body']) {
       const text = b.byClass(name)[0]; assert.ok(px(b, text, 'font-size') >= 20); assert.ok(px(b, text, 'line-height') >= px(b, text, 'font-size') * 1.4);
       assert.equal(b.css(text)['align-self'], 'stretch'); assert.equal(text.props['max-lines'], name === 'mg-title' ? 2 : undefined);
@@ -406,7 +462,7 @@ cases['guide-public-modal-document'] = async () => {
     await remote(b, 'back'); await remote(b, 'back', 1);
     assert.equal(dismiss, 1); assert.equal(b.byClass('mg-card').length, 0); assert.equal(b.tv.qtTvHasModal(), false);
     assert.equal(b.tv.qtTvFocusedId(), 'native:custom:fixture-open-guide', 'original opener focus is restored by shared modal');
-    await b.dispatch(b.button('打开数据包指路')); await b.dispatch(b.byClass('mg-card')[0]); assert.equal(dismiss, 1, 'original card click.stop does not dismiss through mask');
+    await b.dispatch(b.button('打开插件指引')); await b.dispatch(b.byClass('mg-card')[0]); assert.equal(dismiss, 1, 'original card click.stop does not dismiss through mask');
     await b.dispatch(b.byClass('mg-mask')[0]); assert.equal(dismiss, 2, 'original mask emits dismiss exactly once');
     assert.deepEqual(b.runtimeErrors, []); assert.equal(b.warnings.length, 0);
   } finally { await b.close(); }
@@ -417,7 +473,7 @@ cases['guide-tv-touch-lifecycle'] = async () => {
     const b = await documentFixture({ width:480, height:360, initialStorage:{ 'qt-ui-font-scale':tier } }); let go = 0, dismiss = 0;
     try {
       await b.mount('virtual/guide-host.uvue', { removeOnDismiss:true, onGo:() => { go++; }, onDismiss:() => { dismiss++; } });
-      await b.dispatch(b.button('打开数据包指路')); b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvHasModal(), true);
+      await b.dispatch(b.button('打开插件指引')); b.tv.qtTvRefreshFocus(); assert.equal(b.tv.qtTvHasModal(), true);
       for (const name of ['mg-title','mg-sub','mg-body']) { const text = b.byClass(name)[0]; assert.ok(px(b, text, 'font-size') >= 20); assert.ok(px(b, text, 'line-height') >= px(b, text, 'font-size') * 1.4); }
       assert.equal(b.css(b.byClass('mg-card')[0]).width, '424px'); assert.ok(px(b, b.byClass('qps-viewport')[0], 'height') <= 216);
       b.tv.qtTvFocus('native:custom:meta-guide-dismiss'); b.tv.qtSetTvMode('touch'); await b.flush();

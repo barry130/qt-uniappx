@@ -3,14 +3,14 @@
  * ES modules are parsed and evaluated by vm.SourceTextModule, never stripped to plain scripts.
  * This checks bridge/lifecycle semantics; it does not claim WKWebView/URLSession/CryptoKit compilation.
  *
- * node --experimental-vm-modules --disable-warning=ExperimentalWarning tools/check-ios-source-engine.mjs [meta.js play.js]
+ * node --experimental-vm-modules --disable-warning=ExperimentalWarning tools/check-ios-source-engine.mjs [platform.qtplugin ...]
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
-import { createPublicKey, verify, webcrypto } from 'node:crypto';
-import { preprocessPlatform } from './platform-preprocess.mjs';
+import { createHash, createPublicKey, verify, webcrypto } from 'node:crypto';
+import { UTSJSONObject, serviceJSON, loadService, pluginModule } from './plugin-services.mjs';
 
 const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const nativeRoot = 'uni_modules/qt-js-engine/utssdk/app-ios/';
@@ -66,11 +66,6 @@ class Clock {
   }
 }
 
-class UTSJSONObject {
-  get(key) { return this[key] ?? null; }
-  set(key, value) { this[key] = value; }
-  static keys(value) { return Object.keys(value); }
-}
 const bridgeJSON = {
   stringify: JSON.stringify,
   parseObject: (text) => {
@@ -207,6 +202,9 @@ function environment() {
         callback('1', value, '');
       }, 0);
     },
+    pluginDigest(text, callback) {
+      clock.set(() => callback('1', createHash('sha256').update(text).digest('hex') + ':' + Buffer.byteLength(text), ''), 0);
+    },
     verifyPackSignature(content, signature, publicKey, callback) {
       clock.set(() => {
         try {
@@ -232,7 +230,7 @@ function environment() {
   });
   vm.runInContext(source + `
 globalThis.api = {
-  start, stop, evaluate, loadBundle, loadPlayBundle, invoke, dropOp, isRunning, isHealthy,
+  start, stop, evaluate, loadBundle, pluginDigest, invoke, dropOp, isRunning, isHealthy,
   dataDir, publicDataDir, readTextFile, writeTextFile, appendTextFile, renamePath, exists,
   remove, mkdirs, listDir, readAssetText, spikeNativeTimer, verifyPackSignature
 };`, app, { filename: 'ios-driver.uts' });
@@ -247,7 +245,6 @@ globalThis.api = {
 }
 
 const meta = `
-let activePlay = null;
 let callCount = 0;
 export function echo(value) { callCount++; return value; }
 export async function query(value) {
@@ -257,19 +254,10 @@ export async function query(value) {
   });
   return JSON.stringify(response);
 }
-export function installPlayPack(args) {
-  globalThis.__qtPlayPackFactory = undefined;
-  new Function(args.code)();
-  activePlay = globalThis.__qtPlayPackFactory();
-  return activePlay.name;
-}
-export function playName() { return activePlay ? activePlay.name : ''; }
 export function calls() { return String(callCount); }
 export function timer() { return new Promise((resolve) => setTimeout(() => resolve('timer-ok'), 12)); }
-globalThis.__qtEntries = { echo, query, installPlayPack, playName, calls, timer };
+globalThis.__qtEntries = { echo, query, calls, timer };
 `;
-const handoff = read('services/source-engine.uts').match(/const PLAY_FACTORY_HANDOFF_CODE = "([^"]+)"/)?.[1];
-assert.ok(handoff, 'missing production play factory handoff');
 
 let passed = 0;
 async function check(label, test) {
@@ -292,30 +280,9 @@ async function loaded() {
   return env;
 }
 
-// Complete production services run after selecting a platform. Only imported
-// native/file/network boundaries are supplied by the same driver substitute above.
-const serviceJSON = {
-  stringify: JSON.stringify,
-  parse: (text) => JSON.parse(text, (_key, value) => {
-    if (value && typeof value === 'object' && !Array.isArray(value)) Object.setPrototypeOf(value, UTSJSONObject.prototype);
-    return value;
-  }),
-};
-function loadService(path, platform, globals = {}) {
-  const text = preprocessPlatform(read(path), platform);
-  const names = [...text.matchAll(/^export\s+(?:async\s+)?(?:function|class|const|let)\s+(\w+)/gm)].map((match) => match[1]);
-  const code = stripTypeScriptTypes(text
-    .replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"][ \t]*;?[ \t]*\r?\n/gm, '')
-    .replace(/^export /gm, ''));
-  const scope = vm.createContext({
-    JSON: serviceJSON, UTSJSONObject, console: { log() {}, warn() {}, error() {} }, ...globals,
-  });
-  vm.runInContext(code + `\n;globalThis.__api={${names.join(',')}};`, scope, { filename: path + ':' + platform });
-  return scope.__api;
-}
 function fileImports(env) {
   return {
-    nativeDataDir: env.api.dataDir,
+    nativeDataDir: env.api.dataDir, pluginDigest: env.api.pluginDigest,
     nativeReadTextFile: env.api.readTextFile,
     nativeWriteTextFile: env.api.writeTextFile,
     nativeAppendTextFile: env.api.appendTextFile,
@@ -327,7 +294,7 @@ function fileImports(env) {
   };
 }
 function storageService(env, platform = 'APP-IOS') {
-  return loadService('services/source-bundle-fs.uts', platform, {
+  return loadService('services/plugin-files.uts', platform, {
     ...fileImports(env), parseJsonToUtso: serviceJSON.parse, logInfo() {}, logWarnV() {},
   });
 }
@@ -376,21 +343,30 @@ await check('ESM 语法错误在顶层执行前拒绝，旧数据入口可用', 
   assert.equal(env.native.modules.size, 0);
 });
 
-await check('播放包重复装载与生产交接桩保持数据槽', async () => {
+const plugin = (versionCode) => serviceJSON.parse(JSON.stringify({
+  format: 'http', apiVersion: 2, platform: 'demo', id: 'demo.radio', name: '示例电台🎵' + versionCode,
+  versionCode, versionName: String(versionCode), systems: [1102], domains: ['music.example.org'],
+  permissions: ['network'], lines: [], data: { search: { url: 'https://music.example.org/search?q={keyword}', path: 'results' } },
+}));
+function moduleFor(manifest, text) {
+  return pluginModule([{ version:{ manifest }, text }], 1102, 'APP-IOS');
+}
+await check('插件宿主换代后只保留当前版本，非法模块无法替换可用入口', async () => {
   const env = await loaded();
-  for (const name of ['first', 'second']) {
-    const [result] = await env.request('loadPlayBundle', `globalThis.__qtPlayPackFactory = function () { return { name: ${JSON.stringify(name)} }; };`);
+  for (const code of [1, 2]) {
+    const [result] = await env.request('loadBundle', await moduleFor(plugin(code), ''));
     assert.equal(result.ok, true, result.error);
-    const [install] = await env.request('invoke', 'installPlayPack', JSON.stringify([{ code: handoff }]), 1000);
-    assert.equal(install.ok, true, install.error);
-    assert.equal(install.value, name);
-    const [echo] = await env.request('invoke', 'echo', '["meta-still-here"]', 1000);
-    assert.equal(echo.value, 'meta-still-here');
+    const [registry] = await env.request('invoke', 'sourceRegistry', '[{}]', 1000);
+    assert.equal(registry.ok, true, registry.error);
+    const sources = JSON.parse(registry.value).sources;
+    assert.equal(sources.length, 1);
+    assert.equal(sources[0].name, '示例电台🎵' + code);
   }
-  const [invalid] = await env.request('loadPlayBundle', 'globalThis.__notAPlayPack = true;');
+  const [invalid] = await env.request('loadBundle', 'export const invalid = ;');
   assert.equal(invalid.ok, false);
-  const [stash] = await env.request('evaluate', 'typeof globalThis.__qtPlayFactoryStash');
-  assert.equal(stash.value, 'undefined');
+  const [check] = await env.request('invoke', 'pluginCheck', '[{"platform":"demo"}]', 1000);
+  assert.equal(JSON.parse(check.value).ok, true);
+  assert.equal(env.native.requests.length, 0);
 });
 
 await check('HTTP 多行请求头、JSON 和原始 base64 响应贯通', async () => {
@@ -568,41 +544,39 @@ await check('Ed25519 原生回调独立于引擎，正确/篡改/格式错误均
   assert.ok(invalid.error);
 });
 
-await check('iOS 音源包文件、活动槽与后续版本提交能在重启后恢复', async () => {
+await check('iOS 插件文件原子替换、停用、重启、卸载与孤立文件收集', async () => {
   const env = environment();
   const store = storageService(env);
-  assert.equal(store.packageRoot(), env.api.dataDir() + '/source-bundle');
-  for (const kind of ['meta', 'play']) {
-    const id = 'test-' + kind;
-    const pack = {
-      id, kind, name: '测试' + kind, versionCode: 1, versionName: '1', updateUrl: '',
-      dir: store.packDirOf(id), installedAt: 1, updatedAt: 1, skipCodes: [], lastProbeAt: 0,
-      installSource: 'file', installRef: id + '.js', lastError: '', lastErrorAt: 0, signVerified: false,
-    };
-    assert.equal(await finishService(env, store.ensurePackDir(id)), true);
-    assert.equal(await finishService(env, store.writePackArtifact(id, store.artifactOfKind(kind), 'v1 中文🎵')), true);
-    assert.equal(await finishService(env, store.putPack(pack, true)), true);
-    assert.equal(await finishService(env, store.writePackArtifact(id, store.artifactOfKind(kind), 'v2 中文🎵')), true);
-    assert.equal(await finishService(env, store.putPack({ ...pack, versionCode: 2, updatedAt: 2 }, true)), true);
+  await finishService(env, store.ensureLocalStateRestored());
+  for (const code of [1, 2]) {
+    const file = await finishService(env, store.inspectPlugin(JSON.stringify(plugin(code))));
+    assert.equal(file.version.size, Buffer.byteLength(file.text));
+    const next = store.copyPluginState();
+    next.plugins = [{ active: file.version, previous: store.pluginSlot('demo')?.active ?? null, enabled: true, pinned: false }];
+    await finishService(env, store.commitPlugins(next, file));
   }
   const restarted = storageService(env);
   await finishService(env, restarted.ensureLocalStateRestored());
-  assert.equal(restarted.activeMetaPack().id, 'test-meta');
-  assert.equal(restarted.activePack().id, 'test-play');
-  assert.equal(restarted.activePack().versionCode, 2);
-  assert.equal(await finishService(env, restarted.readPackArtifact('test-meta', restarted.ARTIFACT_META)), 'v2 中文🎵');
-  assert.equal(await finishService(env, restarted.readPackArtifact('test-play', restarted.ARTIFACT_PLAY)), 'v2 中文🎵');
-  assert.ok([...env.native.files.keys()].every((key) => !key.includes('.stage-')), 'atomic staging files must be cleaned');
-  const orphan = restarted.packDirOf('orphan-play') + '/play-bundle.js';
-  env.native.files.set(orphan, 'orphan');
-  await finishService(env, restarted.pruneOrphans());
-  assert.equal(env.native.files.has(orphan), false);
-  assert.equal(await finishService(env, restarted.removePack('test-play')), true);
-  assert.equal(restarted.activePack(), null);
-  const afterRemoval = storageService(env);
-  await finishService(env, afterRemoval.ensureLocalStateRestored());
-  assert.equal(afterRemoval.activePack(), null);
-  assert.equal(afterRemoval.activeMetaPack().id, 'test-meta');
+  assert.equal(restarted.pluginReady('demo'), true);
+  const { active, previous } = restarted.pluginSlot('demo');
+  assert.equal(active.manifest.versionCode, 2);
+  assert.equal(previous.manifest.versionCode, 1);
+  for (const file of [active, previous]) {
+    const verified = await finishService(env, restarted.readVerified(file));
+    assert.equal(verified.text, JSON.stringify(file.manifest));
+  }
+  const next = restarted.copyPluginState();
+  next.plugins[0].enabled = false;
+  await finishService(env, restarted.commitPlugins(next, null));
+  assert.equal(restarted.pluginReady('demo'), false);
+  const cleared = restarted.copyPluginState();
+  cleared.plugins = [];
+  await finishService(env, restarted.commitPlugins(cleared, null));
+  await finishService(env, restarted.collectUnusedPlugins());
+  const after = storageService(env);
+  await finishService(env, after.ensureLocalStateRestored());
+  assert.equal(after.pluginSlot('demo'), null);
+  assert.equal([...env.native.files.keys()].some(key => key.endsWith('.qtplugin')), false);
 });
 
 await check('iOS 日志通过原生追加落盘，读取与重启保留此前内容', async () => {
@@ -628,67 +602,49 @@ await check('iOS 日志通过原生追加落盘，读取与重启保留此前内
   assert.equal(await finishService(env, second.logBytes()), Buffer.byteLength(env.native.files.get(second.logPath())));
 });
 
-await check('三端更新平台号、manifest 白名单及上报按实际平台选择，H5 保持文件能力降级', async () => {
+await check('插件发现与上报使用真实平台号、版本和插件标识，H5 文件能力降级', async () => {
   for (const [platform, expected] of [['APP-IOS', 1102], ['APP-ANDROID', 1101], ['APP-HARMONY', 1106], ['H5', 1101]]) {
-    const env = environment();
-    const requests = [];
-    let allowed = [1102];
-    const manifest = () => ({
-      code: 200, data: { schema: 3, generatedAt: '', release: {
-        sourceVersionCode: 2, sourceVersionName: '2', hostApiVersion: 1, platforms: allowed,
-        rollbackTo: 0, published: true, bad: false, artifacts: [{ path: 'play-bundle.js', url: 'https://packs.test/play.js' }],
-      } },
-    });
+    const env = environment(), requests = [];
     const store = storageService(env, platform);
-    const updates = loadService('services/source-update.uts', platform, {
-      ...store,
-      // Platform filtering is independent of disk initialization.
-      ensureLocalStateRestored: async () => {}, packById: () => null, isPackBadVersion: () => false,
-      uni: { request(options) { requests.push(options); options.success({ statusCode: 200, data: JSON.stringify(manifest()) }); } },
-      resolveUrl: (path) => 'https://gateway.test/' + path, parseJsonToUtso: serviceJSON.parse,
-      mergeClientHeaders(headers) { headers.set('X-App-Ut', platform); }, getAccessToken: () => '',
-      getCurrentVersionCode: () => 1, getCurrentVersionName: () => '1', logErrV() {}, logInfo() {}, logWarn() {},
-    });
-    assert.equal(updates.currentPlatform(), expected);
-    const iosOnly = await updates.officialInstallOffer('play');
-    assert.equal(iosOnly !== null, expected === 1102);
-    assert.match(requests.at(-1).url, new RegExp('[?]platform=' + expected + '&'));
-    allowed = [expected];
-    assert.ok(await updates.officialInstallOffer('play'));
-    allowed = [];
-    assert.ok(await updates.officialInstallOffer('play'));
-    await updates.reportResult(2, true, '');
-    assert.equal(requests.at(-1).data.get('platform'), expected);
+    const offer = { ...plugin(2), id: 'quietmusic.wyy', platform: 'wyy', format: 'script',
+      sha256: 'a'.repeat(64), size: 1024, url: 'https://plugins.test/wyy.qtplugin' };
+    const updates = loadService('services/plugin-catalog.uts', platform, {
+      ...store, ensureLocalStateRestored: async () => {}, getCurrentVersionCode: () => 312,
+      uni: { $emit() {} }, apiRequest: async (path, body, method) => {
+        requests.push({ path, body, method });
+        return serviceJSON.parse(JSON.stringify({ schema: 4, hostApiVersion: 2, plugins: [offer] }));
+      },
+    }, ['report']);
+    assert.equal(store.currentPlatform(), expected);
+    assert.equal((await updates.discoverPlugins(true)).length, expected === 1102 ? 1 : 0);
+    assert.equal(requests[0].path, 'app/source/plugins');
+    assert.equal(requests[0].body.get('platform'), expected);
+    assert.equal(requests[0].body.get('hostApiVersion'), 2);
+    offer.systems = [expected];
+    assert.equal((await updates.discoverPlugins(true))[0].id, offer.id);
+    updates.report({ manifest: serviceJSON.parse(JSON.stringify(offer)) }, true);
+    assert.equal(requests.at(-1).path, 'app/source/report');
+    assert.equal(requests.at(-1).body.get('pluginId'), offer.id);
+    assert.equal(requests.at(-1).body.get('platform'), expected);
+    assert.equal(requests.at(-1).body.get('result'), 'success');
     if (platform === 'H5') {
-      assert.equal(store.packageRoot(), '');
-      assert.equal(await store.writePackArtifact('test-play', store.ARTIFACT_PLAY, 'unavailable'), false);
-      const log = loadService('services/logger.uts', platform);
-      assert.equal(log.logSupported(), false);
-    } else {
-      assert.equal(store.packageRoot(), env.api.dataDir() + '/source-bundle');
+      await assert.rejects(store.ensureLocalStateRestored(), /不支持/);
+      assert.equal(loadService('services/logger.uts', platform).logSupported(), false);
     }
   }
 });
 
-const [realMetaPath, realPlayPath] = process.argv.slice(2);
-if (realMetaPath && realPlayPath) {
-  await check('真实官方 meta/play 产物通过相同模块与工厂交接通道', async () => {
+for (const path of process.argv.slice(2)) {
+  await check('真实官方插件经宿主注册且自检无网络请求', async () => {
     const env = await started();
-    const realMeta = readFileSync(realMetaPath, 'utf8');
-    const realPlay = readFileSync(realPlayPath, 'utf8');
-    const [metaLoaded] = await env.request('loadBundle', realMeta);
-    assert.equal(metaLoaded.ok, true, metaLoaded.error);
-    const [playLoaded] = await env.request('loadPlayBundle', realPlay);
-    assert.equal(playLoaded.ok, true, playLoaded.error);
-    const [installed] = await env.request('invoke', 'installPlayPack', JSON.stringify([{ code: handoff }]), 10000);
-    assert.equal(installed.ok, true, installed.error);
-    assert.equal(JSON.parse(installed.value).ok, true);
-    const [info] = await env.request('invoke', 'bundleInfo', '[]', 1000);
-    const details = JSON.parse(info.value);
-    assert.equal(details.name, 'meta-bundle');
-    assert.equal(details.hostApiVersion, 1);
-    assert.ok(details.playPack);
-    assert.equal(env.native.requests.length, 0, 'offline installation must not send HTTP');
+    const text = readFileSync(path, 'utf8');
+    const manifest = serviceJSON.parse(text.split('\n')[0].slice('/*__QT_PLUGIN__'.length, -2));
+    const [loaded] = await env.request('loadBundle', await moduleFor(manifest, text));
+    assert.equal(loaded.ok, true, loaded.error);
+    const [reply] = await env.request('invoke', 'pluginCheck', JSON.stringify([{ platform: manifest.platform }]), 10000);
+    assert.equal(reply.ok, true, reply.error);
+    assert.equal(JSON.parse(reply.value).ok, true);
+    assert.equal(env.native.requests.length, 0);
   });
 }
 

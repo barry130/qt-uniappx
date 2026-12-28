@@ -7,6 +7,7 @@
  * 用法：node tools/check-engine-revive.mjs
  * 依赖：本仓库 devDependencies 中的 typescript，先运行 npm ci --include=dev。
  */
+import { pluginFixture } from './plugin-fixture.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,7 +41,7 @@ const mods = {
     start: (options, cb) => {
       calls.start++;
       healthy = true; // 新引擎是健康的
-      cb({ engine: "webview-v8", version: "110.0.5481.154", hostApiVersion: 1, probe: "2" }, null);
+      cb({ engine: "webview-v8", version: "110.0.5481.154", hostApiVersion: 2, probe: "2" }, null);
     },
     stop: (cb) => {
       calls.stop++;
@@ -52,17 +53,11 @@ const mods = {
     },
     invoke: (name, argsJson, timeoutMs, cb) => {
       calls.invoke++;
-      // v3 双包架构：bundle 槽装的是 meta-bundle，装载后立即用 bundleInfo 验契约
-      if (name === "bundleInfo") {
-        cb({ ok: true, value: '{"name":"meta-bundle","version":"meta.1","metaRevision":1,"hostApiVersion":1}', error: "" });
+      if (name === "pluginInfo") {
+        cb({ ok: true, value: '{"hostApiVersion":2,"sourcePolicyVersion":1}', error: "" });
         return;
       }
-      cb({ ok: true, value: '{"lines":3}', error: "" });
-    },
-    // v3.2 新增接口：play 包装载与表达式求值（本检查不驱动它们，仅满足 import）
-    loadPlayBundle: (code, cb) => {
-      calls.loadBundle++;
-      cb({ ok: true, error: "" });
+      cb({ ok: true, value: '{"ok":true,"playSupported":true}', error: "" });
     },
     evaluate: (code, cb) => {
       cb({ ok: true, value: "null", error: "" });
@@ -70,60 +65,20 @@ const mods = {
     isRunning: () => true,
     isHealthy: () => healthy,
   },
-  // v3 schema 3：引擎只读生效位与产物文件
-  "@/services/source-bundle-fs": {
-    activePack: () => null,
-    // 统一包模型后 meta 不再内置：模拟「已安装一个生效 meta 包」，
-    // resolveMetaText 才能拿到包并走正常装载/验契约路径
-    activeMetaPack: () => ({ id: "meta-official", kind: "meta", versionCode: 1, versionName: "meta.1" }),
-    readPackArtifact: async (packId, name) =>
-      name === "meta-bundle.js"
-        ? '/*__QT_PACK__{"kind":"meta","id":"meta-official","name":"官方基线","versionCode":1,"versionName":"meta.1","updateUrl":""}*/\n// stub meta bundle\n'
-        : "",
-    ensureLocalStateRestored: async () => {},
-    ARTIFACT_CHAIN: "chain.json",
-    ARTIFACT_PLAY: "play-bundle.js",
-    ARTIFACT_META: "meta-bundle.js",
-    PACK_KIND_META: "meta",
+  "@/services/plugin-files": pluginFixture(),
+  "@/services/plugin-host": pluginFixture(),
+  "@/services/http": {
+    parseJsonToUtso: text => {
+      const data = JSON.parse(text);
+      return { getNumber: field => data[field], get: field => data[field] };
+    },
   },
-  // 官方包验签器源码常量（本检查不真装载 nacl，只满足 import）
-  "@/services/pack-verify-nacl": {
-    PACK_VERIFY_NACL_SRC: '/* mock: check-engine-revive 不真装载 nacl */',
-  },
-  // 日志服务（直接转发控制台，避免测试输出被吞）
   "@/services/logger": {
     logErr: (msg) => console.error(msg),
     logErrV: (msg) => console.error(msg),
     logInfo: (msg) => console.log(msg),
     logWarn: (msg) => console.warn(msg),
     logWarnV: (msg) => console.warn(msg),
-  },
-  // 包头解析（与 services/source-pack-header.uts 同语义的最小实现）
-  "@/services/source-pack-header": {
-    parsePackHeader: (text) => {
-      const MARK = "/*__QT_PACK__";
-      if (typeof text !== "string" || !text.startsWith(MARK)) return null;
-      const end = text.indexOf("*/", MARK.length);
-      if (end < 0) return null;
-      let o;
-      try {
-        o = JSON.parse(text.substring(MARK.length, end));
-      } catch {
-        return null;
-      }
-      if (!o || typeof o.get !== "function") return null;
-      const kind = o.get("kind") ?? "";
-      const id = o.get("id") ?? "";
-      const versionCode = Number(o.get("versionCode") ?? 0);
-      if (!kind || !id || !(versionCode > 0)) return null;
-      if (!/^[a-z0-9-]{2,32}$/.test(id)) return null;
-      return {
-        kind, id, versionCode,
-        versionName: `${o.get("versionName") ?? ""}`,
-        updateUrl: `${o.get("updateUrl") ?? ""}`,
-        notes: `${o.get("notes") ?? ""}`,
-      };
-    },
   },
 };
 

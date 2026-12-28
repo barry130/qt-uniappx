@@ -3,6 +3,7 @@
 // network response data, native files/audio and SDK viewport/lifecycle/clock.
 // Full Player/Dislikes/Downloads/selection/sheet services run unchanged.
 // No private page handler/export, copied business calculation or page mock.
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import * as Vue from 'vue';
@@ -595,10 +596,7 @@ async function playlistCase() {
   finally { await sorted.close(); }
   await publicSortFocusCase('playlist'); await publicSortFocusCase('playlist', true);
 }
-const searchPackages = { 'services/source-bundle-fs':{
-  activeMetaPack:() => ({ id:'owned-meta', versionCode:1 }), activePack:() => null,
-  localState:() => ({ activeMetaId:'owned-meta', activeId:'', packs:[{}] }), ensureLocalStateRestored:async () => {},
-} };
+const searchPackages = { 'services/plugin-files': pluginFixture() };
 async function searchCase() {
   const calls = [];
   const b = await listFixture({ boundaryOverrides:searchPackages, apiOverrides:{
@@ -730,14 +728,14 @@ async function searchNetworkCase() {
     assert.equal(calls.at(-1)[2], 3);
     const store = fixture.load('stores/source.ts').useSourceStore();
     for (const source of ['qq', 'kg', 'kw']) {
-      store.setSource(source); fixture.uni.$emit('qt-source-packs-changed'); await fixture.flush();
+      store.setSource(source); fixture.uni.$emit('qt-source-plugins-changed'); await fixture.flush();
     }
     assert.deepEqual(calls.slice(-3).map(call => call[1]), ['qq','kg','kw']);
     pending.pop().resolve([track('latest')]); await fixture.flush();
     for (const task of pending.splice(0)) task.resolve([track('obsolete')]);
     await fixture.flush(); assert.match(fixture.text(), /latest/); assert.doesNotMatch(fixture.text(), /obsolete/);
     await fixture.dispatch(input(), 'input', { value:'新草稿' });
-    store.setSource('qq'); fixture.uni.$emit('qt-source-packs-changed'); await fixture.flush();
+    store.setSource('qq'); fixture.uni.$emit('qt-source-plugins-changed'); await fixture.flush();
     assert.deepEqual(calls.at(-1), ['弱网', 'qq', 1]);
     assert.equal(input().props.value, '新草稿');
     await connect('none'); pending.shift().reject(Error('offline during request')); await fixture.flush();
@@ -748,7 +746,7 @@ async function searchNetworkCase() {
     assert.equal(albumCalls.at(-1), 'qq');
     const registry = fixture.load('stores/source-registry.ts').useSourceRegistryStore();
     registry.sources = [{ id:'kw', album:false }];
-    store.setSource('kw'); fixture.uni.$emit('qt-source-packs-changed'); await fixture.flush();
+    store.setSource('kw'); fixture.uni.$emit('qt-source-plugins-changed'); await fixture.flush();
     assert.equal(calls.length, draftCalls + 1);
     assert.deepEqual(calls.at(-1), ['弱网', 'kw', 1]);
     assert.equal(albumCalls.at(-1), 'qq');

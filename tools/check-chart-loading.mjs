@@ -47,16 +47,6 @@ function load(text, scope, names = exportsOf(text), label = 'production') {
   vm.runInContext(compile(text) + `\n;globalThis.__api={${names.join(',')}};`, context, { filename: label });
   return context.__api;
 }
-function productionFunction(text, name) {
-  const from = text.indexOf(`function ${name}(`);
-  assert.ok(from >= 0, `production function ${name} exists`);
-  let start = text.indexOf('{', from), depth = 0;
-  for (let i = start; i < text.length; i++) {
-    if (text[i] === '{') depth++;
-    if (text[i] === '}' && --depth === 0) return text.slice(from, i + 1);
-  }
-  throw new Error(`unterminated function ${name}`);
-}
 const drain = async () => { for (let i = 0; i < 48; i++) await Promise.resolve(); await nextTick(); };
 function makeRuntime() {
   const env = { requests: [], storage: new Map(), reads: [], writes: [], files: new Map(), time: 100000, timers: new Map(), timerId: 0 };
@@ -74,10 +64,10 @@ function makeRuntime() {
     }
     throw new Error('timer loop did not settle');
   };
-  const root = '/chart-fixture/source-bundle';
-  const meta = { id: 'meta-a', kind: 'meta', versionCode: 1, dir: `${root}/install/meta-a`, skipCodes: [] };
-  env.files.set(`${root}/state.json`, JSON.stringify({ schema: 3, packs: [meta], activeMetaId: meta.id, activeId: '', lastCheckAt: 0 }));
-  env.files.set(`${meta.dir}/meta-bundle.js`, 'fixture-artifact');
+  const meta = { id: 'quietmusic.wyy', platform:'wyy', versionCode:1 };
+  env.files.set('/chart-fixture/source-plugins/state.json', JSON.stringify({
+    schema:4, revision:1, plugins: [{ enabled:true, active:{ manifest:meta, sha256:'a'.repeat(64), size:100 } }], routes:{},
+  }));
   class Clock extends Date {
     constructor(...values) { super(...(values.length > 0 ? values : [env.time])); }
     static now() { return env.time; }
@@ -126,9 +116,8 @@ function makeRuntime() {
     },
   };
   Object.assign(scope, load(read('services/http.ts'), scope));
-  Object.assign(scope, load(read('services/source-bundle-fs.uts'), scope));
+  Object.assign(scope, load(read('services/plugin-files.uts'), scope));
   Object.assign(scope, load(read('services/ttl-store.ts'), scope));
-  Object.assign(scope, load(productionFunction(read('services/source-update.uts'), 'packsFingerprint'), scope, ['packsFingerprint']));
   Object.assign(scope, load(read('services/music-api.ts'), scope));
   return { env, scope };
 }
@@ -194,7 +183,6 @@ function pageRuntime(runtime, host = {}, nativeWhole = false) {
       return query;
     },
   });
-  scope.SOURCE_PACKS_CHANGED_EVENT = read('services/source-update.uts').match(/export const SOURCE_PACKS_CHANGED_EVENT = ([^;]+);/)[1].slice(1, -1);
   for (const path of ['services/logger.uts', 'services/source-auth.ts', 'services/network-kind.ts', 'services/source-quality.ts',
     'stores/source.ts', 'stores/source-registry.ts', 'services/platform.ts',
     'uni_modules/qt-ui/composables/fold-geometry.ts', 'uni_modules/qt-ui/composables/use-qt-layout.ts', 'uni_modules/qt-ui/composables/use-qt-widths.ts',
@@ -543,7 +531,7 @@ await check('包事件等待重取注册表，即使可用源数量不变也不�
   await finishDetailRequests(runtime);
   await runtime.env.advance(160);
   runtime.scope.musicApi.clearPlayUrlCache(); // 实际公开epoch失效入口，不替换身份函数。
-  runtime.scope.uni.$emit(runtime.scope.SOURCE_PACKS_CHANGED_EVENT);
+  runtime.scope.uni.$emit(runtime.scope.PLUGINS_CHANGED_EVENT);
   await runtime.env.advance(80);
   const registries = runtime.env.requests.filter((r) => r.name === 'sourceRegistry');
   assert.equal(registries.length, 2, '包事件不能按旧ready=true跳过当前包的注册表');

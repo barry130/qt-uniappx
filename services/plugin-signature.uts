@@ -1,16 +1,16 @@
 /**
- * 官方包 Ed25519 验签。公钥内置于宿主，签名覆盖去除尾部签名块后的 UTF-8 全文。
+ * 官方插件 Ed25519 验签。公钥内置于宿主，签名覆盖去除尾部签名块后的 UTF-8 全文。
  * Android 使用原生 Bouncy Castle，iOS 使用 CryptoKit，Harmony 使用系统密码库；
- * 整个过程不执行包代码，
- * 不访问音源 WebView 的全局变量或内建函数。平台密码库不可用时拒绝安装官方包。
+ * 整个过程不执行插件代码，
+ * 不访问音源 WebView 的全局变量或内建函数。平台密码库不可用时拒绝安装官方插件。
  */
 import { verifyPackSignature } from "@/uni_modules/qt-js-engine";
 import { parseJsonToUtso } from "@/services/http";
 const OFFICIAL_SIGN_PUBKEY_HEX = "98eb62f89a1a5f64e7e9568ff7513e4da62bb61e2819a52a012bfd3ade0d0dc1";
-/** 签名块起始标记（与 qt-sources sign-pack.mjs 同值） */
+/** 签名块起始标记（与 qt-sources sign-plugin.mjs 同值） */
 const SIGN_BLOCK_MARK = "/*__QT_SIGN__";
 
-export type PackSignCheck = {
+export type PluginSignCheck = {
   /** 验签是否通过（不需要验签的包恒 true） */
   ok: boolean;
   /** 失败原因（ok=true 时为 ""） */
@@ -59,42 +59,14 @@ export function splitSignatureBlock(text: string): { content: string; sig: strin
   }
 }
 
-let verifiedPreview: string | null = null;
-let previewTimer: number | null = null;
-
-export function discardPackPreview(text: string): void {
-  if (verifiedPreview !== text) return;
-  verifiedPreview = null;
-  if (previewTimer != null) clearTimeout(previewTimer);
-  previewTimer = null;
-}
-
-export async function verifyPackPreview(text: string): Promise<PackSignCheck> {
-  const check = await verifySignatureNative(text);
-  if (check.ok) {
-    if (verifiedPreview != null) discardPackPreview(verifiedPreview);
-    verifiedPreview = text;
-    previewTimer = setTimeout(() => discardPackPreview(text), 60000);
-  }
-  return check;
-}
-
-export async function verifyOfficialSignature(text: string): Promise<PackSignCheck> {
-  if (verifiedPreview === text) {
-    discardPackPreview(text);
-    return { ok: true, message: "" };
-  }
-  return await verifySignatureNative(text);
-}
-
-async function verifySignatureNative(text: string): Promise<PackSignCheck> {
+export async function verifyOfficialSignature(text: string): Promise<PluginSignCheck> {
   const parts = splitSignatureBlock(text);
   if (parts.sig.length == 0) return { ok: false, message: "文件缺少有效的官方签名" };
-  return await new Promise<PackSignCheck>((resolve) => {
+  return await new Promise<PluginSignCheck>((resolve) => {
     // 原生验签是异步回调；任何一端挂死都会让调用方的 loading 永远收不掉。
     // 这里与原生侧的超时兜底互为双保险：先到者收口，后到者被 settled 拦下。
     let settled = false;
-    const done = (r: PackSignCheck): void => {
+    const done = (r: PluginSignCheck): void => {
       if (settled) return;
       settled = true;
       resolve(r);

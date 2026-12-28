@@ -37,7 +37,7 @@ async function fixture({ current = 'wyy' } = {}) {
     ensureDataEngine: async () => true,
     sourceMetaRevision: () => 'owned-package',
     sourceMetaCurrent: rev => rev === 'owned-package',
-    SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed',
+    PLUGINS_CHANGED_EVENT: 'qt-source-plugins-changed',
     SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed',
     ...sourcePolicyFixture(uni),
     sourcePlayLoginActive: () => false, sourceVipTierOf: () => 'none',
