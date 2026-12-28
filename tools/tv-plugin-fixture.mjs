@@ -34,7 +34,7 @@ export function fixtureEntry(manifest) {
 export function pluginFiles(root, platforms) {
   const files = new Map();
   const plugins = platforms.map(platform => {
-    const active = fixtureEntry(fixtureManifest(platform));
+    const active = fixtureEntry(typeof platform === 'string' ? fixtureManifest(platform) : platform);
     files.set(root + '/source-plugins/' + active.sha256 + '.qtplugin', pluginText(active.manifest));
     return { enabled:true, active };
   });

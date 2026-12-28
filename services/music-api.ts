@@ -2515,15 +2515,8 @@ export class MusicApi {
   /**
    * 按「歌名 歌手」列出可供取词的候选歌曲，供播放页在无词时让用户手选。
    *
-   * 为什么不是新增一个「搜歌词」入口：包侧 `search` 入口**不读 type 参数**
-   * （见 services/music-api.ts:860 的注释与 .tmp/live/source-bundle.js 的
-   * `async search(args)`），bundle 里也没有任何「按关键词取词」的接口 ——
-   * 取词只有 `lyric` 入口，且必须给一首具体的歌。所以候选只能是搜索结果，
-   * 选中后再对那首候选走既有 `lyric` 入口（见 adoptLyricFor）。
-   *
-   * 用 allSearch（四源聚合，包侧 allSearchBatches 逐源 try/catch、单源失败跳过）
-   * 而不是逐源 search：一次调用拿全，且与「换源」用的同一份能力，
-   * 不新增任何包侧契约。
+   * 先按关键词搜索，再对选中的候选调用对应插件的 lyric 入口。
+   * allSearch 按平台开关与聚合设置收集搜索结果，允许单个平台缺席。
    *
    * 注意本方法在 services/music-api.ts 里**不能**复用 services/source-switch.ts 的
    * findSourceCandidates：那个文件反过来 import 了本文件的 musicApi，互相 import

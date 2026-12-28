@@ -68,5 +68,5 @@ try {
       assert.equal(engine.metrics().pending, 0);
     } finally { engine.close(); }
   }
-  console.log('WebView plugin diagnostics passed on Android with Android, iOS and Harmony plugin targets');
+  console.log('Simulated WebView plugin diagnostics passed for Android, iOS and Harmony targets');
 } finally { rmSync(root, { recursive:true, force:true }); }

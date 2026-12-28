@@ -234,6 +234,8 @@ export function applyHttpLine(route: UTSJSONObject, draft: HttpDraft): void {
   if (draft.method == "POST" && draft.body.trim()) request.set("body", jsonFields(draft.body));
   if (draft.qualityMap.trim()) request.set("qualityMap", jsonFields(draft.qualityMap));
   line.set("request", request);
-  route.set("customLines", routeObjects(route, "customLines").filter(row => row.getString("id") != id).concat([line]));
+  const existing = routeObjects(route, "customLines");
+  const updated = draft.id ? existing.map(row => row.getString("id") == id ? line : row) : existing.concat([line]);
+  route.set("customLines", updated);
   if (!draft.id) route.set("noBorrow", withValue(routeList(route, "noBorrow"), id, true));
 }

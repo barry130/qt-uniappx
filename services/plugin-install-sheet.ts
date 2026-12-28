@@ -2,7 +2,7 @@
 import { ref } from "vue";
 import { beginLoading, finishLoading } from "@/services/ui-loading";
 import { qtShowToast } from "@/services/toast";
-import { logMsgErr, describeValue } from "@/services/logger";
+import { logMsgErr } from "@/services/logger";
 import { discoverPlugins, installOffer } from "@/services/plugin-catalog";
 import type { PluginOffer } from "@/services/plugin-catalog";
 import { pluginSlot } from "@/services/plugin-files";
@@ -70,8 +70,14 @@ export async function pluginInstallSheetInstall(): Promise<void> {
     qtShowToast({ title: "已安装 " + offer.name, icon: "none" });
     settleSheet(PLUGIN_SHEET_INSTALLED);
   } catch (e) {
-    qtShowToast({ title: "安装失败，请在插件中心重试", icon: "none", duration: 3000 });
-    logMsgErr("[PluginInstallSheet] " + describeValue(e));
+    const message = String(e);
+    let reason = "请在插件中心重试";
+    if (message.includes("下载失败")) reason = "请检查网络后重试";
+    else if (message.includes("签名") || message.includes("验签") || message.includes("目录不一致")) reason = "文件校验未通过，请刷新官方目录";
+    else if (message.includes("写入") || message.includes("保存")) reason = "请检查设备存储空间";
+    else if (message.includes("已恢复")) reason = "已恢复之前的插件设置";
+    qtShowToast({ title: "安装失败，" + reason, icon: "none", duration: 3000 });
+    logMsgErr("[PluginInstallSheet] " + offer.id + " " + reason);
   } finally {
     finishLoading(token);
     installing.value = false;

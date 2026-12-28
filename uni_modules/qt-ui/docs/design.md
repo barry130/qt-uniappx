@@ -78,13 +78,13 @@ QtSheet 的 `body` 作用域插槽提供剩余高度 `height`，供已有多列�
 
 ## 2026-11-29 固定弹窗操作区
 
-弹窗的取消、确定、保存、登录、安装等终结操作必须放在固定底部。普通业务表单使用 QtSheet 的 `#footer`，不把操作行留在默认插槽；特殊公告、更新、免责声明、确认、头像预览和数据包引导的操作区必须是 QtPopupScroll 的兄弟节点。固定区 `flex-shrink:0`，上方正文 `min-height:0` 并允许收缩，整个面板含底部操作与安全区不超过可用窗口的 60%。
+弹窗的取消、确定、保存、登录、安装等终结操作必须放在固定底部。普通业务表单使用 QtSheet 的 `#footer`，不把操作行留在默认插槽；特殊公告、更新、免责声明、确认、头像预览和平台插件引导的操作区必须是 QtPopupScroll 的兄弟节点。固定区 `flex-shrink:0`，上方正文 `min-height:0` 并允许收缩，整个面板含底部操作与安全区不超过可用窗口的 60%。
 
 按钮优先同行，按文字所需宽度排列；不足时再换行，大字号不裁切完整标签。短横窗更新提示按按钮实际字号、边框和内边距分配行宽，固定区不再强制把“以后再说”另起一行。公告的“今天不显示”随正文滚动；确认和跳转始终在底部。表单内发送验证码、选择值、列表行播放 / 删除等上下文动作保留在相关内容旁。
 
 当前原生 CSS 编译器不支持 `gap`；样式块及内联样式不使用 `gap` / `row-gap` / `column-gap`。可换行行容器给每个子项半间距 margin，容器对应减去半间距 padding；已有固定外壳的更新提示用等量负 margin 补偿。这样不额外占用可排列宽度，换行后的纵向间距也保留。TV 若已按按钮内容计算宽度和行高，则直接使用相邻项的 margin-left / margin-top，清除通用半间距，避免双重计入；按钮仍在滚动区之外。兼容修正只做源码人工核对与差异检查，未运行测试、构建或设备验收。
 
-已覆盖登录与同步歌单、收藏编辑、AI 配置、缓存上限、链接安装、播放包安装、播放风格、歌词调节、升降调、睡眠定时、播客书签、歌单更新和本地合辑等调用。普通表单去掉嵌套的定高 scroll-view，选中定位与 TV 文档 ID 交给共享滚动区；弹层业务服务、不可关闭状态和事件顺序保持原契约。已有回归源码同步检查正文与固定操作的归属；本次仅人工核对与差异检查，未运行测试、构建或设备验收。
+已覆盖登录与同步歌单、收藏编辑、AI 配置、缓存上限、链接安装、平台插件安装、播放风格、歌词调节、升降调、睡眠定时、播客书签、歌单更新和本地合辑等调用。普通表单去掉嵌套的定高 scroll-view，选中定位与 TV 文档 ID 交给共享滚动区；弹层业务服务、不可关闭状态和事件顺序保持原契约。已有回归源码同步检查正文与固定操作的归属；本次仅人工核对与差异检查，未运行测试、构建或设备验收。
 
 ## 2026-11-29 普通下拉字段
 
@@ -126,7 +126,7 @@ QtActionSheet 的选项直接放入 QtSheet 的共享滚动区，取消原来的
 
 应用内弹窗总高度上限为当前可用窗口的 60%，无论手机、宽屏或 TV 均适用；大字号不放宽上限。标题、正文、操作区、边框和底部安全区都在此预算之内，内容短时收缩，超出时在弹窗内部滚动。此规则替代历史章节中 70%、86%、整屏抽屉或固定正文高度的约定。
 
-通用 QtSheet 的遮罩位置、关闭权限、前台宿主及 TV 焦点契约保持不变，内部使用 QtPopupScroll。该组件只提供有明确 px 高度的按需滚动与内容实测，不复制弹窗业务；已知内容可提供首帧估算，短内容贴合且不能拖动，窗口、字体和内容变化重新测量，卸载后丢弃迟到回执。特殊公告、强制更新、免责声明、确认框和数据包引导继续使用独立外壳，标题固定在顶部，确认、取消等操作固定在底部；仅中间正文滚动并在整体高度预算内收缩。
+通用 QtSheet 的遮罩位置、关闭权限、前台宿主及 TV 焦点契约保持不变，内部使用 QtPopupScroll。该组件只提供有明确 px 高度的按需滚动与内容实测，不复制弹窗业务；已知内容可提供首帧估算，短内容贴合且不能拖动，窗口、字体和内容变化重新测量，卸载后丢弃迟到回执。特殊公告、强制更新、免责声明、确认框和平台插件引导继续使用独立外壳，标题固定在顶部，确认、取消等操作固定在底部；仅中间正文滚动并在整体高度预算内收缩。
 
 播放队列、统计详情及合辑保持原抽屉位置与独立列表滚动，列表预算先扣除固定头部、底部操作和安全区；不外套第二层滚动容器。头像预览、分类浮层、本地菜单也计入 60% 约束。图片不撑大面板，已有选择定位、队列虚拟化与关闭逻辑继续沿用。仅更新源码、文档与已有回归用例，未运行测试、原生构建或设备验收。
 
@@ -377,7 +377,9 @@ uni_modules/
         ├── qt-action-sheet-host/   # 底部操作表宿主（全站一个实例，替代 uni.showActionSheet）
         ├── qt-first-run-disclaimer/ # 首次启动免责声明（正文/读秒由后台下发，带读秒门禁）
         ├── qt-skeleton/  qt-skeleton-list/  qt-skeleton-shine/
-        ├── qt-meta-pack-guide/     # 数据包安装引导弹窗（业务组件：未装数据包时首页指路设置页）
+        ├── qt-plugin-guide/        # 首页在线音乐与本地播放引导
+        ├── qt-plugin-install-sheet/ # 按缺失平台安装官方插件
+        ├── qt-plugin-routes/       # 数据能力、线路优先级与借用范围
         ├── qt-playlist-picker/  qt-back-to-top/  qt-rich-text/  qt-sort-panel/
         ├── qt-reorder-list/        # 实测可变高度卡片的手柄拖动；松手一次发出完整顺序
         ├── qt-batch-bar/           # 批量管理条（不自带外框，必须放进宿主的横向行容器）
@@ -564,7 +566,7 @@ qt-button-label-sm
 - 我的页族的三栏（2026-10-19 起，与设置族同一套机制）：rail | 「我的」总览 | 子页内容。中栏复用 `qt-profile-overview`（从「我的」页抽出的真实总览，含用户卡/五宫格/功能分组与实时数据），当前项高亮；「设置」cell 属设置族，仍走 `navigateTo` 进另一套三栏，不做 redirectTo 就地替换。总览里的音乐助手 cell 按权限显隐（`canUseMusicAssistant`，`services/music-api.ts`）：账号权限里没有 `user:ai:music:use`（超管 `*:*:*` / 前缀通配 `user:ai:*` 等价）或未登录时整个入口不显示，而不是点进去才看到「无权限」——判定与 qt-pc 侧边栏同一个权限码（后端 `/api/v1/app/ai/agents` 已按它过滤，无码账号拉到的就是空列表）；AI 页自身的空态/错误展示保留为第二道守卫。竖屏/中等宽度的 `pages/user` 账户组也有同一个入口（2026-10-24 起，「听歌统计」下方，`sparkles` 图标 + 同一 `canUseMusicAssistant` 门禁，隐藏时统计行补回 `cell-no-border`），AI 页本体是 `pages/ai-assistant/index.uvue` + `composables/use-ai-chat.ts` + `services/ai.ts` + `types/ai.ts`（与 qt-pc 的 useAiChat/lib/ai 同一套后端口径：短轮询事件、提交前自搜候选，无本地算法）。
 - **设置总览新增 AI 分组（2026-10-24，qt-pc 设置页 AiSection 的移动端形态）**：`qt-settings-overview` 在「桌面歌词」组后新增 `ai` 组两行——「AI 模式」（值 = `AI_MODE_LABEL_*`，弹 action-sheet 三选一：纯规则/本地模型/服务端 AI，**服务端仅 `isQtAdmin()` 可见**，非管理员任何路径都存不进 server；选中后 toast 该档说明）与「接口配置」（值 = 生效供应商名 + 生效模型，或 未配置/未选生效档）。模式直接读写同步真源 `ai-mode.ts` 的 `readAiMode/saveAiMode`（存储键 `dailyRecommend.mode`，音乐助手与每日推荐全局共用）。**推荐口味行已按用户要求删除**（口味只在每日推荐页内切换）。「接口配置」进入新页 `pages/ai-providers/index.uvue`（qt-pc AiProvidersDialog 的移动端形态：供应商卡片列表 + 底部弹层编辑器——名称/接口地址/协议 action-sheet（openai/openai-responses/anthropic/gemini）/模型手填或「拉取列表」/密钥（明文只存本机，列表与占位只显 `maskKey` 掩码，编辑留空 = 保留旧值）/证书校验开关/测试连接（一条「你好」走全链路，回显 HTTP 状态 + 耗时 + 回复片段）），数据面在 `services/ai-providers.ts`（键 `qt-ai-providers`；`aiLocalChat` 按协议构造请求并解析回复，`listModels` 网关不支持时可手填模型）。`daily-recommend.ts` 的 `askModelForPicks` 已接真实 `aiLocalChat`（两轮温度 0.4/0.2 + JSON 纠正重试，失败仍自动退回规则推荐）。分组两列切分由 `qtSplitByHeight` 自动重算。**2026-10-30 合并为一页两步（用户要求「看不出来这两个的联系性」）**：`ai` 组两行并成一行「AI 与模型」（key 仍是 `ai-providers`，值 = 引擎名 + `local` 时的生效供应商·模型），内联的模式 action-sheet（原 `showAiMode`/`openSheet`/`aiModeHintOf`）随之删除，模式只在页内改；`pages/ai-providers/index.uvue` 顶部加「第 1 步 · 选 AI 引擎」单选卡（2026-11 起复用 QtOption，选中红字与红边），下半「第 2 步 · 模型配置」用 `v-if="isLocal"` 才展开，非 `local` 只留一张说明卡与「改用本地模型精选」按钮；页面标题、`pages.json` 的 `navigationBarTitleText`、以及 `services/ai-providers.ts` 两处报错文案同步改成「AI 与模型 / 模型配置」口径；页面 `onShow` 增模式对账（模式可能在每日推荐页或助手胶囊里被改过）。文件路径仍是 `pages/ai-providers/index.uvue`（改名要同步四处路由/键表与五处文档引用，对用户零收益）。
 - **音源账号入口移到设置总览（2026-10-28 历史记录；当前标题与内容由下条更新）**：「音源账号」行加入 `qt-settings-overview` 的 `pack` 组（「音源包管理」下方），值 = `已登录 N 个音源 / 未登录，点此添加`（`readSourceAuthEntries().length`，storage 非响应式，`refreshAll` 里 `authTick` 递增触发重算），点击 `goSubpage("/pages/source-auth/index")`。`/pages/source-auth/index` 同时注册进 `QT_ROUTES`/`QT_TITLES`（窄屏标题「音源账号」）与 `QT_SETTINGS_ROUTES`（宽屏三栏：rail | 设置总览（当前项高亮，`CURRENT_CELL_ROUTES` 加 `source-auth`）| 账号页内容），从其它设置子页中栏点入走 `redirectTo` 就地换右栏。原音源包页的入口残留（注释块 + `authSummary`/`openSourceAuth` + `readSourceAuthEntries` import）已删除；该页 2026-10-25 隐藏入口时留的恢复注释随之失效。账号页本体与 `pages/web-login/index`（网页登录）未改动。
-- **音源平台管理（2026-11-13，用户纠正为同一套可拖动卡片）**：设置行、窄屏 chrome 和 [pages.json](<../../../pages.json>) 标题统一为「音源平台管理」，继续使用 `/pages/source-auth/index` 路由与 `source-auth` 设置键；总览摘要「平台 / 聚合 / 账号」保留登录数量。[平台页](<../../../pages/source-auth/index.uvue>) 只有一套 QtCard，由通用 [QtReorderList](<../components/qt-reorder-list/qt-reorder-list.uvue>) 承载：右侧手柄直接拖动优先顺序，标题展开平台启用、参与聚合搜索、登录、meta/play 和播放/下载音质。测量实际可变高度，跟手和目标占位只在拖动期间存在；pending 测量立即锁父滚动，松手一次保存并应用引擎，取消/迟到/外部变化不保存。禁用平台仍可拖动，遗留账号是固定锚点；完整策略保留不可用 ID 和 `enabled` 原值。`enabled=null` 为默认，`enabled=[]` 为在线平台全关，本地/播客不受影响；关闭平台不清凭据、授权或音质、不开始播放。每卡聚合布尔复用 QtSwitch，平台关闭时不可编辑，但原参与意愿保留。未配置/旧空数组保持默认全部，新全关同键保存 `{"version":1,"sources":[]}`，读取 `[]` 并在 MusicApi 调用包前返回空结果；非空白名单仍保留旧数组与暂不可用 ID，保存失败不广播成功。包页只保留安装/更新/包激活/卸载；缺包及策略升级提示仍去「音源包管理」。登录动作保持单行左右滚动（紧凑 88rpx / 宽屏 44px），`flow` / `maxWidth=720`、宽屏三栏与 `redirectTo` 不变。外部策略/聚合事件、registry generation、真实 `onShow` 重算；unload/unmount 仅撤销本页监听和迟到 UI 回执，不回滚全局偏好。`check:source-platform` 包含完整生产页面模板+实际 QtReorderList/QtSwitch/QtCard 与实际服务、registry、MusicApi，原扫码和全量检查链保留。**Native/HBuilderX、本人账号及紧凑/宽屏实机触摸与视觉验收 NOT RUN**；Vue host 模板不是 Vapor/Kotlin 编译证据。
+- **音源平台管理（2026-11-13，用户纠正为同一套可拖动卡片）**：设置行、窄屏 chrome 和 [pages.json](<../../../pages.json>) 标题统一为「音源平台管理」，继续使用 `/pages/source-auth/index` 路由与 `source-auth` 设置键；总览摘要「平台 / 聚合 / 账号」保留登录数量。[平台页](<../../../pages/source-auth/index.uvue>) 只有一套 QtCard，由通用 [QtReorderList](<../components/qt-reorder-list/qt-reorder-list.uvue>) 承载：右侧手柄直接拖动优先顺序，标题展开平台启用、参与聚合搜索、登录、meta/play 和播放/下载音质。测量实际可变高度，跟手和目标占位只在拖动期间存在；pending 测量立即锁父滚动，松手一次保存并应用引擎，取消/迟到/外部变化不保存。禁用平台仍可拖动，遗留账号是固定锚点；完整策略保留不可用 ID 和 `enabled` 原值。`enabled=null` 为默认，`enabled=[]` 为在线平台全关，本地/播客不受影响；关闭平台不清凭据、授权或音质、不开始播放。每卡聚合布尔复用 QtSwitch，平台关闭时不可编辑，但原参与意愿保留。未配置/旧空数组保持默认全部，新全关同键保存 `{"version":1,"sources":[]}`，读取 `[]` 并在 MusicApi 调用插件前返回空结果；非空白名单仍保留旧数组与暂不可用 ID，保存失败不广播成功。「插件中心」管理每个平台的安装、启停、更新、固定、回退和卸载，并提供线路排序、备用线路与数据设置。登录动作保持单行左右滚动（紧凑 88rpx / 宽屏 44px），`flow` / `maxWidth=720`、宽屏三栏与 `redirectTo` 不变。外部策略/聚合事件、registry generation、真实 `onShow` 重算；unload/unmount 仅撤销本页监听和迟到 UI 回执，不回滚全局偏好。`check:source-platform` 包含完整生产页面模板+实际 QtReorderList/QtSwitch/QtCard 与实际服务、registry、MusicApi，原扫码和全量检查链保留。**Native/HBuilderX、本人账号及紧凑/宽屏实机触摸与视觉验收 NOT RUN**；Vue host 模板不是 Vapor/Kotlin 编译证据。
 - **每日推荐页（2026-10-24，qt-pc DailyRecommendPage 全量对齐）**：`pages/daily-recommend/index.uvue`（与「每日新歌」`pages/daily` 是两个页面——后者是新歌流，前者是个性化推荐）。服务层 `services/daily-recommend.ts`（约 2840 行，qt-pc `src/lib/daily-recommend.ts` 的移植）+ `services/recommend-rank.ts` / `recommend-dimensions.ts` / `music-style.ts` / `recommend-types.ts` / `recommend-text.ts` / `ai-mode.ts` / `ai-server-picks.ts` 六件套；偏好数据源全走本地：收听统计 `stores/listen-stats`（effectiveCount 降序取 topTracks、聚合歌手）、收藏 `player.likedSongs`、本地歌单成员经 `pids` 反查、在线收藏歌单走 `musicApi.playlist` 详情、播放历史 `player.history`。模式三档**全局**（rule/local/server，真源 `ai-mode.ts`，每日推荐与音乐助手共用），页面上的「AI 模式设置」弹窗即写它；`server` 选项仅 `isQtAdmin()` 可见（qt-pc 同款门禁）。缓存按 `日期+模式+口味` 命中（`dailyRecommend.cache`，版本号 DAILY_RULE_VERSION），换一批同日合并 keys 供 7 天跨天去重。口味三档（心动/常听/探索）与冷启动风格种子（`dailyRecommend.seeds`，冷启动时展示平台分类 chips 让用户勾选）同 qt-pc。页面 UI 复用详情页骨架（qt-page-frame width-kind=detail + 宽屏左栏 whero + 窄屏 hero + list-view），行是自定义 `rc-row`（序号/封面/名称/`歌手 · 推荐理由`副行/更多），批量操作与排序走既有 useBatchSelect/useBatchActions。注意服务层导出多为 **async**（loadTodayResult/clearTodayResult/readMode/generateDailyRecommend），页面侧等待后再用；模式高亮等同步场景直接用 `ai-mode.ts` 的 readAiMode/saveAiMode。
 
 - **全站 UI 统一轮（2026-10-29，用户「按建议全部优化修复」）**：可复用的三条硬规矩写进本文——① **颜色只用皮肤令牌**：模板/CSS 里不再出现手写深色调色板（`-dark` 类 26 个已清零）与手写浅色分隔线（21 处清零），分隔线走 `themeStore.skin.divider`、次要文字只用 `skin.textMuted`（`#737b8e`）/`skin.textSubtle`（`#969dad`）两个值；`page-dark` 这类零 CSS 定义的死绑定一并删除，`themeStore.dark ?` 只允许出现在「颜色常量按明暗取值」的真实场景（现仅 `qt-skeleton-shine` 一处）。② **触控热区 ≥44dp**：纯图标按钮一律外套命中块而非放大图标——行内操作用 `qt-song-row`/`qt-song-row-lite` 的 `.row-hit`/`.lite-hit`（68rpx / 宽屏 40px），播放页工具键用 `.action-hit`/`.lyric-tool`，进度条 `.prog-range` 加高到可拖，首页搜索/铃铛 88rpx。③ **状态与动效分层**：空态与错误态统一用 `qt-empty`（错误态传 `icon="alert"` + `action-text="重新加载"`，与真空态文案分开）；进入动效统一 `uni_modules/qt-ui/composables/use-qt-reveal.ts`（列表错峰淡入，320ms/60ms，带兜底闸门），面板用「v-if 保留 + opacity/transform transition」而非直出直收（`qt-action-sheet` 0.22s、播放页底部面板 translateY 0.24s、封面淡入 0.32s），动效只碰 opacity/transform（Vapor 下位移需乘 pixelRatio）。**圆角家族化**（卡片 20rpx / 面板顶部 32rpx / 胶囊 999 / 封面 12rpx）列为下一轮独立改动，本轮未动，详见 `uni_modules/qt-ui/docs/ui-review.md` §3.12–3.13。
@@ -944,7 +946,7 @@ type Props = {
 
 ### 6.10 `qt-segmented` 横向滚动（2026-10 新增 `scrollable`）
 
-排行榜页的音源 tag 数量由数据包决定（官方包 6 个，v3 老包 4 个）。均分模式下 tag 一多，每个都被压到放不下文字；改成自适应宽度后又放不进一行。为此新增可选 prop：
+排行榜页的音源 tag 数量由当前可提供排行榜的插件决定。均分模式下 tag 一多，每个都被压到放不下文字；改成自适应宽度后又放不进一行。为此新增可选 prop：
 
 ```ts
 type Props = {
@@ -956,7 +958,7 @@ type Props = {
 ```
 
 ```vue
-<!-- scrollable：音源数量随数据包变化，标签多了要能横向滑，不能让文字被压扁 -->
+<!-- scrollable：音源数量随已启用插件变化，标签多了要能横向滑，不能让文字被压扁 -->
 <qt-segmented :list="sourceLabels" v-model="sourceIndex" scrollable @change="onSourceChange" />
 ```
 
@@ -1372,7 +1374,7 @@ type Props = {
 
 账号候选只认当前 metadata 包 `accountRecommendations[kind] === true`（2026-11-14 用户裁定对齐桌面四源口径：wyy/qq/kg/migu 的日推与私人 FM 均可启用；KG FM 为包内只读 login 批次，无 play/hash/playtime 反馈；kw/bili 上游无账号协议不出现）。选择使用该源当前保存且开启数据授权的本人账号，不修改 meta/play 开关、首页浏览源或 AI 模式。严格等待 meta setAuth ACK、当前账号/元包/策略后直接读取官方供给，失败不回退公共或应用算法。日推保留源顺序/数量/重复，账号模式隐藏应用口味和 AI 设置；FM 入队按曲目键去重、遵循本地屏蔽，下一首仅本机动作，无官方 like/skip/scrobble。
 
-菜单快照与全局请求 ID 共同守卫：账号/选择/包/策略变化、卸载、其他功能替换已选请求后，旧回调不保存、不导航、不关闭别人的弹层。日推页面用请求序号/选择 revision/非秘密 Context 防旧结果重露；FM 取消/外部队列优先，只有实际接受供给才提交 cursor；行点击由 Store 同步检查实际有序队列归属，只播放当前队列对象，删除/改序后立即 stop(false) 让位、不等待心跳或恢复旧快照。应用层改动无需重打原生基座，用户更新支持账号动作的数据包后在 HBuilderX 重新运行；离线/静态门禁不等同 Native、compact/wide 观感或本人 Cookie 现网验收。
+菜单快照与全局请求 ID 共同守卫：账号/选择/插件/策略变化、卸载、其他功能替换已选请求后，旧回调不保存、不导航、不关闭别人的弹层。日推页面用请求序号/选择 revision/非秘密 Context 防旧结果重露；FM 取消/外部队列优先，只有实际接受供给才提交 cursor；行点击由 Store 同步检查实际有序队列归属，只播放当前队列对象，删除/改序后立即 stop(false) 让位、不等待心跳或恢复旧快照。在 HBuilderX 用含验签和摘要接口的原生基座验证账号插件；离线/静态门禁不等同 Native、compact/wide 观感或本人 Cookie 现网验收。
 
 先查 [完整组件目录](<component-catalog.md>) 与源码再修改页面。选项族统一由 QtOption / QtCheckbox / QtSwitch / QtSegmented 表达状态，普通选择外壳用 QtSheet；禁止页面复制私 radio、勾号后缀、当前使用或开关。
 
@@ -1574,7 +1576,7 @@ backdrop-filter
 - 播放页背景层**不再用封面满铺底图**（2026-10 用户要求「播放详情里面的背景不要用封面的背景图片，改为无背景图片」）：删掉 `<image class="bg" mode="aspectFill">` 与平台色薄层 `.bg-tint`（后者由 `platformTint(platformKey(), 0.14)` 算色相），页面里只剩一层 `.shade`（`background-color: theme.skin.mediaScrim`，即 `rgba(0,0,0,0.52)`）。**保留 `.shade` 的理由**：播放页全部文字/图标走 `mediaText`（恒 `#ffffff`）/`mediaMuted`（恒白 70%），而浅色皮肤（linen `background ≈ #f6f7f8`）下不压暗会直接糊在浅底上；要彻底去掉这层，必须把整套 `media*` token 换成随皮肤明暗切换的 foreground 色，回归面大得多。封面图本身仍在宽屏 `.cover-img`、竖屏 `.disc-img`、队列与弹窗里正常展示，删的只是「铺满整页当背景」这一层。
 - 榜单/专辑详情页 hero 由 URL 参数构建：入口页必须把 `name` / `desc` / `pic` 随 `uni.navigateTo` 传入（依赖接口回填可能拿到空，版权受限专辑即返回空数据）。
 - 批量选择（§6.11）已接入歌单详情页、每日推荐页与歌手详情页：三页都复用 `use-batch-select.ts` + `qt-batch-bar` + `use-batch-actions.ts`，回执走底部居中的 `qt-toast-host`。2026-10-19 起歌单/每日两页接线一致、2026-10-22 歌手页并入：**窄屏**管理条放进吸顶 `.list-head`（`md` 档）；**宽屏**操作（含选择态批量条 `column` 档）全收进左栏封面块，列表顶不再有操作条。**选择态切换时不要给容器加/去 `border`**：`.list-head` 是定高 + 默认 `content-box`，补一条边框会让整条高出 2px，切进切出页面会跳。**只有歌单详情页显示收藏红心**（`canSavePlaylist = type != 'chart' && type != 'album'`；歌手页从无收藏钮），专辑/排行榜/歌手详情都不收藏——用户 2026-10-22 明确要求「只有歌单详情页面可以进行收藏，其他都不可以」。
-- 搜索页聚合搜索（2026-10-24，对齐 qt-pc SearchPage 的聚合形态）：歌曲分 Tab 下新增「聚合搜索」开关 chip（`.agg-row`，默认关、持久化 `qt-search-aggregate-mode`），开启后并发打全部音源合并成一条按相关性排序的列表（数据包 v7 走包内 `searchMerged` 入口；旧包降级为 `searchAll` 批次 + `services/aggregate-merge.ts` 本地合并——打分/去重/垃圾词规则与 qt-pc/src/lib/aggregate-merge.ts、qt-sources/src/actions/merge-search.ts 三方逐字一致，改一处必须三处同步）。歌曲分 Tab 行恒显音源徽标（`qt-song-row-lite :show-badge="true"`），翻页按 `aggregateSongKey` 跨页去重、包侧 `full=false` 即收尾；聚合模式每页条数 = 各源 `searchPageMax` 最小值，单源模式改为 `searchPageMaxOf(当前源)`（原写死 30）。「参与聚合搜索」白名单（[聚合服务](<../../../services/aggregate-sources.ts>)，未配置/旧空数组=默认全部，新显式全关=`[]`）：设置入口为音源平台管理的每张平台卡内 QtSwitch（2026-11-13，不再单独聚合卡片或 chips；新全关在包调用前返回空列表，非空白名单保留暂不可用 ID），改动后广播 `AGGREGATE_SOURCES_CHANGED_EVENT`，搜索页监听并自动刷新进行中的聚合搜索。
+- 搜索页聚合搜索（2026-10-24，对齐 qt-pc SearchPage 的聚合形态）：歌曲分 Tab 下新增「聚合搜索」开关 chip（`.agg-row`，默认关、持久化 `qt-search-aggregate-mode`），开启后由插件宿主的 `searchMerged` 入口按聚合白名单和能力选择平台，合并各源结果。歌曲分 Tab 行恒显音源徽标（`qt-song-row-lite :show-badge="true"`），翻页按 `aggregateSongKey` 跨页去重、宿主返回 `full=false` 即收尾；聚合模式每页条数 = 各源 `searchPageMax` 最小值，单源模式改为 `searchPageMaxOf(当前源)`（原写死 30）。「参与聚合搜索」白名单（[聚合服务](<../../../services/aggregate-sources.ts>)，未配置/旧空数组=默认全部，新显式全关=`[]`）：设置入口为音源平台管理的每张平台卡内 QtSwitch（2026-11-13，不再单独聚合卡片或 chips；新全关在插件调用前返回空列表，非空白名单保留暂不可用 ID），改动后广播 `AGGREGATE_SOURCES_CHANGED_EVENT`，搜索页监听并自动刷新进行中的聚合搜索。
 
 播放器和 MV 播放页使用 `fullWidth` 沉浸式模式；其他内容页使用居中限宽模式。页面改动后需要重新运行自定义基座，不能只依赖旧页面热刷新验证宽屏效果。
 
@@ -1906,7 +1908,7 @@ QtOption 新增 `preview` 布尔与 `preview` 插槽，用于竖向图文卡；�
 
 原生设备复核发现，宽屏缩回竖屏后，已挂载首页的迷你封面和图标会保留旧 rpx 比例，挤掉歌名。`qt-mini-player` 的封面、文字、内边距、球形控件和进度轨均按 `qtRpx` 的当前共享快照绑定 px；`qt-icon` 保持外部 size 单位，内部绑定当前 px，不要求各页面修改调用。转屏只重新计算几何，不增加监听或重新挂载播放器。播放设置的音效说明也直接读取实际 capabilities，支持音量增强而不支持输出格式的播放方式有独立说明，避免旧 `effectsSupported` 引用导致整个子页渲染失败。
 
-`check:playback-source` 执行真实 MusicApi / 注册表 / 页面动作 / 组件模板，在模拟原生边界下覆盖音源包增删、官方档位、选中定位、本地/播客、跨源与异步失效、暂停原生意图，以及紧凑/短横屏/宽屏/物理折叠区域的五档字号。`check:player-presentation` 继续验证旧风格偏好和歌词行为；这些检查不能替代 HBuilderX 编译和重新部署后的设备显示验证，证据分别记录。
+`check:playback-source` 执行真实 MusicApi / 注册表 / 页面动作 / 组件模板，在模拟原生边界下覆盖平台插件增删、官方档位、选中定位、本地/播客、跨源与异步失效、暂停原生意图，以及紧凑/短横屏/宽屏/物理折叠区域的五档字号。`check:player-presentation` 继续验证旧风格偏好和歌词行为；这些检查不能替代 HBuilderX 编译和重新部署后的设备显示验证，证据分别记录。
 
 ### 内容卡片与唱机图层（2026-11-08）
 
