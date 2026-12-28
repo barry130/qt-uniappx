@@ -111,8 +111,9 @@ TV 继续复用下方全部组件族。共享布局 `isTv` 控制字体/尺寸�
 | [qt-first-run-disclaimer](<../components/qt-first-run-disclaimer/qt-first-run-disclaimer.uvue>) | 首启读秒门禁，非普通可取消 sheet |
 | [qt-notice-splash](<../components/qt-notice-splash/qt-notice-splash.uvue>) | 公告关闭 / exit 与今日隐藏选择 |
 | [qt-upgrade-popup](<../components/qt-upgrade-popup/qt-upgrade-popup.uvue>) | 升级专用居中外壳；窗口自适应长正文、固定操作区；复用 RichText / Button，保留强制模式与下载状态 |
-| [qt-meta-pack-guide](<../components/qt-meta-pack-guide/qt-meta-pack-guide.uvue>) | 缺包引导，仅 go / dismiss |
-| [qt-pack-install-sheet](<../components/qt-pack-install-sheet/qt-pack-install-sheet.uvue>) | 安装确认 / 安装中关闭锁 |
+| [qt-plugin-guide](<../components/qt-plugin-guide/qt-plugin-guide.uvue>) | 首次安装与旧版本迁移引导，按需进入插件中心或跳过 |
+| [qt-plugin-install-sheet](<../components/qt-plugin-install-sheet/qt-plugin-install-sheet.uvue>) | 单平台安装确认、权限预览与安装中关闭锁 |
+| [qt-plugin-routes](<../components/qt-plugin-routes/qt-plugin-routes.uvue>) | 平台线路启停、优先级、允许换源范围、HTTP 请求和歌词封面偏好 |
 | [qt-listen-detail](<../components/qt-listen-detail/qt-listen-detail.uvue>) | 报告详情、trail、排序与每批 50 项 |
 | [qt-page-frame](<../components/qt-page-frame/qt-page-frame.uvue>) | 页面宿主、顶栏多 active 音源标签；shell 高度与底部预留同快照；full-width 由页面独立处理安全区；backgroundColor 可指定沉浸页面首帧底色并跳过框架壁纸，默认主题底色；原生宿主 onResize 同步共享快照，托管工具窄屏返回先关闭当前 pane |
 | [qt-side-nav](<../components/qt-side-nav/qt-side-nav.uvue>) | 路由 rail；64/96px，主入口与设置固定；切页/重挂/返回保留工具滚动位置，实际视口内不移动，越界按最近边缘露出；跟随能力/字号/窗口重测，隐藏回执隔离、卸载取消 |

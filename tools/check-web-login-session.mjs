@@ -2,6 +2,7 @@
 // Executes actual web-login, registry, music-api, source-quality, source-auth and source-web-login modules.
 // Only native WebView/cookies, installed-package filesystem facts, engine, Vue/store host and time are synthetic.
 // No actual accounts, credentials, production requests, native compilation or device-login proof.
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import { read, load, host, deferred, drain, noop } from './check-source-auth-session.mjs';
 import { preprocessPlatform } from './platform-preprocess.mjs';
@@ -31,13 +32,13 @@ function fixture({ holdInjection = false, nativeSupported } = {}) {
     return Promise.resolve('{}');
   };
   const service = load(read('services/source-auth.ts'), names('services/source-auth.ts'), {
-    uni: b.uni, invokeSource, setMetaAuthHook: noop,
+    ...pluginFixture(), uni: b.uni, invokeSource, setMetaAuthHook: noop,
   });
   const network = load(read('services/network-kind.ts'), names('services/network-kind.ts'), { uni: b.uni });
   const quality = load(read('services/source-quality.ts'), names('services/source-quality.ts'), { uni: b.uni, invokeSource, ...service, ...network });
   const { musicApi } = load(read('services/music-api.ts'), ['musicApi'], {
     uni: b.uni, invokeSource, ...service, ...quality,
-    ensureLocalStateRestored: async () => {}, activeMetaPack: () => ({ hash: 'fixture-package' }),
+    ...pluginFixture(),
   });
   const source = load(read('stores/source.ts'), ['useSourceStore'], { uni: b.uni, reactive: (value) => value, logWarn: noop });
   const registryApi = load(read('stores/source-registry.ts'), ['useSourceRegistryStore'], {

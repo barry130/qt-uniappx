@@ -83,6 +83,10 @@ function store(b, extra = {}) {
     isPlayUrlStale: () => false,
     isEncryptedMediaUrl: () => false,
     musicApi: {
+      resolveForPurpose: async (song, quality, purpose) => {
+        assert.equal(purpose, 'download');
+        return { url: song.url, actualQuality: quality, resolvedQuality: quality, referer: '', line: null };
+      },
       clampQualityFor: (_platform, quality) => quality,
       refererOf: () => '',
       actualQualityOf: () => '',

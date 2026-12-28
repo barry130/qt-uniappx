@@ -213,7 +213,7 @@ function jsonFields(text: string): UTSJSONObject {
     const parsed = JSON.parse(text) as UTSJSONObject;
     if (parsed != null && !Array.isArray(parsed)) return parsed;
   } catch (_) {
-    // Never include request parameters in validation errors.
+    throw new Error("请检查 JSON 键值对的格式");
   }
   throw new Error("请检查 JSON 键值对的格式");
 }

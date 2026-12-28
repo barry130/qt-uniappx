@@ -918,7 +918,7 @@ export async function ensureSourceAuthInjected(): Promise<void> {
   for (const entry of entries) {
     if (!canUseSourceAccount(entry.source)) continue;
     try { await applySourceAuthForSource(entry.source); }
-    catch (_) { /* 下一个插件有独立的登录态，继续对账。 */ }
+    catch (_) { continue; }
   }
   uni.$emit(SOURCE_AUTH_CHANGED_EVENT);
 }

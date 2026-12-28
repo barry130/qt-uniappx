@@ -1,5 +1,5 @@
 // Confirmed public seams: actual MusicApi.charts/chartDetail/clearPlayUrlCache
-// and chartCacheIdentity; package mutations use the actual source-bundle-fs API.
+// and chartCacheIdentity; package mutations use the actual plugin-files API.
 // The VM executes complete production modules, not extracted private methods.
 // Only native I/O, engine transport, storage, time and unrelated native imports
 // are adapters. These checks do not prove native compilation or device timings.
@@ -9,7 +9,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import { sourcePolicyFixture } from './source-policy-fixture.mjs';
 
-const modules = new Map(['services/http.ts', 'services/source-bundle-fs.uts',
+const modules = new Map(['services/http.ts', 'services/plugin-files.uts',
   'services/ttl-store.ts', 'services/music-api.ts'].map(path => [path,
   readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n')]));
 
@@ -51,21 +51,20 @@ function load(path, scope) {
   return context.__module;
 }
 
-const pack = (id, kind, versionCode = 1) => ({
-  id, kind, versionCode, name: id, versionName: String(versionCode), updateUrl: '',
-  dir: `/chart-fixture/source-bundle/install/${id}`, installedAt: 1000, updatedAt: 1000,
-  skipCodes: [], lastProbeAt: 0, installSource: 'file', installRef: 'fixture.js',
-  lastError: '', lastErrorAt: 0, signVerified: false,
-});
+const slot = (platform, digit) => ({ enabled: true, pinned: false, previous: null,
+  active: { manifest: { id: 'quietmusic.' + platform, platform, versionCode: 1 }, size: 200, sha256: digit.repeat(64) } });
+async function change(store, index, digit) {
+  const state = store.copyPluginState();
+  state.plugins[index].active.sha256 = digit.repeat(64);
+  await store.commitPlugins(state, null);
+}
 
 function runtime(storage = new Map()) {
   const env = { storage, files: new Map(), requests: [], storageReads: [], storageWrites: [],
     time: 100000, playRequests: [] };
-  const installed = [pack('meta-a', 'meta'), pack('meta-b', 'meta'), pack('play-a', 'play'), pack('play-b', 'play')];
-  env.files.set('/chart-fixture/source-bundle/state.json', JSON.stringify({
-    schema: 3, packs: installed, activeMetaId: 'meta-a', activeId: 'play-a', lastCheckAt: 0,
+  env.files.set('/chart-fixture/source-plugins/state.json', JSON.stringify({
+    schema: 4, revision: 1, routes: {}, plugins: [slot('wyy','a'), slot('kw','b'), { ...slot('qq','c'), enabled:false }],
   }));
-  for (const item of installed) env.files.set(`${item.dir}/${item.kind}-bundle.js`, 'fixture-artifact');
   class Clock extends Date { static now() { return env.time; } }
   const scope = {
     console, Date: Clock, UTSJSONObject,
@@ -85,7 +84,7 @@ function runtime(storage = new Map()) {
       return { url: 'https://audio.invalid/fixture.mp3', actualQuality: '320', size: 1000000, line: null, stalled: false };
     },
     isLoggedIn: () => false, qtDiag: () => {}, logInfo: () => {}, logErrV: () => {}, logWarn: () => {}, logWarnV: () => {},
-    preferredSource: () => null, sourcePlayLoginActive: () => false, sourceVipTierOf: () => '',
+    preferredIdentity: () => "", preferredLine: () => "", preferredSource: () => null, sourcePlayLoginActive: () => false, sourceVipTierOf: () => '',
     cachedQualityProfileOf: () => null, PROFILE_MODE_OFFICIAL: 'official', sourcePlayQualityOf: () => '',
     readSongEmbedded: async () => null, readLyricDisk: () => '', writeLyricDisk: () => {},
     removeLyricDisk: () => {}, clearLyricDisk: () => {}, mergeAggregateSongs: value => value, readAggregateSources: () => null,
@@ -99,7 +98,7 @@ function runtime(storage = new Map()) {
     },
   };
   Object.assign(scope, load('services/http.ts', scope));
-  const fs = load('services/source-bundle-fs.uts', scope);
+  const fs = load('services/plugin-files.uts', scope);
   Object.assign(scope, fs);
   Object.assign(scope, load('services/ttl-store.ts', scope));
   const { MusicApi } = load('services/music-api.ts', scope);
@@ -135,17 +134,18 @@ await check('cache identity tracks active slots, all installed revisions and inv
   await fs.ensureLocalStateRestored();
   const before = api.chartCacheIdentity();
   assert.equal(api.chartCacheIdentity(), before, 'unchanged package scope has a stable identity');
-  assert.equal(await fs.setActiveMeta('meta-b'), true);
+  await change(fs, 0, 'd');
   const metaChanged = api.chartCacheIdentity();
   assert.notEqual(metaChanged, before, 'same-version active meta switch changes identity');
-  assert.equal(await fs.setActive('play-b'), true);
+  await change(fs, 1, 'e');
   const playChanged = api.chartCacheIdentity();
   assert.notEqual(playChanged, metaChanged, 'same-version active play switch changes identity');
-  assert.equal(await fs.putPack(pack('meta-a', 'meta', 2)), true);
+  await change(fs, 2, 'f');
   const installedChanged = api.chartCacheIdentity();
   assert.notEqual(installedChanged, playChanged, 'inactive installed revision changes identity without changing pack count');
-  assert.equal(await fs.saveLocalState({ ...fs.localState(), packs: fs.packs().reverse() }), true);
-  assert.equal(api.chartCacheIdentity(), installedChanged, 'presentation ordering is not a package identity change');
+  const copy = fs.copyPluginState();
+  copy.plugins.reverse();
+  assert.equal(api.chartCacheIdentity(), installedChanged, 'unpublished edits do not alter cache identity');
   api.clearPlayUrlCache();
   assert.notEqual(api.chartCacheIdentity(), installedChanged, 'explicit cache invalidation advances identity even with unchanged package versions');
 });
@@ -169,7 +169,7 @@ await check('detail cache separates same-version active meta scopes in memory an
   await tick();
   env.requests[0].resolve(detailResponse('meta-a-song'));
   await a;
-  await fs.setActiveMeta('meta-b');
+  await change(fs, 0, 'd');
   const b = api.chartDetail(chart);
   await tick();
   assert.equal(env.requests.length, 2, 'switching only the active meta ID must miss the previous detail cache');
@@ -177,7 +177,7 @@ await check('detail cache separates same-version active meta scopes in memory an
   assert.equal((await b)[0].id, 'meta-b-song');
   const cold = runtime(env.storage);
   await cold.fs.ensureLocalStateRestored();
-  await cold.fs.setActiveMeta('meta-b');
+  await change(cold.fs, 0, 'd');
   const restored = await cold.api.chartDetail(chart);
   assert.equal(restored[0].id, 'meta-b-song', 'cross-start persistence must retain the selected package scope');
   assert.equal(cold.env.requests.length, 0);
@@ -189,7 +189,7 @@ await check('chart-list cache separates same-version active play scopes across s
   await tick();
   env.requests[0].resolve(chartsResponse('play-a-chart'));
   await a;
-  await fs.setActive('play-b');
+  await change(fs, 1, 'e');
   const b = api.charts('wyy');
   await tick();
   assert.equal(env.requests.length, 2, 'switching only the active play ID must miss the previous chart list');
@@ -197,7 +197,7 @@ await check('chart-list cache separates same-version active play scopes across s
   assert.equal((await b)[0].id, 'play-b-chart');
   const cold = runtime(env.storage);
   await cold.fs.ensureLocalStateRestored();
-  await cold.fs.setActive('play-b');
+  await change(cold.fs, 1, 'e');
   assert.equal((await cold.api.charts('wyy'))[0].id, 'play-b-chart');
   assert.equal(cold.env.requests.length, 0);
 });
@@ -296,7 +296,7 @@ await check('late detail from a changed installed-package scope cannot publish e
   await fs.ensureLocalStateRestored();
   const old = api.chartDetail(chart);
   await tick();
-  await fs.putPack(pack('meta-b', 'meta', 2));
+  await change(fs, 1, 'e');
   const fresh = api.chartDetail(chart);
   await tick();
   assert.equal(env.requests.length, 2, 'installed package revision changes isolate in-flight details too');
@@ -307,7 +307,7 @@ await check('late detail from a changed installed-package scope cannot publish e
   await old;
   assert.equal(env.storageWrites.length, writes, 'a late old package response must not be written under old or new package identity');
   assert.equal((await api.chartDetail(chart))[0].id, 'new-scope');
-  await fs.putPack(pack('meta-b', 'meta', 1));
+  await change(fs, 1, 'b');
   const returned = api.chartDetail(chart);
   await tick();
   assert.equal(env.requests.length, 3, 'returning to the old scope must not expose its invalidated late response');
@@ -319,7 +319,7 @@ await check('late chart list from a switched active meta scope cannot write a fr
   await fs.ensureLocalStateRestored();
   const old = api.charts('wyy');
   await tick();
-  await fs.setActiveMeta('meta-b');
+  await change(fs, 0, 'd');
   const fresh = api.charts('wyy');
   await tick();
   assert.equal(env.requests.length, 2);
@@ -332,7 +332,7 @@ await check('late chart list from a switched active meta scope cannot write a fr
   assert.equal((await api.charts('wyy'))[0].id, 'selected-meta');
   const cold = runtime(env.storage);
   await cold.fs.ensureLocalStateRestored();
-  await cold.fs.setActiveMeta('meta-b');
+  await change(cold.fs, 0, 'd');
   assert.equal((await cold.api.charts('wyy'))[0].id, 'selected-meta');
   assert.equal(cold.env.requests.length, 0);
 });
@@ -372,21 +372,19 @@ await check('a successful empty forced chart list invalidates the previous persi
   cold.env.requests[0].resolve(chartsResponse('recovered-chart'));
   assert.equal((await next)[0].id, 'recovered-chart');
 });
-await check('cache identity encodes accepted package IDs without delimiter collisions', async () => {
+await check('route and enablement changes cannot collide at the same manifest versions', async () => {
   const { api, fs } = runtime();
   await fs.ensureLocalStateRestored();
-  await fs.putPack(pack('meta-a|slot', 'meta'));
-  await fs.putPack(pack('slot|play-a', 'play'));
-  await fs.setActiveMeta('meta-a|slot');
-  await fs.setActive('play-a');
-  assert.equal(fs.localState().activeMetaId, 'meta-a|slot');
-  assert.equal(fs.localState().activeId, 'play-a');
-  const left = api.chartCacheIdentity();
-  await fs.setActiveMeta('meta-a');
-  await fs.setActive('slot|play-a');
-  assert.equal(fs.localState().activeMetaId, 'meta-a');
-  assert.equal(fs.localState().activeId, 'slot|play-a');
-  assert.notEqual(api.chartCacheIdentity(), left, 'distinct accepted active-slot tuples must not collide on an ID delimiter');
+  const first = api.chartCacheIdentity();
+  const state = fs.copyPluginState();
+  state.routes.set('wyy', new UTSJSONObject({ order: ['new'] }));
+  await fs.commitPlugins(state, null);
+  const second = api.chartCacheIdentity();
+  assert.notEqual(first, second);
+  const next = fs.copyPluginState();
+  next.plugins[1].enabled = false;
+  await fs.commitPlugins(next, null);
+  assert.notEqual(api.chartCacheIdentity(), second);
 });
 // The following checks protect unchanged limits and guard branches; their first
 // PASS is supplemental evidence, not a claimed new production RED/GREEN slice.

@@ -1,3 +1,4 @@
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -22,6 +23,7 @@ const storage=new Map();let files=new Set(),downloads=[],library=[],network='4g'
 const context=vm.createContext({console,collectionStorageKey:k=>k,UTSJSONObject:Json,parseJsonToUtso:t=>Object.assign(new Json(),JSON.parse(t)),
   uni:{getStorageSync:k=>storage.get(k)??(k.includes('local-audio')?library:''),setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),getNetworkType:o=>o.success({networkType:network}),$emit:noop},
   useDownloadsStore:()=>({items:downloads,find:s=>downloads.find(d=>d.song.id===s.id&&d.song.platform===s.platform)}),
+  ...pluginFixture(),preferredIdentity:()=>'',musicApi:{playConfigEpoch:()=>0,warmForPreload:async()=>true},
   statLocalFile:p=>files.has(p)?100:-1,logMsg:noop,logMsgWarn:noop,qtShowToast:noop,preferredSource:()=>null,
   STATE_KEY:'state',PROGRESS_KEY:'progress',DEFAULT_FAV_KEY:'fav',PRELOAD_TTL_MS:300000,RADIO_RESUME_KEY:'qt-radio-resume-on-restart',
   audioPlayer:{setRepeatMode:n=>calls.push(['repeat',n]),stop:()=>calls.push(['stop']),getGapless:()=>true,preloadTrack:p=>calls.push(['preload',p])},
@@ -80,8 +82,8 @@ await check('favorites preserve new local URI and repair old favorites before ti
 await check('mobile gapless does not fetch next online audio; Wi-Fi uses one guarded preload; local never preloads online',async()=>{
   const p=host();p.playing=true;const next=song('remote');calls.length=0;
   p.warmNextOnlineUrl(next);assert.equal(calls.length,0);
-  network='wifi';p.warmNextOnlineUrl(next);assert.equal(calls.filter(x=>x[0]==='preload').length,1);
-  p.warmNextOnlineUrl(song('2'));assert.equal(calls.filter(x=>x[0]==='preload').length,1);
+  network='wifi';p.warmNextOnlineUrl(next);await Promise.resolve();assert.equal(calls.filter(x=>x[0]==='preload').length,1);
+  p.warmNextOnlineUrl(song('2'));await Promise.resolve();assert.equal(calls.filter(x=>x[0]==='preload').length,1);
 });
 for(const empty of [false,true])await check('FM cold start keeps its queue and position paused; exit restores ordinary snapshot, empty='+empty,()=>{
   const p=host();const a=song('ordinary');p.current=empty?null:a;p.queue=empty?[]:[a];p.progress=empty?0:37.5;p.duration=200;p.playing=true;p.lockedNextMid='wyy:later';

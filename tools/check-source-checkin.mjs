@@ -1,3 +1,4 @@
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import { deferred, drain, host, load, read } from './check-source-auth-session.mjs';
 import { sourcePolicyFixture } from './source-policy-fixture.mjs';
@@ -24,7 +25,7 @@ async function fixture() {
     if (reply.fail) throw Error('network');
     return JSON.stringify(reply.value);
   };
-  const auth = load(authText, names(authText), { uni: boundary.uni, invokeSource, setMetaAuthHook: () => {}, Date: Clock });
+  const auth = load(authText, names(authText), { ...pluginFixture(), uni: boundary.uni, invokeSource, setMetaAuthHook: () => {}, Date: Clock });
   await auth.saveSourceAuthAccount('bodian', 'test-session', user('123'), '');
   const registry = { catalog: [{ id: 'bodian', auth: { dailyCheckIn: true } }], ensure: async () => {} };
   const create = () => load(checkInText, names(checkInText), { ...auth, uni: boundary.uni,

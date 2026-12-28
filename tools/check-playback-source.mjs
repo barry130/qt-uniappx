@@ -1,5 +1,6 @@
 // Execute the real services, page actions and component templates. Native I/O,
 // engine replies and window/lifecycle callbacks are adapters, not device proof.
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -59,6 +60,7 @@ function serviceHost() {
   let response = () => ({ url: "https://audio.invalid/stream", actualQuality: "eco", size: 800000, line: null, stalled: false });
   const engineCalls = [];
   const context = {
+    ...pluginFixture(), preferredLine: () => "", preferredIdentity: value => JSON.stringify(preferences.get(value.platform + ":" + value.id)) ?? "",
     UTSJSONObject, uni, parseJsonToUtso: text => toUTS(JSON.parse(text)),
     preferredSource: value => preferences.get(value.platform + ":" + value.id) ?? null,
     sourceEnabled: id => enabled.has(id) || id === "local" || id === "podcast",

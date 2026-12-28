@@ -1901,8 +1901,6 @@ class PlayerStore {
       const preference = preferredIdentity(s);
       if (preference) uri += "&choice=" + encodeURIComponent(preference);
       if (this.manualMid == mid) uri += "&once=" + this.manualToken;
-      // 命中旧音频时不会触发懒解析，已保存的选择就会被绕过。
-      if (preferred != null) uri += "&source=" + encodeURIComponent(preferred.platform + ":" + preferred.id);
     }
     const item: AudioPlaylistItem = {
       mediaId: mid,

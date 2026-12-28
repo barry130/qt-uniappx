@@ -63,8 +63,21 @@ export function savePreferredSource(original: Song, candidate: Song, lineId: str
   if (!candidate.id || !candidate.platform || candidate.platform == "local" || candidate.platform == "podcast"
       || (lineId.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/.test(lineId))) throw new Error("播放线路无效");
   const key = keyOf(original);
-  const next = read().filter(item => item.key != key);
-  next.push({ key, lineId, song: clean(candidate) });
+  const entries = read();
+  const next = entries.filter(item => item.key != key).map(item => ({ key: item.key, song: item.song, lineId: item.lineId }));
+  const song = clean(candidate);
+  if (lineId.length == 0) {
+    // Preserve older platform-only choice families. Explicit lines stay on the original song.
+    const previous = entries.find(item => item.key == key);
+    const family = previous == null ? key : keyOf(previous.song);
+    const target = keyOf(song);
+    for (const item of next) {
+      const destination = keyOf(item.song);
+      if (!item.lineId && (destination == key || destination == family || item.key == target)) item.song = song;
+    }
+    if (target != key && !next.some(item => item.key == target)) next.push({ key: target, lineId, song });
+  }
+  next.push({ key, lineId, song });
   write(next);
 }
 

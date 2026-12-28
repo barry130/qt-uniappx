@@ -251,7 +251,7 @@ await check("native service imports exist on all three platform facades", () => 
       const native = read(`uni_modules/${plugin}/utssdk/${directory}/index.uts`);
       const contract = read(`uni_modules/${plugin}/utssdk/interface.uts`);
       const names = new Set([...`${native}\n${contract}`.matchAll(/^export\s+(?:(?:async\s+)?function|const|let|class|type|interface)\s+(\w+)/gm)].map(m => m[1]));
-      for (const service of ["audio-player.uts", "dlna.uts", "app-native.uts", "source-bundle-fs.uts", "logger.uts", "listen-clock.uts"]) {
+      for (const service of ["audio-player.uts", "dlna.uts", "app-native.uts", "plugin-files.uts", "logger.uts", "listen-clock.uts"]) {
         const selected = preprocessPlatform(read(`services/${service}`), platform);
         for (const match of selected.matchAll(/^import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+["']@\/uni_modules\/([^"']+)["'];?/gm)) {
           if (match[2] != plugin) continue;

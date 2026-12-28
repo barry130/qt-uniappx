@@ -727,9 +727,9 @@ await check('management page title/navigation is renamed while route/key and pac
   const chromeApi = load(chrome, exported(chrome), { ref: Vue.ref, getCurrentPages: () => [] });
   assert.equal(chromeApi.qtPageTitle('/pages/source-auth/index'), '音源平台管理');
   assert.equal(chromeApi.qtIsSettingsRoute('/pages/source-auth/index'), true);
-  assert.equal(chromeApi.qtPageTitle('/pages/source-pack/index'), '音源包管理');
+  assert.equal(chromeApi.qtPageTitle('/pages/source-pack/index'), '插件中心');
   assert.match(overview, /key:\s*"source-auth"[^\n]*title:\s*"音源平台管理"/);
-  assert.match(overview, /安装\s*\/\s*更新\s*\/\s*卸载/);
+  assert.match(overview, /安装\s*\/\s*更新\s*\/\s*线路优先级/);
   assert.match(overview, /平台\s*\/\s*聚合\s*\/\s*账号/);
   assert.match(recommendation, /音源平台管理/); assert.match(recommendation, /\/pages\/source-auth\/index/);
   assert.doesNotMatch(recommendation, /音源账号|音源包管理/);

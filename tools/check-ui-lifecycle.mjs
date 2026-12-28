@@ -323,7 +323,7 @@ for (const page of ['daily', 'playlist']) {
           uni: { $off: noop, createSelectorQuery: () => ({
             select() { return this; }, boundingClientRect(fn) { replies.push(fn); return this; }, exec: noop,
           }) },
-          SOURCE_PACKS_CHANGED_EVENT: '', SOURCE_POLICY_CHANGED_EVENT: '', PLAYLIST_FOLLOW_CHANGED: '',
+          PLUGINS_CHANGED_EVENT: '', SOURCE_POLICY_CHANGED_EVENT: '', PLAYLIST_FOLLOW_CHANGED: '',
           SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed', RECOMMENDATION_SOURCE_CHANGED_EVENT: 'qt-recommendation-source-changed',
           onPacksChanged: noop, onSourcePolicyChanged: noop, onFollowChanged: noop,
           onSourceAuthChanged: noop, onRecommendationSourceChanged: noop,
@@ -347,7 +347,7 @@ await check('daily recommendations: all departure hooks invalidate loading and r
     const api = load('pages/daily-recommend/index.uvue',
       ['alive', 'loadSeq', 'running', 'displayContext', 'displayIdentity', 'disposeRecommendationPage'], {
         ...host.scope, uni: { $off: (event, handler) => removed.push([event, handler]) },
-        SOURCE_POLICY_CHANGED_EVENT: 'policy', SOURCE_PACKS_CHANGED_EVENT: 'packs',
+        SOURCE_POLICY_CHANGED_EVENT: 'policy', PLUGINS_CHANGED_EVENT: 'packs',
         SOURCE_AUTH_CHANGED_EVENT: 'auth', RECOMMENDATION_SOURCE_CHANGED_EVENT: 'recommendations',
         SONG_STYLE_ENABLED_CHANGED_EVENT: 'song-style',
         onSourcePolicyChanged: noop, onSourceAuthChanged: noop, onRecommendationSourceChanged: noop, onSongStyleEnabledChanged: noop,
@@ -399,7 +399,7 @@ await check('playlist plaza: removed viewport and category panel cannot schedule
       uni: { $off: noop, createSelectorQuery: () => ({
         select() { return this; }, boundingClientRect(fn) { replies.push(fn); return this; }, exec: noop,
       }) },
-      SOURCE_PACKS_CHANGED_EVENT: '', SOURCE_POLICY_CHANGED_EVENT: '', onPacksChanged: noop,
+      PLUGINS_CHANGED_EVENT: '', SOURCE_POLICY_CHANGED_EVENT: '', onPacksChanged: noop,
     });
   api.measureViewport(); api.measureCategoryPanel();
   assert.equal(panelMeasures, 1);
@@ -645,7 +645,7 @@ await check('search waiting for load-more stops when its page is removed and rel
       allLoaded: false, runAllSections: async () => requests++, runSearch: async () => requests++,
       qtShowToast: noop, uni: { $off: noop }, onPacksChanged: noop, onAggSourcesChanged: noop,
       NETWORK_ONLINE_EVENT: 'qt-network-online', onSearchOnline: noop, resumeFailedSearch: noop,
-      SOURCE_PACKS_CHANGED_EVENT: '', SOURCE_POLICY_CHANGED_EVENT: '', AGGREGATE_SOURCES_CHANGED_EVENT: '',
+      PLUGINS_CHANGED_EVENT: '', SOURCE_POLICY_CHANGED_EVENT: '', AGGREGATE_SOURCES_CHANGED_EVENT: '',
     });
     const pending = api.searchCurrent('song');
     assert.equal(h.timers.size, 1);

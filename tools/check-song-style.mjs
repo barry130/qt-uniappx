@@ -121,11 +121,11 @@ function loadSongStyleHarness({
     isEncryptedMediaUrl: url => typeof url === "string" && /\.m3u8(\?|$)/i.test(url),
     localFileFor: async song => localFiles[song.platform + ":" + song.id] ?? null,
     musicApi: {
-      playUrl: async (song, br) => {
+      resolveForPurpose: async (song, br, purpose) => {
+        assert.equal(purpose, "preload");
         playUrlCalls.push({ song, br });
-        return playUrlFn ? playUrlFn(song, br) : "";
+        return { url: playUrlFn ? await playUrlFn(song, br) : "", referer: playRefererFn ? playRefererFn(song, br) : "" };
       },
-      playRefererOf: (song, br) => (playRefererFn ? playRefererFn(song, br) : ""),
     },
     audioCapabilities: () => ({ equalizer: true }),
     audioPlayer: {
