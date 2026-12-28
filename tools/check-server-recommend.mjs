@@ -834,7 +834,7 @@ await check("SR-06 server source requires login and style recognition and keeps 
       canShowServerRecommend: () => styleEnabled && loggedIn,
       canUseServerRecommend: () => styleEnabled && loggedIn,
       SOURCE_AUTH_CHANGED_EVENT: "qt-source-auth-changed",
-      SOURCE_PACKS_CHANGED_EVENT: "qt-source-packs-changed",
+      PLUGINS_CHANGED_EVENT: "qt-source-plugins-changed",
       SOURCE_POLICY_CHANGED_EVENT: "qt-source-policy-changed",
       SONG_STYLE_ENABLED_CHANGED_EVENT: "qt-song-style-enabled-changed",
       qtActionSheetState: sheet.qtActionSheetState,
@@ -1032,7 +1032,7 @@ await check("SR-07 server FM keeps retry request IDs/parameters, renews accepted
         };
       },
       SOURCE_AUTH_CHANGED_EVENT: "qt-source-auth-changed",
-      SOURCE_PACKS_CHANGED_EVENT: "qt-source-packs-changed",
+      PLUGINS_CHANGED_EVENT: "qt-source-plugins-changed",
       SOURCE_POLICY_CHANGED_EVENT: "qt-source-policy-changed",
       SONG_STYLE_ENABLED_CHANGED_EVENT: "qt-song-style-enabled-changed",
     },

@@ -1353,17 +1353,19 @@ export async function analyzeSongStyleOffline(
 
     // 3. 模式 2 手动触发且允许下载时：优先取 128k 临时下载，推理完即删
     if (resolvedAudio == null && allowDownload && song.platform != "local" &&
-        typeof musicApi != "undefined" && musicApi != null && typeof musicApi.playUrl == "function") {
+        typeof musicApi != "undefined" && musicApi != null && typeof musicApi.resolveForPurpose == "function") {
       let playUrl = "";
+      let referer = "";
       try {
-        playUrl = await musicApi.playUrl(song, "128");
+        const resolved = await musicApi.resolveForPurpose(song, "128", "preload");
+        playUrl = resolved.url;
+        referer = resolved.referer;
       } catch (_) {
         playUrl = "";
       }
       if (!isOwned()) return { ok: false, reason: "cancelled", record: null };
       const encrypted = typeof isEncryptedMediaUrl == "function" && isEncryptedMediaUrl(playUrl);
       if (playUrl.length > 0 && /^https?:\/\//i.test(playUrl) && !encrypted) {
-        const referer = typeof musicApi.playRefererOf == "function" ? musicApi.playRefererOf(song, "128") : "";
         const tmpDir = styleTempDirForNative();
         const dlPath = tmpDir.length > 0 ? tmpDir + "/dl-" + sequence + "-" + Date.now() + ".audio" : "";
         const downloadedPath = await downloadAudioForOfflineStyle(playUrl, referer, dlPath, isOwned);

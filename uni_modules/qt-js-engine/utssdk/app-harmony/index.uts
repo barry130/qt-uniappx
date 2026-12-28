@@ -8,7 +8,7 @@
  *          ├─ prelude.uts 注入：__qtHost / __qtCall / __qtPump / __qtResolveHttp ...
  *          └─ bootstrap 注入：__qtEnv* 信封 + 模块装载（import 受拦 URL）
  *
- * 上层（services/source-engine.uts）与音源包（meta-bundle.js / play-bundle.js）
+ * 上层（services/source-engine.uts）与单一的插件宿主模块
  * 对平台完全无感：**函数名、签名、返回值、错误文本、泵协议一字不改**。
  *
  * ---------------------------------------------------------------------------
@@ -43,7 +43,7 @@
  * ---------------------------------------------------------------------------
  * · 定时器归原生管：prelude 把 setTimeout/setInterval 换成打 {k:'T'} 给原生，
  *   到点由原生求值 __qtEnvFireTimer(id) 回来。页面被后台/不可见时节流
- *   （ArkWeb 会把不可见页面的定时器降到 1s 级）伤不到音源包的定时逻辑。
+ *   （ArkWeb 会把不可见页面的定时器降到 1s 级）伤不到音源插件的定时逻辑。
  * · 回调一律「投递」而非同步调用：安卓用 Handler.post 保证回调不在调用栈里同步
  *   触发；鸿蒙主线程本身就是回调线程，所以这里用 setTimeout(fn, 0) 显式让出
  *   一拍（onMain）。不这么做的话，P Promise 包装层会遇到「先回调后置状态」。
@@ -124,7 +124,7 @@ import { fileIo as fs } from '@kit.CoreFileKit' // [A4]
 import { util } from '@kit.ArkTS' // [A2] Uint8Array → string
 import { buffer } from '@kit.ArkTS' // [A5'] ArrayBuffer → 逐字节读取（FLAC 位深嗅探）
 import { BusinessError } from '@kit.BasicServicesKit' // [A5] 回调错误参数类型
-import { QtJsArkWebHost, verifyPackSignatureNative } from './builder.ets' // 唯一允许的 uts → ets 方向
+import { QtJsArkWebHost, verifyPackSignatureNative, pluginDigestNative } from './builder.ets' // 唯一允许的 uts → ets 方向
 import { QT_JS_PRELUDE } from './prelude.uts'
 import type {
 	QtJsStart,
@@ -132,7 +132,6 @@ import type {
 	QtJsEvaluate,
 	QtJsIsRunning,
 	QtJsLoadBundle,
-	QtJsLoadPlayBundle,
 	QtJsInvoke,
 	QtJsDropOp,
 	QtJsIsHealthy,
@@ -255,7 +254,7 @@ function resourcePathTry(relPath: string): TextProbe {
 /**
  * 路径归一：uni.downloadFile 在鸿蒙上返回的 tempFilePath 是 `file://` URI，
  * @ohos.file.fs 的这些入口只认沙箱绝对路径（`/data/storage/...`），带前缀直接
- * No such file（2026-10-25 真机：链接安装音源包在鸿蒙全挂、安卓正常，根因即此）。
+ * No such file（2026-10-25 真机：链接安装音源插件在鸿蒙全挂、安卓正常，根因即此）。
  * 只剥前缀不做别的加工：`file:///data/...` → `/data/...`；普通路径原样返回。
  */
 function normalizeFsPath(path: string): string {
@@ -1000,7 +999,7 @@ function lowerAscii(s: string): string {
 // ============================================================================
 
 /** 宿主 API 版本：services/source-engine.uts 会严格比对，不一致直接判引擎不可用 */
-const HOST_API_VERSION = 1
+const HOST_API_VERSION = 2
 /**
  * 引擎名。**只用于日志**（source-engine.uts 只把 info.engine 打进日志，
  * 不做平台分支），保持 'webview-v8' 可以让「音源引擎就绪」的日志在两端一致。
@@ -1042,10 +1041,8 @@ const TINY_RANGE_MAX_BYTES = 255
  * onInterceptRequest 的拦截判定（builder.ets 按 path 匹配）。
  */
 const BASE_URL = 'https://qt.local/'
-/** meta bundle 的受拦路径 */
+/** 插件宿主的受拦路径 */
 const BUNDLE_PATH = '/qt-bundle.js'
-/** play bundle 的受拦路径（与 meta 分槽，互不覆盖） */
-const PLAY_PATH = '/qt-play-bundle.js'
 /**
  * bundle 的**绝对** URL。
  * 与安卓同一个坑：bootstrap 是被注入的脚本，注入脚本的 base URL 是 about:blank，
@@ -1053,7 +1050,6 @@ const PLAY_PATH = '/qt-play-bundle.js'
  * import() is called from a CORS-cross-origin script"）。绝对 URL 不依赖 base。
  */
 const BUNDLE_URL = 'https://qt.local' + BUNDLE_PATH
-const PLAY_URL = 'https://qt.local' + PLAY_PATH
 /** 空白文档：prelude 与 bootstrap 都靠注入，HTML 里不放任何脚本 */
 const BLANK_HTML =
 	'<!doctype html><html><head><meta charset="utf-8">' +
@@ -1123,8 +1119,6 @@ let gEngineVersion = ''
 let gWaiters: Waiter[] = []
 /** 泵是否已排期（防止重复排期把泵打成高频空转） */
 let gPumpScheduled = false
-/** 播放包模块 URL 的自增序号（模块图按完整 URL 缓存，见 loadPlay 注释） */
-let gPlaySeq = 0
 /** 最近一次求值的错误（空串表示无错）；安卓侧同名字段同语义 */
 let gLastEvalError = ''
 
@@ -1189,13 +1183,13 @@ function quoteAscii(s: string): string {
 /**
  * 把文本包成「单引号 JS 字面量」，供**求值表达式**内嵌。
  *
- * 单引号是刻意的：音源包的 JSON 文本里全是双引号，用单引号当定界符可以让绝大多数
+ * 单引号是刻意的：音源插件的 JSON 文本里全是双引号，用单引号当定界符可以让绝大多数
  * 字符免转义（下面先扫一遍，干净就直接包，脏才逐字符转义）。
  * 需要转义的集合与安卓的 QT_JS_ESC_PATTERN 一致：
  *   控制字符（<0x20）、单引号、反斜杠、代理区码位（\ud800-\udfff）、U+2028/U+2029。
  * 代理区与 U+2028/2029 必须转义的理由：它们出现在 JS 字符串字面量里会被
  * 「行长分割/编码」环节弄坏（U+2028/2029 在旧语义里是换行符），
- * 而音源包产物是压缩过的，里面完全可能有这些码位。
+ * 而音源插件产物是压缩过的，里面完全可能有这些码位。
  */
 function quoteJs(s: string): string {
 	if (!jsNeedsEscape(s)) {
@@ -1607,7 +1601,7 @@ const QT_HARMONY_BOOTSTRAP = `
   // official 包产物已核对：backend.fetch 是对象方法、'XMLHttpRequest' 只出现在
   // 请求头字符串里——收缴不影响官方线路。
   var __qtDenyApi = function (name) {
-    return function () { throw new Error('音源包环境禁止使用 ' + name); };
+    return function () { throw new Error('音源插件环境禁止使用 ' + name); };
   };
   try { delete globalThis.fetch; } catch (e) {}
   try { globalThis.XMLHttpRequest = __qtDenyApi('XMLHttpRequest'); } catch (e) {}
@@ -1692,43 +1686,6 @@ const QT_HARMONY_BOOTSTRAP = `
     return globalThis.__qtEnv(function () { return String(globalThis.__qtLoadStatus); });
   };
 
-  // ---------- 播放包模块装载 ----------
-  // 与 meta 共用「内存直供 + 动态 import」通道，但状态与校验对象都分开：
-  // meta 数的是 __qtEntries 入口数，播放包认的是 __qtPlayPackFactory。
-  // 两者互不覆盖，所以不能用同一份 __qtLoadStatus（meta 重装会把播放包的状态冲掉）。
-  globalThis.__qtPlayLoadStatus = 'pending';
-
-  globalThis.__qtImportPlay = function (url) {
-    globalThis.__qtPlayLoadStatus = 'pending';
-    // 覆盖式归零：不清掉的话，「旧包的工厂还挂在全局 + 本次 import 只命中模块缓存
-    // 而没有重新执行」会被下面的 typeof 判成装载成功，等于把旧包当新包用。
-    globalThis.__qtPlayPackFactory = undefined;
-    globalThis.__qtPlayFactoryStash = undefined;
-    import(url).then(function () {
-      var f = globalThis.__qtPlayPackFactory;
-      if (typeof f == 'function') {
-        // 另存一份给宿主交接用：meta 的 installPlayPack 在求值传入的 code **之前**
-        // 会先把 __qtPlayPackFactory 置空，之后才读回工厂（见 meta-entries.ts
-        // evalPlayPackFactory）。所以宿主不能直接传「读 __qtPlayPackFactory」的桩，
-        // 那读到的是 undefined；要传「读这份暂存」的桩，把工厂交回 meta 完成装配。
-        globalThis.__qtPlayFactoryStash = f;
-        globalThis.__qtPlayLoadStatus = 'ok';
-      } else {
-        globalThis.__qtPlayLoadStatus = 'err:该文件不是有效的播放音源包（未挂出 __qtPlayPackFactory）';
-      }
-    }, function (err) {
-      var name = (err && err.name) ? String(err.name) : '';
-      var msg = (err && err.message) ? String(err.message) : String(err);
-      // SyntaxError 表示 parse 期就被拦下、顶层一行都没执行
-      globalThis.__qtPlayLoadStatus = 'err:' + (name == 'SyntaxError' ? '语法错误：' : '') + msg;
-    });
-    return 'pending';
-  };
-
-  globalThis.__qtEnvPlayLoadStatus = function () {
-    return globalThis.__qtEnv(function () { return String(globalThis.__qtPlayLoadStatus); });
-  };
-
   // 诊断用：页面真实的 origin / baseURI。装载失败时带进错误信息，一眼分辨
   // 「文档 base URL 没生效」还是「模块抓取被 CORS 拦下」。
   // 鸿蒙侧格外关键：loadData 的 baseUrl 是否真的决定了 origin，就靠这行输出判断。
@@ -1788,7 +1745,7 @@ function opStart(first: QtJsStartCallback, done: () => void): void {
 	}
 	gStarting = true
 	const epoch = gStartSeq
-	const host = new QtJsArkWebHost(BUNDLE_PATH, PLAY_PATH, BASE_URL, BLANK_HTML, HOST_NODE_ID)
+	const host = new QtJsArkWebHost(BUNDLE_PATH, BASE_URL, BLANK_HTML, HOST_NODE_ID)
 	gHost = host
 	gRenderGone = false
 	host.onRenderGone(() => {
@@ -1933,10 +1890,7 @@ function opStop(callback: QtJsVoidCallback, done: () => void): void {
 }
 
 // ============================================================================
-// 语义层（八）：bundle 装载（meta / play 同一套通道，三个槽必须分开）
-//   · 源码分开：meta 与 play 各自一份内存源码（builder.ets 分槽持有）；
-//   · 状态分开：__qtLoadStatus / __qtPlayLoadStatus（meta 重装不能冲掉播放包状态）；
-//   · 校验分开：meta 数 __qtEntries 入口数，播放包认 __qtPlayPackFactory。
+// 语义层（八）：已核验的插件宿主，按引擎生命周期装载一次。
 // ============================================================================
 
 /** 文本里的十进制数字（与安卓 v8EntriesCount 同款：只认 0-9，遇 `.` 或其它字符停） */
@@ -1959,17 +1913,17 @@ function countOfText(s: string): number {
 }
 
 /**
- * 装载 bundle / 播放包。
+ * 装载插件宿主。
  *
  * 装载闸门三步（与安卓、与 PC 侧 QuickJS 完全一致）：
  *   ① 语法校验 → import 的 reject（e.name === 'SyntaxError'，此时顶层零执行）
  *   ② 执行     → import 的 resolve
- *   ③ 校验入口 → meta 数 __qtEntries 键数；播放包认 __qtPlayPackFactory
+ *   ③ 检查 __qtEntries 已注册
  *
  * 源码不经 quoteJs 进求值串（那是 1.7MB 的字符串字面量，安卓为此专门改道落盘+import）：
  * 鸿蒙这边源码放在原生内存里，由 onInterceptRequest 按 URL 直供，只把 URL 交给 JS。
  */
-function opLoadBundle(code: string, play: boolean, callback: QtJsVoidCallback, done: () => void): void {
+function opLoadBundle(code: string, callback: QtJsVoidCallback, done: () => void): void {
 	if (gPoisoned) {
 		deliverVoid(callback, false, '引擎已停用，需重启音源引擎')
 		done()
@@ -1986,21 +1940,9 @@ function opLoadBundle(code: string, play: boolean, callback: QtJsVoidCallback, d
 		return
 	}
 	const host = gHost!
-	const prefix = play ? '播放包' : 'bundle '
-	if (play) {
-		host.setPlaySource(code)
-	} else {
-		host.setBundleSource(code)
-	}
-	let trigger = '__qtImportBundle()'
-	if (play) {
-		// 模块图按**完整 URL** 缓存，而播放包会在同一引擎生命周期里反复装载
-		// （切换生效包/覆盖更新）。URL 不变时第二次 import 直接命中缓存、不重新执行，
-		// 拿到的还是旧包的工厂——所以每次带自增序号击穿缓存。
-		// onInterceptRequest 只按 path 匹配，查询串不参与判定。
-		gPlaySeq += 1
-		trigger = '__qtImportPlay("' + PLAY_URL + '?v=' + gPlaySeq + '")'
-	}
+	const prefix = '插件宿主'
+	host.setBundleSource(code)
+	const trigger = '__qtImportBundle()'
 	const t0 = Date.now()
 	evalStep(trigger, (v: string, err: string) => {
 		if (err.length > 0) {
@@ -2008,13 +1950,13 @@ function opLoadBundle(code: string, play: boolean, callback: QtJsVoidCallback, d
 			done()
 			return
 		}
-		pollLoadStatus(play, t0, callback, done)
+		pollLoadStatus(t0, callback, done)
 	})
 }
 
 /** 轮询装载状态（import 是异步的，状态由 bootstrap 写在全局） */
-function pollLoadStatus(play: boolean, t0: number, callback: QtJsVoidCallback, done: () => void): void {
-	const prefix = play ? '播放包' : 'bundle '
+function pollLoadStatus(t0: number, callback: QtJsVoidCallback, done: () => void): void {
+	const prefix = '插件宿主'
 	if (gRenderGone) {
 		deliverVoid(callback, false, 'WebView 渲染进程已崩溃，需重启音源引擎')
 		done()
@@ -2025,7 +1967,7 @@ function pollLoadStatus(play: boolean, t0: number, callback: QtJsVoidCallback, d
 		done()
 		return
 	}
-	evalStep(play ? '__qtEnvPlayLoadStatus()' : '__qtEnvLoadStatus()', (st: string, err: string) => {
+	evalStep('__qtEnvLoadStatus()', (st: string, err: string) => {
 		if (st.length == 0) {
 			// 求值本身失败（超时/渲染进程崩溃）：直接上报，别死等到装载超时
 			const why = err.length > 0 ? err : '装载状态读取失败'
@@ -2043,13 +1985,7 @@ function pollLoadStatus(play: boolean, t0: number, callback: QtJsVoidCallback, d
 			done()
 			return
 		}
-		if (play) {
-			if (st == 'ok') {
-				deliverVoid(callback, true, '')
-				done()
-				return
-			}
-		} else if (st.indexOf('ok:') == 0) {
+		if (st.indexOf('ok:') == 0) {
 			// ③ 入口数校验（bootstrap 已经判过，这里再确认一次）
 			evalStep('__qtEnvEntries()', (n: string, e2: string) => {
 				if (countOfText(n) <= 0) {
@@ -2082,7 +2018,7 @@ function pollLoadStatus(play: boolean, t0: number, callback: QtJsVoidCallback, d
 			done()
 			return
 		}
-		timerSet(() => pollLoadStatus(play, t0, callback, done), POLL_INTERVAL_MS)
+		timerSet(() => pollLoadStatus(t0, callback, done), POLL_INTERVAL_MS)
 	})
 }
 
@@ -2346,7 +2282,7 @@ function dispatchLines(text: string): void {
  * JS 侧 setTimeout/setInterval 的落地：起一个原生定时器，到点回 JS 触发。
  *
  * 为什么要用原生定时器而不是让页面自己跑：ArkWeb 在页面不可见时会节流甚至冻结
- * 页内定时器，而音源包的取链/刷新逻辑大量依赖定时器（见 prelude 文件头）。
+ * 页内定时器，而音源插件的取链/刷新逻辑大量依赖定时器（见 prelude 文件头）。
  * 原生定时器不受页面可见性影响，这是鸿蒙侧相对安卓唯一「更稳」的地方。
  */
 function startTimer(o: UTSJSONObject): void {
@@ -2688,24 +2624,10 @@ export const evaluate: QtJsEvaluate = function (code: string, callback: QtJsEval
 	}
 }
 
-/** 装载音源包脚本（语法校验 → 执行 → 数入口，三道闸门都在 opLoadBundle 里） */
+/** 装载音源插件脚本（语法校验 → 执行 → 数入口，三道闸门都在 opLoadBundle 里） */
 export const loadBundle: QtJsLoadBundle = function (code: string, callback: QtJsVoidCallback) {
 	try {
-		runSerialOp((done: () => void) => opLoadBundle(code, false, callback, done))
-	} catch (e) {
-		deliverVoid(callback, false, errText(e))
-	}
-}
-
-/**
- * 装载播放包脚本。与 loadBundle 分槽（独立源码/状态/校验对象）。
- * 鸿蒙侧不需要安卓那套「落盘 + 动态 import」的绕路（源码由 onInterceptRequest
- * 直接从内存回填），但**模块图按完整 URL 缓存**这条浏览器语义仍然在，
- * 所以 opLoadBundle 会给播放包的 URL 挂自增序号击穿缓存。
- */
-export const loadPlayBundle: QtJsLoadPlayBundle = function (code: string, callback: QtJsVoidCallback) {
-	try {
-		runSerialOp((done: () => void) => opLoadBundle(code, true, callback, done))
+		runSerialOp((done: () => void) => opLoadBundle(code, callback, done))
 	} catch (e) {
 		deliverVoid(callback, false, errText(e))
 	}
@@ -2774,7 +2696,7 @@ export const isHealthy: QtJsIsHealthy = function (): boolean {
 	return true
 }
 
-// ==================== 音源包文件读写（@ohos.file.fs，不依赖 uni.getFileSystemManager） ====================
+// ==================== 音源插件文件读写（@ohos.file.fs，不依赖 uni.getFileSystemManager） ====================
 // 路径为绝对路径，由调用方用 dataDir() 拼出来。语义与安卓的 java.io 版逐条对齐：
 // 成功即 ok=true，任何异常折算成 ok=false + error，**绝不向外抛**。
 
@@ -2800,9 +2722,9 @@ export const writeTextFile: QtJsWriteTextFile = function (
 	callback: QtJsFileCallback
 ) {
 	try {
-		// 先建父目录：调用方（source-bundle-fs）是按「目录已存在」的假设写文件的，
+		// 先建父目录：调用方（plugin-files）是按「目录已存在」的假设写文件的，
 		// 安卓的 FileOutputStream 也**不会**替它建目录，所以这一步必须在这里补上，
-		// 否则首次安装音源包会以 ENOENT 失败。
+		// 否则首次安装音源插件会以 ENOENT 失败。
 		const parent = parentDirOf(path)
 		if (parent.length > 0 && !fsExists(parent)) {
 			fsMkdirs(parent)
@@ -3072,6 +2994,12 @@ export const verifyPackSignature: QtJsVerifyPackSignature = function (
   content: string, signatureBase64: string, publicKeyHex: string, callback: QtJsEvalCallback
 ): void {
   verifyPackSignatureNative(content, signatureBase64, publicKeyHex, (ok: string, value: string, error: string) => {
+    callback({ ok: ok == '1', value: value, error: error });
+  });
+}
+
+export function pluginDigest(content: string, callback: QtJsEvalCallback): void {
+  pluginDigestNative(content, (ok: string, value: string, error: string) => {
     callback({ ok: ok == '1', value: value, error: error });
   });
 }

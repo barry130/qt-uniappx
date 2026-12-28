@@ -102,7 +102,7 @@ export function readAccountFmSelection(sourceId: string, options: AccountFmOptio
         if (normalized != null) return normalized;
       }
     }
-  } catch (_) { /* 静默：读不到或无效的已存偏好时，回落数据包默认模式 */ }
+  } catch (_) { /* 静默：读不到或无效的已存偏好时，回落平台插件默认模式 */ }
   return normalizeAccountFmSelection(options, { mode: options.defaultMode }) ?? { mode: options.defaultMode };
 }
 export function saveAccountFmSelection(sourceId: string, selection: AccountFmSelection): void {

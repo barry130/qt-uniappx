@@ -4,8 +4,8 @@ type SettingsTopic = { entryKey: string; title: string; keywords: string };
 
 const TOPICS: SettingsTopic[] = [
   { entryKey: "source", title: "默认音源", keywords: "来源 音乐平台 切换音源 换源" },
-  { entryKey: "pack", title: "安装音源包", keywords: "数据包 播放包 链接 本地文件 导入 教程" },
-  { entryKey: "pack", title: "音源包更新与卸载", keywords: "检查更新 升级 删除 引擎 回滚" },
+  { entryKey: "pack", title: "安装平台插件", keywords: "线路 优先级 借用 HTTP 链接 本地文件 导入 教程" },
+  { entryKey: "pack", title: "平台插件更新与卸载", keywords: "检查更新 升级 删除 引擎 回退 固定版本" },
   { entryKey: "source-auth", title: "平台启用与优先级", keywords: "音源排序 上移 下移 禁用" },
   { entryKey: "source-auth", title: "参与聚合搜索", keywords: "聚合范围 多平台 搜索源" },
   { entryKey: "source-auth", title: "音源账号登录", keywords: "网易云 QQ 酷狗 酷我 咪咕 扫码 密码 短信 网页 Cookie 退出" },
@@ -60,7 +60,7 @@ const TOPICS: SettingsTopic[] = [
   { entryKey: "logs", title: "运行日志", keywords: "错误 报错 诊断 调试 复制 清除 日志" },
   { entryKey: "cache", title: "音乐播放缓存", keywords: "清理 删除 已播放音频 存储空间" },
   { entryKey: "cache", title: "播放地址接口缓存", keywords: "清理 删除 取链 链接 URL" },
-  { entryKey: "cache", title: "音源缓存", keywords: "清理 删除 数据包 播放包" },
+  { entryKey: "cache", title: "音源缓存", keywords: "清理 删除 平台插件" },
   { entryKey: "cache", title: "榜单与歌单缓存", keywords: "清理 删除 列表" },
   { entryKey: "cache", title: "歌词缓存", keywords: "清理 删除 错词 刷新歌词" },
   { entryKey: "cache", title: "听歌统计", keywords: "清理 删除 时长 次数 最近播放 听歌报告" },

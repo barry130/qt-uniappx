@@ -1,5 +1,5 @@
 <template>
-  <QtSheet :visible="visible" :title="local ? '本地音频' : '播放来源与音质'" :subtitle="local ? '文件音质由原始音频决定' : '只调整正在播放的歌曲，不改变首页浏览来源。'" :estimated-body-height="viewportPx" @close="close">
+  <QtSheet :visible="visible" :title="local ? '本地音频' : '播放来源与音质'" :subtitle="local ? '文件音质由原始音频决定' : '线路可仅用一次或记住，音质按原平台保存。'" :estimated-body-height="viewportPx" @close="close">
     <template #body="{ height }">
     <view class="pso-body" :style="'height:' + Math.min(viewportPx, height) + 'px;'">
       <view class="pso-col" :style="'width:' + columnWidthPx + 'px;'">
@@ -11,7 +11,7 @@
           <view v-for="(item, index) in sources" :key="item.id" :id="reveal.itemId(index + specialCount)">
             <QtOption :data-qt-tv-id="'playback-source:' + item.id" :label="item.name" :selected="!local && item.id == source" :disabled="local" :dense="true" :row-min-height-px="44" label-align="center" @select="pickSource(item.id)" />
           </view>
-          <text v-if="!local && !podcast && sources.length == 0" class="pso-note" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 12) + tvNoteLine()">{{ registry.ready ? '暂无已启用的音乐源，可在音源平台管理中启用。' : '请在音源包管理中安装数据包。' }}</text>
+          <text v-if="!local && !podcast && lines.length == 0" class="pso-note" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 12) + tvNoteLine()">暂无可用线路，请到插件中心检查平台、登录和借用设置。</text>
           <text v-if="podcast" class="pso-note" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 12) + tvNoteLine()">音频由节目提供，无法切换音乐平台或音质。</text>
         </scroll-view>
       </view>
@@ -22,7 +22,7 @@
           <view v-for="(item, index) in qualities" :key="item.id" :id="qualityReveal.itemId(index)">
             <QtOption :data-qt-tv-id="'playback-quality:' + item.id" :label="item.name" :selected="item.id == quality" :dense="true" :row-min-height-px="44" label-align="center" @select="pickQuality(item.id)" />
           </view>
-          <text v-if="!local && qualities.length == 0" class="pso-note" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 12) + tvNoteLine()">当前音源包未提供可选音质。</text>
+          <text v-if="!local && qualities.length == 0" class="pso-note" :style="'color:' + theme.skin.textMuted + ';' + qtFontDual(23, 12) + tvNoteLine()">当前平台插件未提供可选音质。</text>
         </scroll-view>
       </view>
     </view>
@@ -41,11 +41,11 @@ import { playbackSourceViewport } from "@/uni_modules/qt-ui/composables/playing-
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { qtFontDual, qtFontValuePx, useFontScaleStore } from "@/uni_modules/qt-ui/stores/font-scale";
 import { useSourceRegistryStore } from "@/stores/source-registry";
-import type { RegistryQuality, RegistrySource } from "@/services/music-api";
+import type { RegistryQuality, RouteOption } from "@/services/music-api";
 
 const props = withDefaults(defineProps<{
   visible: boolean; source: string; quality: string; local: boolean; podcast: boolean;
-  fileText?: string; section?: string;
+  fileText?: string; section?: string; original: string; lines: RouteOption[];
 }>(), { fileText: "", section: "source" });
 const emit = defineEmits<{
   "update:visible": [value: boolean]; source: [id: string]; quality: [id: string];
@@ -54,11 +54,18 @@ const layout = useQtLayout();
 const theme = useThemeStore();
 const fontScale = useFontScaleStore();
 const registry = useSourceRegistryStore();
-const sources = computed((): RegistrySource[] => props.podcast || props.local ? [] : registry.sources);
+const sources = computed((): RegistryQuality[] => {
+  if (props.podcast || props.local) return [];
+  const options: RegistryQuality[] = [{ id: "auto", name: "恢复自动选线" }];
+  for (const line of props.lines) {
+    options.push({ id: line.platform + "/" + line.lineId, name: line.platformName + " · " + line.name });
+  }
+  return options;
+});
 const specialCount = computed((): number => props.local || props.podcast ? 1 : 0);
 const qualities = computed((): RegistryQuality[] => {
   const epoch = registry.qualityGeneration;
-  return epoch >= 0 && !props.local && !props.podcast && registry.has(props.source) ? registry.sourceQualities(props.source) : [];
+  return epoch >= 0 && !props.local && !props.podcast && registry.has(props.original) ? registry.sourceQualities(props.original) : [];
 });
 const sourceSelected = computed((): number => {
   if (props.local || props.podcast) return 0;
@@ -91,9 +98,8 @@ function listHeight(maxHeight: number): number { return Math.max(0, Math.min(vie
 function tvNoteLine(): string { return layout.isTv ? "line-height:" + Math.ceil(qtFontValuePx(12) * 1.5) + "px;" : ""; }
 function close(): void { emit("update:visible", false); }
 function pickSource(id: string): void {
-  if (!props.visible || props.local || props.podcast || !registry.has(id)) return;
+  if (!props.visible || props.local || props.podcast || !sources.value.some(item => item.id == id)) return;
   close();
-  if (!props.local && id == props.source) return;
   emit("source", id);
 }
 function pickQuality(id: string): void {

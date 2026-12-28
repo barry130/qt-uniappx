@@ -37,7 +37,7 @@ function installUtsCompilerBoundary(b) {
   for (const [key, type] of [['getString', 'string'], ['getNumber', 'number'], ['getBoolean', 'boolean']]) {
     Object.defineProperty(proto, key, { configurable:true, value(name) { const value = this.get(name); return typeof value === type ? value : null; } });
   }
-  const realms = [['services/source-pack-header.uts', 'parsePackHeader'], ['services/source-engine.uts', 'sourceEngineEpoch']].map(([path, key]) => {
+  const realms = [['services/plugin-files.uts', 'pluginRevision'], ['services/source-engine.uts', 'sourceEngineEpoch']].map(([path, key]) => {
     const exported = b.load(path)[key];
     const json = exported.constructor('return JSON')(), parse = json.parse;
     json.parse = text => http.parseJsonToUtso(text);
@@ -49,13 +49,16 @@ function installUtsCompilerBoundary(b) {
   };
 }
 function installedDataBoundary({ responses = {}, failures = {} } = {}) {
-  const calls = [], files = new Map(), id = 'meta-fixture';
-  const pack = { id, kind:'meta', name:'测试数据包', versionCode:1, versionName:'1.0', updateUrl:'', installedAt:1, updatedAt:1, skipCodes:[] };
-  files.set('/owned-fixture/source-bundle/state.json', JSON.stringify({ schema:3, packs:[pack], activeId:'', activeMetaId:id, lastCheckAt:0 }));
-  files.set('/owned-fixture/source-bundle/install/' + id + '/meta-bundle.js', '/*__QT_PACK__' + JSON.stringify(pack) + '*/\nexport default {};');
+  const calls = [], files = new Map(), id = 'test.platform';
+  const manifest = { apiVersion:2, id, platform:'example', format:'http', name:'测试插件', versionCode:1, versionName:'1',
+    systems:[1101], permissions:['network'], domains:['example.org'], lines:[], data:{search:{url:'https://example.org/search'}} };
+  const bytes = JSON.stringify(manifest), digest = 'a'.repeat(64);
+  const active = { manifest, sha256:digest, size:Buffer.byteLength(bytes) };
+  files.set('/owned-fixture/source-plugins/state.json', JSON.stringify({ schema:4,revision:1,plugins:[{enabled:true,active}],routes:{} }));
+  files.set('/owned-fixture/source-plugins/' + digest + '.qtplugin', bytes);
   const response = (name, args) => {
     if (Object.hasOwn(responses, name)) return responses[name];
-    if (name === 'bundleInfo') return { name:'meta-bundle', hostApiVersion:1, metaRevision:1, sourcePolicyVersion:1 };
+    if (name === 'pluginInfo') return { name:'meta-bundle', hostApiVersion:2, metaRevision:1, sourcePolicyVersion:1 };
     if (name === 'setSourcePolicy') return { ok:true, playSupported:true };
     if (name === 'sourceRegistry') return { sourcePolicyVersion:1, sources:[{ id:'wyy', name:'验证音源', short:'验', color:'#248A58', features:{ playlists:true, charts:true, latest:true }, playlistSorts:[{ id:'hot', name:'热门' }, { id:'new', name:'最新' }] }], qualities:[{ id:'320', name:'标准' }] };
     if (name === 'getSourceQualities') return { source:'wyy', mode:'platform', qualities:[{ id:'320', name:'标准' }] };
@@ -67,9 +70,10 @@ function installedDataBoundary({ responses = {}, failures = {} } = {}) {
     return {};
   };
   const sdk = { dataDir:() => '/owned-fixture',
+    pluginDigest(text, reply) { reply({ ok:true, value:digest + ':' + Buffer.byteLength(text) }); },
     readTextFile(path, reply) { calls.push({ name:'readTextFile', path }); files.has(path) ? reply(true, files.get(path), '') : reply(false, '', 'fixture file absent'); },
     exists:(path, reply) => reply(true, files.has(path) ? '1' : '0', ''),
-    start:(_options, reply) => reply({ engine:'Fixture Native Engine', version:'1', hostApiVersion:1, probe:'native callback' }, null),
+    start:(_options, reply) => reply({ engine:'Fixture Native Engine', version:'1', hostApiVersion:2, probe:'native callback' }, null),
     stop:reply => reply({ ok:true, error:'' }), isRunning:() => true, isHealthy:() => true,
     loadBundle(code, reply) { calls.push({ name:'loadBundle', code }); reply({ ok:true, error:'' }); },
     evaluate:(_code, reply) => reply({ ok:true, value:'null', error:'' }),
@@ -703,17 +707,8 @@ async function homeLocalMixStyleRefreshCase() {
 }
 async function homePrewarmSourceCase() {
   for (const width of [390, 1280]) {
-    const data = installedDataBoundary({ responses:{ installPlayPack:{ ok:true } } });
-    const statePath = '/owned-fixture/source-bundle/state.json';
-    const state = JSON.parse(data.files.get(statePath));
-    const play = { id:'play-fixture', kind:'play', name:'测试播放包', versionCode:1, versionName:'1.0', installedAt:1, updatedAt:1, skipCodes:[] };
-    state.packs.push(play); state.activeId = play.id;
-    data.files.set(statePath, JSON.stringify(state));
-    data.files.set('/owned-fixture/source-bundle/install/' + play.id + '/play-bundle.js', 'export default {};');
-    let finishPlay = null;
-    data.sdk.loadPlayBundle = (_code, reply) => { finishPlay = () => reply({ ok:true, error:'' }); };
-    // Hold only native transport receipts. Boot, both package loaders, registry
-    // parsing, Home and its rendered switcher all execute their production code.
+    const data = installedDataBoundary();
+    // Hold the actual unified host at its native acknowledgement, then release the catalog.
     const invoke = data.sdk.invoke, registryReplies = [];
     data.sdk.invoke = (name, args, timeout, reply) => {
       if (name === 'sourceRegistry') registryReplies.push(() => invoke(name, args, timeout, reply));
@@ -725,7 +720,7 @@ async function homePrewarmSourceCase() {
     try {
       prewarming = engine.prewarmSourceEngine();
       await b.mount('pages/home/index.uvue'); await b.clock.runTimers(0); await b.flushMeasurements();
-      assert.equal(typeof finishPlay, 'function', 'startup is still importing the installed playback package');
+      assert.equal(data.calls.filter(c => c.name === 'loadBundle').length, 1, 'one unified host load');
       assert.ok(registryReplies.length > 0, 'real registry request has reached the native boundary');
       for (const reply of registryReplies.splice(0)) reply();
       await b.clock.runTimers(0); await b.flushMeasurements();
@@ -760,19 +755,19 @@ async function homePrewarmSourceCase() {
       assert.equal(homeScroll.props['scroll-top'], 1);
       await b.dispatch(homeScroll, 'scrollend', { scrollTop: 600 });
       assert.equal(b.byClass('qt-back-to-top').length, 0);
-      assert.equal(b.byClass(width === 390 ? 'song-row' : 'wide-song-row').length, 8, 'Home has rendered the real latest-song response while playback import is pending');
+      assert.equal(b.byClass(width === 390 ? 'song-row' : 'wide-song-row').length, 8, 'Home has rendered the real latest-song response after plugin mount');
       assert.ok(b.text().includes('真实契约歌单1') && b.text().includes('真实榜单1'), 'recommendations and charts also arrived');
       const label = () => textOf(walk(b.byClass('switcher')[0]).find(node => hasClass(node, 'qo-label')));
       assert.equal(label(), '验证音源', 'loaded Home must show the package-provided current source during playback prewarm');
       const revision = engine.sourceMetaRevision();
-      assert.equal(engine.sourceMetaCurrent(revision), true, 'the same loaded data package stays current during playback import');
-      assert.equal(engine.engineUsable(), false, 'the overall engine readiness contract still waits for playback import');
+      assert.equal(engine.sourceMetaCurrent(revision), true, 'the same loaded data package stays current after catalog loading');
+      assert.equal(engine.engineUsable(), true, 'platform discovery and playback share one ready host');
       data.sdk.isHealthy = () => false;
       assert.equal(engine.sourceMetaCurrent(revision), false, 'an unhealthy engine still invalidates the data result');
       data.sdk.isHealthy = () => true; data.sdk.isRunning = () => false;
       assert.equal(engine.sourceMetaCurrent(revision), false, 'a stopped native engine still invalidates the data result');
       data.sdk.isRunning = () => true;
-      finishPlay(); finishPlay = null; await prewarming; await b.clock.runTimers(0);
+      await prewarming; await b.clock.runTimers(0);
       assert.equal(label(), '验证音源', 'finishing playback prewarm preserves the actual source label');
       assert.equal(b.storageWrites.filter(([key]) => key === 'qt-source').length, 0, 'startup preserves the selected source');
       if (width === 390) {
@@ -807,7 +802,7 @@ async function homePrewarmSourceCase() {
       assert.equal(engine.sourceMetaCurrent(engine.sourceMetaRevision()), true);
     } finally {
       for (const reply of registryReplies.splice(0)) reply();
-      finishPlay?.(); if (prewarming) await prewarming;
+      if (prewarming) await prewarming;
       await b.close();
     }
   }
@@ -844,7 +839,7 @@ async function homeSourceTipCase() {
     b.tv.qtTvRefreshFocus(); assert.ok(b.tv.qtTvFocus(b.boundary.id(tip))); const before = b.boundary.activations.length, routes = b.routes.length; await remote(b,'ok'); await remote(b,'ok',1); await b.clock.runTimers(0); await b.flush();
     assert.equal(b.boundary.activations.length - before, 1); for (let batch = 0; batch < 10 && b.routes.length === routes; batch++) await b.flush(); assert.equal(b.routes.length - routes, 1, 'original source-tip settles the public empty-release HTTP outcome: ' + JSON.stringify(requests)); assert.equal(b.routes.at(-1).url, '/pages/source-pack/index', 'original unavailable official offer falls back to the original source-pack route once');
     assert.equal(requests.filter(n => n.url.includes('/source/manifest')).length, 1, 'one public source-tip activation requests one real manifest'); assert.deepEqual(loading.map(n => n.action), ['show','hide'], 'original loading service pairs the real native SDK receipts');
-    assert.equal(b.load('services/pack-install-sheet.ts').packInstallSheetState().visible.value, false);
+    assert.equal(b.load('services/plugin-install-sheet.ts').packInstallSheetState().visible.value, false);
     b.tv.qtSetTvMode('touch'); await b.flush(); assert.equal(b.css(b.byClass('source-tip')[0])['min-height'], undefined, 'same-mounted touch preserves the original source-tip stylesheet'); for (const cls of ['source-tip-title','source-tip-desc']) assert.equal(b.css(b.byClass(cls)[0])['line-height'], undefined, 'touch returns to original source-tip text CSS');
   } finally { await b.close(); }
   console.log('PASS home original source-tip real offer fallback/public action once/TV56/touch');

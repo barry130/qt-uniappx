@@ -1243,8 +1243,9 @@ function readPackDocument(uri: Uri): PickFileResult {
 		} finally {
 			cursor?.close();
 		}
-		if (!name.toLowerCase().endsWith(".js") || name.length <= 3) {
-			return { ok: false, name: name, content: "", message: "请选择 .js 格式的音源文件" } as PickFileResult;
+		const lower = name.toLowerCase();
+		if (!(lower.endsWith(".qtplugin") || lower.endsWith(".json"))) {
+			return { ok: false, name: name, content: "", message: "请选择 .qtplugin 或 .json 插件文件" } as PickFileResult;
 		}
 		const input = resolver.openInputStream(uri);
 		if (input == null) throw new Error("无法打开文件");
@@ -1253,8 +1254,8 @@ function readPackDocument(uri: Uri): PickFileResult {
 			const buffer = new ByteArray(8192);
 			let count = input.read(buffer);
 			while (count > 0) {
-				if (bytes.size() + count > 16777216) {
-					return { ok: false, name: name, content: "", message: "请选择不超过 16 MB 的音源文件" } as PickFileResult;
+				if (bytes.size() + count > 4194304) {
+					return { ok: false, name: name, content: "", message: "请选择不超过 4 MiB 的插件文件" } as PickFileResult;
 				}
 				bytes.write(buffer, 0, count);
 				count = input.read(buffer);
@@ -1285,7 +1286,7 @@ class ReadPackTask implements Runnable {
 
 /**
  * 打开系统文件选择器（ACTION_OPEN_DOCUMENT），选中后经 contentResolver 读回
- * UTF-8 全文。选择器只接受 JavaScript MIME，读取前还须校验显示名以 .js 结尾，
+ * UTF-8 全文。自定义扩展缺少统一 MIME，读取前校验 .qtplugin 和 .json 扩展，
  * 避免文件管理器错误归类时读入其他文件。包内容再由上层 installFromText
  * 校验。ACTION_OPEN_DOCUMENT 返回的 content URI 只有
  * 一次性读权限，所以必须在这里把内容读出来回传（不能把 URI 存着以后用）。
@@ -1319,9 +1320,7 @@ export const pickJsFile: PickJsFile = function (onResult: (result: PickFileResul
 	try {
 		const intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
 		intent.addCategory(Intent.CATEGORY_OPENABLE);
-		intent.setType("application/javascript");
-		const mimeTypes: string[] = ["application/javascript", "text/javascript", "application/x-javascript", "text/x-javascript", "application/ecmascript", "text/ecmascript"];
-		intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toKotlinList().toTypedArray());
+		intent.setType("*/*");
 		pickJsFileCallback = onResult;
 		activity.startActivityForResult(intent, PICK_JS_FILE_REQUEST);
 	} catch (e) {

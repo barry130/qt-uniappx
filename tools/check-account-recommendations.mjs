@@ -1,6 +1,7 @@
 // Agreed seam: complete production prepare/fetch/choice APIs -> real auth/engine/registry/parser.
 // Only native engine callbacks, installed-package facts, unrelated quality/profile I/O, storage and time are owned adapters.
 // No HTTP, real credentials, native compile, source-package execution or device/account acceptance.
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -77,20 +78,16 @@ export function accountRecommendationFixture() {
   };
   const policy = sourcePolicyFixture(uni);
   const host = { uni, Date: Clock, setTimeout, clearTimeout, ...policy };
-  const fs = {
-    activeMetaPack: () => state.pack, activePack: () => null,
-    ensureLocalStateRestored: async () => { if (state.restoreGate) await state.restoreGate.promise; },
-    readPackArtifact: async () => '/*__QT_PACK__' + JSON.stringify(state.pack) + '*/\n//owned fixture, never executed',
-    ARTIFACT_META: 'meta-bundle.js', ARTIFACT_PLAY: 'play-bundle.js', ARTIFACT_CHAIN: 'chain.json', PACK_KIND_META: 'meta',
-    packs: () => state.pack ? [state.pack] : [], localState: () => ({ packs: [], activeId: '', activeMetaId: state.pack?.id ?? '' }),
-  };
+  const fs = pluginFixture(() => state.pack, async () => {
+    if (state.restoreGate) await state.restoreGate.promise;
+  });
   const finish = (entry, value) => {
     assert.ok(entry && !entry.finished, 'owned callback exists and is only completed once');
     entry.finished = true; entry.cb({ ok: true, error: '', value: JSON.stringify(value) });
   };
   const fail = (entry, message) => { entry.finished = true; entry.cb({ ok: false, error: message, value: '' }); };
   const defaultResult = entry => {
-    if (entry.name === 'bundleInfo') return { name: 'meta-bundle', hostApiVersion: 1, sourcePolicyVersion: 1 };
+    if (entry.name === 'pluginInfo') return { name: 'meta-bundle', hostApiVersion: 2, sourcePolicyVersion: 1 };
     if (entry.name === 'setSourcePolicy') return { ok: true, playSupported: null };
     if (entry.name === 'setAuth') return state.ack;
     if (entry.name === 'clearAuth') return { ok: true };
@@ -101,11 +98,10 @@ export function accountRecommendationFixture() {
     throw new Error('Unexpected owned native entry: ' + entry.name);
   };
   const native = {
-    start(_options, cb) { state.running = true; state.healthy = true; cb({ engine: 'owned-v8', version: 'fixture', hostApiVersion: 1, probe: '2' }, null); },
+    start(_options, cb) { state.running = true; state.healthy = true; cb({ engine: 'owned-v8', version: 'fixture', hostApiVersion: 2, probe: '2' }, null); },
     stop(cb) { state.running = false; cb({ ok: true, error: '' }); },
     isRunning: () => state.running, isHealthy: () => state.running && state.healthy,
     loadBundle(_code, cb) { cb({ ok: true, error: '' }); },
-    loadPlayBundle() { throw new Error('No playback package in this fixture'); },
     evaluate(_code, cb) { cb({ ok: true, error: '', value: 'null' }); },
     invoke(name, argsJson, timeoutMs, cb) {
       const entry = { name, args: JSON.parse(argsJson)[0] ?? {}, timeoutMs, cb, finished: false };
@@ -117,9 +113,8 @@ export function accountRecommendationFixture() {
     },
   };
   const logger = Object.fromEntries(['logErr', 'logErrV', 'logInfo', 'logWarn', 'logWarnV'].map(name => [name, (...args) => logs.push(args)]));
-  const header = loadProduction('services/source-pack-header.uts', host);
-  const engine = loadProduction('services/source-engine.uts', { ...host, ...fs, ...native, ...logger, ...header });
-  const auth = loadProduction('services/source-auth.ts', { ...host, ...engine });
+  const engine = loadProduction('services/source-engine.uts', { ...host, ...fs, ...native, ...logger });
+  const auth = loadProduction('services/source-auth.ts', { ...host, ...engine, ...fs });
   const profiles = new Map();
   const quality = {
     PROFILE_MODE_OFFICIAL: 'official', cachedQualityProfileOf: id => profiles.get(id) ?? null,
@@ -134,8 +129,8 @@ export function accountRecommendationFixture() {
   }, ['musicApi']);
   const sourceStore = loadProduction('stores/source.ts', { ...host, ...logger, reactive: Vue.reactive });
   const { useSourceRegistryStore } = loadProduction('stores/source-registry.ts', {
-    ...host, ...engine, ...auth, ...sourceStore, ...quality, musicApi, reactive: Vue.reactive,
-    SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', usePlayerStore: () => ({ quality: '320' }),
+    ...host, ...fs, ...engine, ...auth, ...sourceStore, ...quality, musicApi, reactive: Vue.reactive,
+    PLUGINS_CHANGED_EVENT: 'qt-source-plugins-changed', usePlayerStore: () => ({ quality: '320' }),
     useDownloadsStore: () => ({ downloadQuality: '320' }),
   });
   const choice = loadProduction('stores/recommendation-source.ts', { ...host, createPinia, defineStore });
@@ -383,7 +378,7 @@ async function runChecks() {
       if (reason === 'policy-aba') { f.policy.toggleSource('wyy', ['wyy', 'kg', 'qq']); f.policy.toggleSource('wyy', ['wyy', 'kg', 'qq']); await drain(); }
       if (reason === 'pack-aba') {
         const original = f.state.pack; f.state.pack = { ...original, versionCode: 2, updatedAt: 102 };
-        await f.engine.reloadEngineMeta(); f.state.pack = original; await f.engine.reloadEngineMeta();
+        await f.engine.ensureDataEngine(); f.state.pack = original; await f.engine.ensureDataEngine();
       }
       if (reason === 'engine') { await f.engine.shutdownEngine(); await f.engine.ensureDataEngine(); }
       if (reason === 'caller') alive = false;
@@ -471,7 +466,7 @@ async function runChecks() {
   await check('an unavailable new registry may retain labels but cannot reuse old account capabilities', async () => {
     const f = accountRecommendationFixture(); await f.ready(); await f.saveAccount();
     const old = await f.service.prepareAccountRecommendationContext('wyy', 'daily');
-    f.state.pack = { ...f.state.pack, versionCode: 2, updatedAt: 102 }; await f.engine.reloadEngineMeta();
+    f.state.pack = { ...f.state.pack, versionCode: 2, updatedAt: 102 }; await f.engine.ensureDataEngine();
     f.state.registryPayload = null; await f.registry.refresh();
     assert.equal(f.registry.supportsAccountRecommendation('wyy', 'daily'), false);
     assert.equal(f.service.accountRecommendationContextCurrent(old), false);
@@ -499,19 +494,19 @@ async function runChecks() {
     const f = accountRecommendationFixture(); await f.ready(); await f.saveAccount();
     const old = await f.service.prepareAccountRecommendationContext('wyy', 'daily');
     const metaAcks = () => f.state.calls.filter(entry => entry.name === 'setAuth' && entry.args.scope === 'meta').length;
-    const beforeAcks = metaAcks(), beforeBundles = f.state.calls.filter(entry => entry.name === 'bundleInfo').length;
+    const beforeAcks = metaAcks(), beforeBundles = f.state.calls.filter(entry => entry.name === 'pluginInfo').length;
     f.hold('accountDailySongs'); const late = f.service.fetchAccountDailySongs(old);
     const rejected = assert.rejects(late, /ACCOUNT_RECOMMENDATIONS_AUTH_CHANGED/); await drain();
     f.state.pack = { ...f.state.pack, updatedAt: f.state.pack.updatedAt + 1 };
-    // Actual public installFromText → installPackTextLocked always calls reloadEngineMeta, even at the same code:
+    // Each verified install publishes a new revision even at the same version:
     // services/source-update.uts:536-548,634,681,743-755; switching uses the same engine pipeline at 891.
-    assert.equal(await f.engine.reloadEngineMeta(), true);
+    assert.equal(await f.engine.ensureDataEngine(), true);
     const fresh = await f.service.prepareAccountRecommendationContext('wyy', 'daily');
     assert.equal(f.service.accountRecommendationContextCurrent(old), false);
     assert.equal(f.service.accountRecommendationContextCurrent(fresh), true);
     assert.notEqual(fresh.metaRevision, old.metaRevision); assert.notEqual(fresh.engineEpoch, old.engineEpoch);
     assert.ok(metaAcks() > beforeAcks, 'the real meta-load auth hook obtains a new ACK');
-    assert.ok(f.state.calls.filter(entry => entry.name === 'bundleInfo').length > beforeBundles, 'the real engine loads the replacement');
+    assert.ok(f.state.calls.filter(entry => entry.name === 'pluginInfo').length > beforeBundles, 'the real engine loads the replacement');
     f.finish(f.pending('accountDailySongs')); await rejected;
     assert.equal((await f.service.fetchAccountDailySongs(fresh)).accountId, 'A');
   });

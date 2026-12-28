@@ -1,5 +1,6 @@
 // Execute the production restore/migration/persistence methods and cache action.
 // Only storage, native audio, collection sync and the stats IO boundary are synthetic.
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -35,6 +36,7 @@ function fixture() {
     ListenSession,
     collectionStorageKey: key => key, prepareCollectionStorage: noop,
     likeSync: () => ({ load: noop }), generateGlobalPid: () => 'migrated-pid',
+    ...pluginFixture(), preferredIdentity: () => "",
     DEFAULT_PLAYLIST_COVER_ASSET: '/static/icon.png', DISLIKES_CHANGED_EVENT: 'dislikes', SOURCE_POLICY_CHANGED_EVENT: 'source-policy',
     currentNetworkKind: noop, NETWORK_ONLINE_EVENT: 'qt-network-online',
     useListenStatsStore: () => ({ load: () => events.push('stats-load'), flush: () => events.push('stats-flush') }),
@@ -167,7 +169,7 @@ await check('slow preparation follows only the playing request across prefetch, 
     onResolveRequest(callback) { receive = callback; }, isDlnaActive: () => false, resolveDone:noop,
   });
   Object.assign(scenario.context, {
-    localFirstEnabled: () => false, sourcePolicyRevision: () => 1, preferredSource: () => null,
+    localFirstEnabled: () => false, sourcePolicyRevision: () => 1, preferredSource: () => null, preferredIdentity: () => "", pluginRevision: () => 1,
     musicApi:{ playRefererOf: () => '' },
     setTimeout(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
     clearTimeout: key => timers.delete(key),
@@ -213,8 +215,8 @@ await check('install retries only the failed current track once, never a prefetc
     native.isDlnaActive = () => false;
     native.resolveFail = noop;
     Object.assign(scenario.context, {
-      activePack: () => installed ? {} : null, activeMetaPack: () => ({}),
-      localFirstEnabled: () => false, sourcePolicyRevision: () => 1, preferredSource: () => null,
+      pluginReady: () => installed, PLUGIN_MISSING_EVENT: 'qt-source-plugin-missing',
+      localFirstEnabled: () => false, sourcePolicyRevision: () => 1, preferredSource: () => null, preferredIdentity: () => "", pluginRevision: () => 1,
     });
     const player = new scenario.PlayerStore(); player.restore();
     player.playing = true;
@@ -225,7 +227,7 @@ await check('install retries only the failed current track once, never a prefetc
     const revision = player.playbackRevision();
     receive(action == 'prefetch' ? 'qq:next-track' : 'qq:saved-track', 'load');
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(player.waitingForPlayPack(), action != 'prefetch');
+    assert.equal(player.waitingForPlugin(), action != 'prefetch');
     if (action != 'prefetch') {
       player.handlePlaybackError();
       assert.equal(player.playing, false);
@@ -234,8 +236,8 @@ await check('install retries only the failed current track once, never a prefetc
     if (action == 'pause') player.pause();
     if (action == 'switch') player.current = player.queue[1];
     installed = action != 'cancel';
-    player.retryAfterPackInstall(revision);
-    player.retryAfterPackInstall(revision);
+    player.retryAfterPluginInstall(revision);
+    player.retryAfterPluginInstall(revision);
     assert.deepEqual(calls, action == 'install' ? [['saved-track', 37.5]] : [], action);
     assert.equal(player.queue.length, 3);
   }

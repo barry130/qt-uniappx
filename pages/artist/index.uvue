@@ -288,7 +288,7 @@ import { musicApi } from "@/services/music-api";
 import { startPagedAllJob, clearPagedAllJob } from "@/services/paged-all";
 import type { PagedAllJob, PagedAllPage, PagedAllState } from "@/services/paged-all";
 import { resolveArtistId } from "@/services/artist-id";
-import { packsFingerprint, SOURCE_PACKS_CHANGED_EVENT } from "@/services/source-update";
+import { pluginFingerprint, PLUGINS_CHANGED_EVENT } from "@/services/plugin-files";
 import { usePlayerStore } from "@/stores/player";
 import { useSourceStore } from "@/stores/source";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
@@ -406,7 +406,7 @@ const loading = ref(true);
 const finished = ref(false);
 const loadError = ref("");
 const loadStatus = ref("running");
-/** 每页期望条数；实际下发值再按数据包声明的上限收敛（见 ensureLoad） */
+/** 每页期望条数；实际下发值再按平台插件声明的上限收敛（见 ensureLoad） */
 const ARTIST_PAGE_SIZE = 30;
 /** 骨架行数：一屏约摸这么多行，只做占位，不参与真实分页 */
 const SKELETON_ROWS = 6;
@@ -419,7 +419,7 @@ let cacheKey = "";
 let job: PagedAllJob | null = null;
 let onJobState: ((state: PagedAllState) => void) | null = null;
 let loadedSource = "";
-/** 上次加载时的包态指纹：音源包安装/更新/卸载/启停后变化，整页重拉 */
+/** 上次加载时的包态指纹：平台插件安装/更新/卸载/启停后变化，整页重拉 */
 let loadedPackFp = "";
 /** 上次加载时的每页条数：注册表晚到导致上限变化时也要重拉（否则翻页粒度不一致） */
 let loadedPageSize = 0;
@@ -611,9 +611,9 @@ onLoad((option) => {
  */
 async function fetchPage(page: number, context: ArtistPageContext): Promise<PagedAllPage> {
   const assertContext = (): void => {
-    if (packsFingerprint() == context.packFingerprint) return;
+    if (pluginFingerprint() == context.packFingerprint) return;
     clearPagedAllJob(context.key);
-    throw new Error("音源包已变更，请重新加载");
+    throw new Error("平台插件已变更，请重新加载");
   };
   assertContext();
   const id = context.artistId.length > 0 ? context.artistId : await resolveArtistId(context.source, context.artist);
@@ -635,7 +635,7 @@ function detach(): void {
 
 function ensureLoad(): void {
   if (pageDisposed) return;
-  const fp = packsFingerprint();
+  const fp = pluginFingerprint();
   // 注册表异步到达：首帧可能按兜底值取过一页，真实上限一到就整页重拉，
   // 否则首页粒度与后续页不一致，「满页 = 还有下一页」的推断会失真。
   const pageSize = musicApi.clampSearchPageSize(sourceStore.current as Source, ARTIST_PAGE_SIZE);
@@ -688,7 +688,7 @@ async function startLoad(): Promise<void> {
   }
   if (pageDisposed || key != cacheKey) return;
   const pageSize = musicApi.clampSearchPageSize(context.source, ARTIST_PAGE_SIZE);
-  if (pageSize != context.pageSize || sourceStore.current != context.source || packsFingerprint() != context.packFingerprint) {
+  if (pageSize != context.pageSize || sourceStore.current != context.source || pluginFingerprint() != context.packFingerprint) {
     ensureLoad();
     return;
   }
@@ -720,7 +720,7 @@ async function startLoad(): Promise<void> {
   current.subscribe(listener);
 }
 
-/** 音源包变更广播：App 层更新弹窗确认时收不到 onShow，事件实时重拉 */
+/** 平台插件变更广播：App 层更新弹窗确认时收不到 onShow，事件实时重拉 */
 function onPacksChanged(): void {
   ensureLoad();
 }
@@ -842,7 +842,7 @@ async function handlePickerConfirm(selectedIds: string[]): Promise<void> {
 onMounted(() => {
   sourceStore.restore();
   ensureLoad();
-  uni.$on(SOURCE_PACKS_CHANGED_EVENT, onPacksChanged);
+  uni.$on(PLUGINS_CHANGED_EVENT, onPacksChanged);
 });
 onShow(() => {
   sourceStore.restore();
@@ -850,7 +850,7 @@ onShow(() => {
 });
 onUnmounted(() => {
   pageDisposed = true;
-  uni.$off(SOURCE_PACKS_CHANGED_EVENT, onPacksChanged);
+  uni.$off(PLUGINS_CHANGED_EVENT, onPacksChanged);
   // 只退订：任务留在缓存里继续跑完，下次进同一个歌手页直接拿到全量
   detach();
 });

@@ -1,8 +1,7 @@
 /**
  * qt-js-engine 插件接口定义（跨端统一）
  *
- * 用途：在移动端本地执行远程下发的音源包 `source-bundle.js`（与 qt-pc 同一份产物），
- * 从而做到「音源接口失效时不发版就能更新」。iOS 侧走系统 JavaScriptCore。
+ * 与桌面端共享 .qtplugin 文件和插件宿主。iOS 在 WKWebView 中装载模块。
  *
  * 设计约束（见《qt-uniappx-V8引擎方案.md》）：
  * - 安卓后端是系统 WebView 的 V8（`android.webkit.WebView`），创建与求值都要 marshal 到主线程
@@ -60,7 +59,7 @@ export type QtJsFileCallback = (ok: boolean, value: string, error: string) => vo
 
 /** 启动引擎（幂等：已启动时直接回调现有 info） */
 export type QtJsStart = (options: QtJsStartOptions, callback: QtJsStartCallback) => void;
-/** 停止并销毁引擎（换音源包重建、或应用退出时调用） */
+/** 停止并销毁引擎（换音源插件重建、或应用退出时调用） */
 export type QtJsStop = (callback: QtJsVoidCallback) => void;
 /** 执行一段 JS（调试/冒烟用；正式取链走 invoke 入口） */
 export type QtJsEvaluate = (code: string, callback: QtJsEvalCallback) => void;
@@ -68,22 +67,10 @@ export type QtJsEvaluate = (code: string, callback: QtJsEvalCallback) => void;
 export type QtJsIsRunning = () => boolean;
 
 /**
- * 装载音源包脚本：先 compile 做语法校验（不执行），通过后再 execute。
+ * 装载音源插件脚本：先 compile 做语法校验（不执行），通过后再 execute。
  * 这一步同时是热更新三道闸门里的第 ② 道（PC 侧是 import 前语法检查，安卓侧是动态 import 的 SyntaxError）。
  */
 export type QtJsLoadBundle = (code: string, callback: QtJsVoidCallback) => void;
-
-/**
- * 装载**播放包**脚本（play-bundle.js），与 loadBundle 分槽。
- *
- * 为什么播放包不能复用 loadBundle：两者落地文件与装载状态都是分开的
- * （meta 装完入口数在 `__qtEntries`，播放包装完认 `globalThis.__qtPlayPackFactory`），
- * 且播放包会在同一引擎生命周期里被**重复**装载（切换生效包/覆盖更新）。
- * 实现与 loadBundle 同一套「落盘 → shouldInterceptRequest → 动态 import」通道，
- * 因此注入耗时是百毫秒级；而原先经 meta 的 `installPlayPack(code)` 走
- * evaluateJavascript 传 1.4MB 源码，真机实测要 4.9s。
- */
-export type QtJsLoadPlayBundle = (code: string, callback: QtJsVoidCallback) => void;
 
 /**
  * 调用 bundle 注册在 `globalThis.__qtEntries` 上的入口。
@@ -103,11 +90,11 @@ export type QtJsDropOp = (opId: number) => void;
 /** 引擎健康状态：一次 evaluate 超时后会置为 false（脚本死循环不可中断，只能停用引擎） */
 export type QtJsIsHealthy = () => boolean;
 
-// ==================== 音源包文件读写 ====================
+// ==================== 音源插件文件读写 ====================
 // 放在插件里用 java.io 实现，而不是依赖 uni.getFileSystemManager()（跨端可用性不确定）。
 // 路径为绝对路径，由调用方用 dataDir() 拼出来。
 
-/** 应用私有目录（Android 为 filesDir 绝对路径），用于拼音源包路径 */
+/** 应用私有目录（Android 为 filesDir 绝对路径），用于拼音源插件路径 */
 export type QtJsDataDir = () => string;
 export type QtJsReadTextFile = (path: string, callback: QtJsFileCallback) => void;
 export type QtJsWriteTextFile = (path: string, text: string, callback: QtJsFileCallback) => void;
@@ -150,3 +137,5 @@ export type QtJsSpikeNativeTimer = (delayMs: number, callback: QtJsSpikeTimerCal
 
 /** 独立于包脚本环境的原生 Ed25519 验签。不可用时拒绝官方包。 */
 export type QtJsVerifyPackSignature = (content: string, signatureBase64: string, publicKeyHex: string, callback: QtJsEvalCallback) => void;
+/** UTF-8 content address, computed on the native crypto worker. */
+export type QtJsPluginDigest = (content: string, callback: QtJsEvalCallback) => void;

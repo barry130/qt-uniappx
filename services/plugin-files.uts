@@ -1,0 +1,444 @@
+// Immutable plugin objects and a single atomically replaced platform registry.
+// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+import {
+  pluginDigest,
+  dataDir as nativeDataDir,
+  readTextFile as nativeReadTextFile,
+  writeTextFile as nativeWriteTextFile,
+  exists as nativeExists,
+  remove as nativeRemove,
+  mkdirs as nativeMkdirs,
+  listDir as nativeListDir,
+  renamePath as nativeRenamePath,
+} from "@/uni_modules/qt-js-engine";
+// #endif
+import { parseJsonToUtso } from "@/services/http";
+import { verifyOfficialSignature } from "@/services/plugin-signature";
+
+export const PLATFORM_ANDROID = 1101;
+export const PLATFORM_IOS = 1102;
+export const PLATFORM_HARMONY = 1106;
+
+/**
+ * 本机平台号。manifest 准入过滤（platforms 白名单）与更新结果上报都用它。
+ * iOS / 鸿蒙必须显式分支：否则会被当成 Android（1101）去要包、去上报，
+ * 后端按 1102 / 1106 发布的产物永远下发不到，上报数据也会污染安卓统计。
+ * 其余平台保持原有取值不变（历史上这里一律发 1101）。
+ */
+export function currentPlatform(): number {
+  // #ifdef APP-IOS
+  return PLATFORM_IOS;
+  // #endif
+  // #ifdef APP-HARMONY
+  return PLATFORM_HARMONY;
+  // #endif
+  // #ifndef APP-IOS
+  // #ifndef APP-HARMONY
+  return PLATFORM_ANDROID;
+  // #endif
+  // #endif
+}
+
+// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+function fsDataDir(): string {
+  return nativeDataDir();
+}
+
+function fsRead(path: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    nativeReadTextFile(path, (ok: boolean, value: string, error: string) => {
+      if (ok) {
+        resolve(value);
+      } else {
+        reject(new Error(error));
+      }
+    });
+  });
+}
+
+function fsWrite(path: string, text: string): Promise<boolean> {
+  return new Promise<boolean>((resolve, reject) => {
+    nativeWriteTextFile(path, text, (ok: boolean, value: string, error: string) => {
+      if (ok) {
+        resolve(true);
+      } else {
+        reject(new Error(error));
+      }
+    });
+  });
+}
+
+function fsRename(from: string, to: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    nativeRenamePath(from, to, (ok: boolean, value: string, error: string) => resolve(ok));
+  });
+}
+
+function fsExists(path: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    nativeExists(path, (ok: boolean, value: string, error: string) => {
+      resolve(ok && value == "1");
+    });
+  });
+}
+
+function fsRemove(path: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    nativeRemove(path, (ok: boolean, value: string, error: string) => {
+      resolve(ok);
+    });
+  });
+}
+
+function fsMkdirs(path: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    nativeMkdirs(path, (ok: boolean, value: string, error: string) => {
+      resolve(ok);
+    });
+  });
+}
+// #endif
+
+// #ifndef APP-ANDROID
+// #ifndef APP-IOS
+// #ifndef APP-HARMONY
+function fsDataDir(): string {
+  return "";
+}
+
+function fsRead(path: string): Promise<string> {
+  return Promise.reject(new Error(UNSUPPORTED));
+}
+
+function fsWrite(path: string, text: string): Promise<boolean> {
+  return Promise.reject(new Error(UNSUPPORTED));
+}
+
+function fsRename(from: string, to: string): Promise<boolean> {
+  return Promise.resolve(false);
+}
+
+function fsExists(path: string): Promise<boolean> {
+  return Promise.resolve(false);
+}
+
+function fsRemove(path: string): Promise<boolean> {
+  return Promise.resolve(false);
+}
+
+function fsMkdirs(path: string): Promise<boolean> {
+  return Promise.resolve(false);
+}
+// #endif
+// #endif
+// #endif
+
+// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+function fsListNames(dir: string): Promise<string[]> {
+  return new Promise<string[]>((resolve) => {
+    nativeListDir(dir, (ok: boolean, value: string, error: string) => {
+      if (!ok) {
+        resolve([] as string[]);
+        return;
+      }
+      const out: string[] = [];
+      try {
+        const arr = parseJsonToUtso('{"files":' + value + '}').get("files") as UTSJSONObject[];
+        for (let i = 0; i < arr.length; i++) {
+          const o = arr[i];
+          const isDir = o.get("dir") as boolean | null;
+          const name = o.get("name") as string | null;
+          if (isDir == false && name != null) out.push(name);
+        }
+      } catch (_) {
+        // 静默：目录清单 JSON 解析中断按已解析条目返回（空列表同样安全）
+      }
+      resolve(out);
+    });
+  });
+}
+// #endif
+
+// #ifndef APP-ANDROID
+// #ifndef APP-IOS
+// #ifndef APP-HARMONY
+function fsListNames(dir: string): Promise<string[]> {
+  return Promise.resolve([] as string[]);
+}
+// #endif
+// #endif
+// #endif
+let gWriteSequence = 0;
+
+/** Same-directory staging keeps a failed write from truncating the published file.
+ * Never delete the destination as a rename fallback: retain the old file on failure. */
+async function fsWriteAtomic(path: string, text: string): Promise<boolean> {
+  const stage = path + ".stage-" + Date.now() + "-" + (++gWriteSequence);
+  try {
+    if (!(await fsWrite(stage, text))) return false;
+    if (await fsRead(stage) != text) return false;
+    return await fsRename(stage, path);
+  } catch (_) {
+    // A write/rename failure leaves the published file intact; callers decide recovery.
+    return false;
+  } finally {
+    await fsRemove(stage);
+  }
+}
+
+export async function readTextFileAt(path: string): Promise<string> {
+  try {
+    return await fsRead(path);
+  } catch (_) {
+    return "";
+  }
+}
+/** 按绝对路径删除文件/目录 */
+export function removeFileAt(path: string): Promise<boolean> {
+  return fsRemove(path);
+}
+
+export type PluginVersion = {
+  manifest: UTSJSONObject;
+  sha256: string;
+  size: number;
+};
+export type PluginSlot = {
+  active: PluginVersion;
+  previous: PluginVersion | null;
+  enabled: boolean;
+  pinned: boolean;
+};
+export type PluginState = {
+  schema: number;
+  revision: number;
+  plugins: PluginSlot[];
+  routes: UTSJSONObject;
+  migrated: boolean;
+  revokedVersions: UTSJSONObject;
+};
+export type CheckedPlugin = { version: PluginVersion; text: string };
+
+const HEADER = "/*__QT_PLUGIN__";
+export const MAX_PLUGIN_BYTES = 4194304;
+export const PLUGINS_CHANGED_EVENT = "qt-source-plugins-changed";
+export const PLUGIN_MISSING_EVENT = "qt-source-plugin-missing";
+
+let state: PluginState = { schema: 4, revision: 0, plugins: [], routes: new UTSJSONObject(), migrated: false, revokedVersions: new UTSJSONObject() };
+let restoring: Promise<PluginState> | null = null;
+let restored = false;
+let legacyPresent = false;
+const issues = new Map<string, string>();
+
+export function pluginState(): PluginState { return state; }
+export function pluginRevision(): number { return state.revision; }
+export function versionRevoked(id: string, code: number): boolean {
+  const records = state.revokedVersions.get(id) as number[] | null;
+  return records != null && records.includes(code);
+}
+
+export function pluginRevoked(id: string): boolean {
+  const current = pluginSlot(id);
+  return current != null && versionRevoked(id, current.active.manifest.getNumber("versionCode") ?? 0);
+}
+
+export function pluginProblem(id: string): string {
+  if (pluginRevoked(id)) return "当前版本已撤销，插件已暂停。请从官方目录恢复或等待新版本。";
+  return issues.get(id) ?? "";
+}
+export function pluginNeedsMigration(): boolean { return legacyPresent && !state.migrated; }
+
+function root(): string {
+  const base = fsDataDir();
+  if (base.length == 0) throw new Error("当前设备不支持音源插件");
+  return base + "/source-plugins";
+}
+
+function objectPath(hash: string): string {
+  if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("插件摘要不合法");
+  return root() + "/" + hash + ".qtplugin";
+}
+
+function versionFrom(o: UTSJSONObject): PluginVersion {
+  const hash = o.getString("sha256") ?? "";
+  objectPath(hash);
+  const manifest = o.get("manifest") as UTSJSONObject | null;
+  if (manifest == null || !manifest.getString("platform") || !manifest.getString("id")) throw new Error("本地插件记录损坏");
+  return { manifest, sha256: hash, size: o.getNumber("size") ?? 0 };
+}
+
+function parseState(raw: string): PluginState {
+  const o = parseJsonToUtso(raw);
+  const slots = o.get("plugins") as UTSJSONObject[] | null;
+  const revision = o.getNumber("revision") ?? -1;
+  if (o.getNumber("schema") != 4 || slots == null || slots.length > 64 || revision < 0 || !Number.isSafeInteger(revision)) {
+    throw new Error("无法读取插件配置，请检查本地存储");
+  }
+  const plugins: PluginSlot[] = [];
+  const ids: string[] = [];
+  const platforms: string[] = [];
+  for (const row of slots) {
+    const active = versionFrom(row.get("active") as UTSJSONObject);
+    const previous = row.get("previous") as UTSJSONObject | null;
+    const id = active.manifest.getString("id") ?? "";
+    const platform = active.manifest.getString("platform") ?? "";
+    if (ids.includes(id) || platforms.includes(platform) || ids.includes(platform) || platforms.includes(id)) throw new Error("存在重复的插件或音乐平台");
+    ids.push(id);
+    platforms.push(platform);
+    plugins.push({ active, previous: previous == null ? null : versionFrom(previous),
+      enabled: row.get("enabled") === true, pinned: row.get("pinned") === true });
+  }
+  const routes = o.get("routes") as UTSJSONObject | null;
+  const revoked = o.get("revokedVersions") as UTSJSONObject | null;
+  return { schema: 4, revision, plugins, routes: routes ?? new UTSJSONObject(),
+    migrated: o.get("migrated") === true, revokedVersions: revoked ?? new UTSJSONObject() };
+}
+
+export function copyPluginState(): PluginState { return parseState(JSON.stringify(state)); }
+
+export function pluginSlot(key: string, data: PluginState = state): PluginSlot | null {
+  for (const slot of data.plugins) {
+    if (slot.active.manifest.getString("platform") == key || slot.active.manifest.getString("id") == key) return slot;
+  }
+  return null;
+}
+
+export function pluginAllowsAccount(platform: string): boolean {
+  const slot = pluginSlot(platform);
+  if (slot == null || !pluginReady(platform)) return false;
+  const manifest = slot.active.manifest;
+  const grants = manifest.get("permissions") as string[] | null;
+  const route = state.routes.get(platform) as UTSJSONObject | null;
+  const disabled = route == null ? null : route.get("disabledData") as string[] | null;
+  return manifest.getString("format") == "script" && manifest.get("auth") != null &&
+    grants != null && grants.includes("account") && (disabled == null || !disabled.includes("account"));
+}
+
+export function pluginReady(platform: string = ""): boolean {
+  for (const row of state.plugins) {
+    if (row.enabled && (platform.length == 0 || row.active.manifest.getString("platform") == platform)
+      && pluginProblem(row.active.manifest.getString("id") ?? "").length == 0) return true;
+  }
+  return false;
+}
+
+export function pluginFingerprint(): string {
+  return JSON.stringify([state.revision, state.plugins.map(row => [row.active.sha256, row.enabled])]);
+}
+
+async function restore(): Promise<PluginState> {
+  const dir = root();
+  const path = dir + "/state.json";
+  if (await fsExists(path)) state = parseState(await fsRead(path));
+  // Detect the previous installation without ever loading its scripts.
+  legacyPresent = !state.migrated && await fsExists(fsDataDir() + "/source-bundle");
+  restored = true;
+  return state;
+}
+
+export async function ensureLocalStateRestored(): Promise<PluginState> {
+  if (restored) return state;
+  if (restoring != null) return await restoring;
+  const task = restore();
+  restoring = task;
+  try { return await task; } finally { if (restoring == task) restoring = null; }
+}
+
+function fingerprint(text: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    // #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+    pluginDigest(text, (result) => {
+      if (result.ok) resolve(result.value);
+      else reject(new Error(result.error));
+    });
+    // #endif
+    // #ifndef APP-ANDROID
+    // #ifndef APP-IOS
+    // #ifndef APP-HARMONY
+    reject(new Error("当前系统不支持音源插件"));
+    // #endif
+    // #endif
+    // #endif
+  });
+}
+
+export async function inspectPlugin(text: string): Promise<CheckedPlugin> {
+  if (!text || text.length > MAX_PLUGIN_BYTES) throw new Error("请选择不超过 4 MiB 的插件");
+  const script = text.startsWith(HEADER);
+  let header = text.trim();
+  if (script) {
+    const end = text.indexOf("\n");
+    if (end < 0 || end > 65536 || !text.substring(0, end).trimEnd().endsWith("*/")) throw new Error("插件首行清单不完整");
+    const check = await verifyOfficialSignature(text);
+    if (!check.ok) throw new Error(check.message);
+    header = text.substring(HEADER.length, end).trimEnd().slice(0, -2);
+  }
+  if (!header.startsWith("{") || header.length > 65536) throw new Error("请选择平台插件或 HTTP 描述文件");
+  const manifest = parseJsonToUtso(header);
+  const systems = manifest.get("systems") as number[] | null;
+  const id = manifest.getString("id") ?? "";
+  const platform = manifest.getString("platform") ?? "";
+  if (manifest.getNumber("apiVersion") != 2 || systems == null || !systems.includes(currentPlatform())) {
+    throw new Error("当前系统或插件 API 版本不兼容");
+  }
+  if (["local", "podcast", "broadcast", "all", "aggregate", "download", "file"].includes(platform) ||
+      !/^[a-z][a-z0-9_-]{0,31}$/.test(platform) || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,79}$/.test(id) ||
+      (script ? manifest.getString("format") != "script" || id != "quietmusic." + platform : manifest.getString("format") != "http")) {
+    throw new Error("仅官方签名的插件可以执行脚本");
+  }
+  const version = manifest.getNumber("versionCode") ?? 0;
+  if (!Number.isSafeInteger(version) || version < 1 || !manifest.getString("versionName")?.trim() ||
+      !manifest.getString("name")?.trim() || ["constructor", "prototype"].includes(id) ||
+      ["constructor", "prototype"].includes(platform)) throw new Error("插件身份或版本无效");
+  if (!script && (id.toLowerCase().startsWith("quietmusic.") || ["wyy","qq","kw","kg","bili","migu","bd","qs"].includes(platform) ||
+      manifest.get("auth") != null || JSON.stringify(manifest.get("permissions")) != '["network"]')) {
+    throw new Error("第三方插件只能使用独立平台和匿名 HTTP 接口");
+  }
+  if (script && versionRevoked(id, version)) throw new Error("该插件版本已撤销");
+  const address = (await fingerprint(text)).split(":");
+  const size = parseInt(address[1], 10);
+  if (!(size > 0 && size <= MAX_PLUGIN_BYTES)) throw new Error("插件大小超出限制");
+  if ((script ? parseInt((await fingerprint(header)).split(":")[1], 10) : size) > 65536) throw new Error("清单不能超过 64 KiB");
+  objectPath(address[0]);
+  return { version: { manifest, sha256: address[0], size }, text };
+}
+
+export async function readVerified(version: PluginVersion): Promise<CheckedPlugin> {
+  const checked = await inspectPlugin(await fsRead(objectPath(version.sha256)));
+  if (checked.version.sha256 != version.sha256 || checked.version.size != version.size ||
+      ["id", "platform", "format", "versionName", "versionCode"].some(field =>
+        version.manifest.get(field) != checked.version.manifest.get(field))) throw new Error("插件校验失败，请重新安装或回退");
+  return checked;
+}
+
+export function setPluginProblem(id: string, message: string): void {
+  if (message.length == 0) issues.delete(id);
+  else issues.set(id, message);
+}
+
+// The caller serializes changes. A crash can leave an unused object, never an
+// index pointing at a partly written version. Failed reads keep the old index.
+export async function commitPlugins(next: PluginState, file: CheckedPlugin | null): Promise<void> {
+  if (next.revision != state.revision) throw new Error("插件状态已变化，请刷新后重试");
+  const dir = root();
+  if (!(await fsExists(dir)) && !(await fsMkdirs(dir))) throw new Error("创建插件目录失败");
+  if (file != null && !(await fsWriteAtomic(objectPath(file.version.sha256), file.text))) throw new Error("写入插件失败");
+  const snapshot = parseState(JSON.stringify(next));
+  snapshot.revision += 1;
+  const json = JSON.stringify(snapshot);
+  if (json.length > 8388608 || !(await fsWriteAtomic(dir + "/state.json", json))) throw new Error("保存插件状态失败");
+  state = snapshot;
+  issues.clear();
+}
+
+export async function collectUnusedPlugins(): Promise<void> {
+  const dir = root();
+  const keep: string[] = [];
+  for (const row of state.plugins) {
+    keep.push(row.active.sha256);
+    if (row.previous != null) keep.push(row.previous.sha256);
+  }
+  for (const name of await fsListNames(dir)) {
+    if (/^[a-f0-9]{64}\.qtplugin$/.test(name) && !keep.includes(name.slice(0, 64))) await fsRemove(dir + "/" + name);
+  }
+}

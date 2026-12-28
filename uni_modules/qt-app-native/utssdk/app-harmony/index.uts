@@ -756,11 +756,11 @@ function readUriBytes(uri: string, maxLen: number): Uint8Array | null {
  * 的 URI（本次会话内可读，无需 persistPermission）→ fileIo 按 URI 直接读全文 →
  * util.TextDecoder 转 UTF-8 文本回传。2026-10-25 真机反馈：此前是桩，鸿蒙上
  * 「本地文件安装音源包」整个入口不可用（安卓正常），故补齐。
- * 文件名取 URI 最后一段并做 URI 解码；.js 后缀的格式把关留在 JS 侧
+ * 文件名取 URI 最后一段并做 URI 解码；读取前校验插件后缀
  * （isJsPackFileName），原生层不重复判。
  * 包体上限 8MB：音源包实际几十 KB～几百 KB，防误选大文件把内存打爆。
  */
-const PICK_JS_FILE_MAX_BYTES = 8 * 1024 * 1024;
+const PICK_JS_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
 export function pickJsFile(onResult: (result: PickFileResult) => void): void {
   try {
@@ -789,6 +789,11 @@ export function pickJsFile(onResult: (result: PickFileResult) => void): void {
           name = decodeURIComponent(name);
         } catch (_) {
           // 静默：解码失败就原样用编码名（见上行注释）
+        }
+        const lower = name.toLowerCase();
+        if (!lower.endsWith('.qtplugin') && !lower.endsWith('.json')) {
+          onResult({ ok: false, name, content: '', message: '请选择 .qtplugin 或 .json 插件文件' } as PickFileResult);
+          return;
         }
         const bytes = readUriBytes(uri, PICK_JS_FILE_MAX_BYTES);
         if (bytes == null) {

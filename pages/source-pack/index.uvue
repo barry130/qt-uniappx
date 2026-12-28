@@ -1,119 +1,73 @@
 <template>
   <qt-page-frame width-kind="flow" :max-width="720">
-    <scroll-view class="pack-scroll" :class="layout.isTv ? 'qt-tv-scroll' : ''" :data-qt-tv-id="layout.isTv ? 'source-pack:scroll' : ''" direction="vertical" :show-scrollbar="false">
-      <view class="pack-content" :class="layout.isWide ? 'pack-content-wide' : ''">
-        <!-- 官网教程入口置顶强调（2026-11-02 用户要求，对齐 qt-pc 设置页「如何设置音源」置顶条）：
-             accent 弱化底 + accent 半透明描边 + 「查看教程」胶囊，和下面的信息卡明显区分；
-             整条可点，点开就是官网教程页（装包方式 / 换源 / 音质 / 故障速查都在那一页）。 -->
-        <view class="guide-banner" :class="layout.isWide ? 'guide-banner-wide' : ''" :style="guideBannerStyle" :data-qt-tv-id="layout.isTv ? 'source-pack:guide' : ''" @click="openSourceSetupGuide">
-          <QtIcon class="guide-banner-icon" name="globe" :size="layout.isWide ? 20 : 38" />
-          <view class="guide-banner-main">
-            <view class="guide-banner-head">
-              <text class="guide-banner-title" :style="('color:' + theme.skin.text + ';') + qtFontDual(28, 15) + qtTvSongLineStyle(15)">如何设置音源包</text>
-              <text class="guide-banner-tag" :class="layout.isWide ? 'guide-banner-tag-wide' : ''" :style="guideBannerTagStyle">{{ guideBannerTag }}</text>
+    <QtPluginRoutes v-if="selected" :key="selected" :platform="selected" @close="closeEditor" @saved="saved" />
+    <scroll-view v-else class="plugin-scroll" :class="layout.isTv ? 'qt-tv-scroll' : ''" data-qt-tv-id="source-pack:scroll" direction="vertical" :show-scrollbar="false">
+      <view class="plugin-content" :class="layout.isWide ? 'plugin-content-wide' : ''">
+        <QtCard class="plugin-card" :title="migration ? '选择要继续使用的平台' : '安装平台插件'" :description="intro" elevated>
+          <QtButton data-qt-tv-id="source-pack:guide" label="查看插件安装与换源教程" variant="ghost" size="sm" @click="openGuide" />
+          <QtButton v-if="resumeTrack" :label="'继续播放 · ' + resumeTrack" icon="play" @click="resume" />
+          <view class="plugin-flex">
+            <QtButton class="plugin-action" label="从链接安装" variant="secondary" size="sm" :disabled="busy" data-qt-tv-id="source-pack:install-url" @click="openAddress(false)" />
+            <QtButton class="plugin-action" label="选择文件" variant="outline" size="sm" :disabled="busy" data-qt-tv-id="source-pack:install-file" @click="openFile" />
+            <QtButton class="plugin-action" label="自定义目录" variant="outline" size="sm" :disabled="busy" data-qt-tv-id="plugin:catalog" @click="openAddress(true)" />
+          </view>
+          <text class="plugin-note" :style="muted">支持官方签名的 .qtplugin 文件和声明式 HTTP 插件 .json。只听本地音乐可跳过。</text>
+          <QtButton label="账号与平台管理" variant="ghost" size="sm" @click="openAccounts" />
+        </QtCard>
+        <QtCard class="plugin-card" title="已安装" :description="engineText">
+          <text v-if="installed.length == 0" class="plugin-note" :style="muted">从下方目录选择常用平台。每个平台都能单独安装、更新和调整线路。</text>
+          <view v-for="row in installed" :key="row.id" class="plugin-entry" :style="divider">
+            <view class="plugin-header">
+              <view class="plugin-text">
+                <text :style="heading">{{ row.name }} · {{ row.version }}</text>
+                <text class="plugin-note" :style="muted">{{ row.summary }}</text>
+              </view>
+              <QtSwitch :data-qt-tv-id="'plugin:enable:' + row.id" :disabled="busy || row.revoked" :model-value="row.enabled && !row.revoked" @change="operate(row, row.enabled ? 'disable' : 'enable')" />
             </view>
-            <text class="guide-banner-sub" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12) + qtTvSongLineStyle(12)">三种安装方式、换源、音质与装不上排查</text>
-          </view>
-          <view class="guide-banner-cta" :class="layout.isWide ? 'guide-banner-cta-wide' : ''" :style="guideBannerCtaStyle">
-            <text class="guide-banner-cta-text" :style="('color:' + theme.skin.text + ';') + qtFontDual(22, 12) + qtTvSongLineStyle(12)">查看教程</text>
-            <QtIcon name="chevron-right" :size="layout.isWide ? 16 : 26" />
-          </view>
-        </view>
-
-        <qt-card class="pack-card" title="安装音源包" :description="installStep" elevated>
-          <qt-button v-if="resumeTrack.length > 0" :label="'继续播放 · ' + resumeTrack" icon="play" size="sm" @click="player.retryAfterPackInstall(player.playbackRevision())" />
-          <view class="install-row">
-            <qt-button class="install-btn" label="从链接安装" variant="secondary" size="sm" :disabled="readingFile" :data-qt-tv-id="layout.isTv ? 'source-pack:install-url' : ''" @click="openUrlSheet" />
-            <qt-button class="install-btn" :label="readingFile ? '读取中…' : '从本地文件安装'" variant="outline" size="sm" :disabled="readingFile" :data-qt-tv-id="layout.isTv ? 'source-pack:install-file' : ''" @click="runSourceInstallFile" />
-          </view>
-          <text class="install-hint" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12) + qtTvSongLineStyle(12)">支持 HTTPS 直链或 .js 文件。只听本地音乐可跳过。</text>
-          <qt-button :label="showDetails ? '收起详情' : '查看版本与引擎状态'" variant="ghost" size="sm" @click="showDetails = !showDetails" />
-          <view v-if="showDetails || engineFailed()">
-          <view class="status-row" :style="rowBorderStyle">
-            <QtIcon class="status-icon" name="disc" :size="layout.isWide ? 20 : 32" />
-            <view class="status-main">
-              <text class="status-key" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14) + qtTvSongLineStyle(14)">数据包</text>
-              <text class="status-value" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14) + qtTvSongLineStyle(14)">{{ metaStatusText() }}</text>
+            <text v-if="row.issue" class="plugin-note" :style="danger">{{ row.issue }}</text>
+            <view class="plugin-flex">
+              <QtButton v-if="row.update != null" class="plugin-action" :label="(row.revoked ? '恢复到 ' : '更新至 ') + row.update.version" :disabled="busy" size="sm" @click="choose(row.update)" />
+              <QtButton class="plugin-action" label="线路与数据" :disabled="busy" size="sm" variant="secondary" :data-qt-tv-id="'plugin:routes:' + row.id" @click="selected = row.platform" />
+              <QtButton class="plugin-action" label="检测播放" :disabled="busy || !row.enabled || row.revoked" size="sm" variant="outline" @click="testPlugin(row)" />
+              <QtButton class="plugin-action" :label="row.pinned ? '取消固定' : '固定版本'" :disabled="busy" size="sm" variant="ghost" @click="operate(row, row.pinned ? 'unpin' : 'pin')" />
+              <QtButton v-if="row.previous" class="plugin-action" :label="'回退至 ' + row.previous" :disabled="busy" size="sm" variant="ghost" @click="operate(row, 'rollback')" />
+              <QtButton class="plugin-action" label="卸载" :disabled="busy" size="sm" variant="ghost" @click="operate(row, 'uninstall')" />
             </view>
           </view>
-          <view class="status-row" :style="rowBorderStyle">
-            <QtIcon class="status-icon" name="music" :size="layout.isWide ? 20 : 32" />
-            <view class="status-main">
-              <text class="status-key" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14) + qtTvSongLineStyle(14)">播放包</text>
-              <text class="status-value" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14) + qtTvSongLineStyle(14)">{{ playStatusText() }}</text>
-            </view>
+        </QtCard>
+        <QtCard class="plugin-card" :title="customCatalog ? '自定义目录' : '官方目录'" description="安装前可查看权限、平台和文件校验值。固定版本的插件跳过更新提醒。">
+          <view class="plugin-flex">
+            <QtButton class="plugin-action" :label="checking ? '正在获取…' : '检查更新'" :disabled="busy || checking" size="sm" variant="outline" data-qt-tv-id="source-pack:check" @click="refreshCatalog(true)" />
+            <QtButton v-if="customCatalog" class="plugin-action" label="返回官方目录" variant="ghost" size="sm" @click="useOfficial" />
           </view>
-          <view class="status-row status-row-last">
-            <QtIcon class="status-icon" name="info" :size="layout.isWide ? 20 : 32" :color="theme.skin.iconMuted" />
-            <view class="status-main">
-              <text class="status-key" :style="('color:' + theme.skin.text + ';') + qtFontDual(26, 14) + qtTvSongLineStyle(14)">引擎</text>
-              <text class="status-value" :style="('color:' + (engineFailed() ? theme.skin.danger : theme.skin.textMuted) + ';') + qtFontDual(24, 14) + qtTvSongLineStyle(14)">{{ engineStatusText() }}</text>
-            </view>
+          <text v-if="catalogError" class="plugin-note" :style="danger">{{ catalogError }}</text>
+          <text v-else-if="!checking && offers.length == 0" class="plugin-note" :style="muted">目录暂时没有适配当前系统的插件。</text>
+          <view v-for="item in visibleOffers" :key="item.offer.id" class="plugin-entry" :style="divider">
+            <text :style="heading">{{ item.offer.name }} · {{ item.offer.version }}</text>
+            <text class="plugin-note" :style="muted">{{ item.description }}</text>
+            <QtButton :label="item.action" :disabled="busy || item.disabled" variant="secondary" size="sm" :data-qt-tv-id="'plugin:get:' + item.offer.id" @click="choose(item.offer)" />
           </view>
-          </view>
-        </qt-card>
-
-        <qt-card class="pack-card" title="数据包" description="用于搜索、歌单和歌词。可安装多个，选择一个启用。">
-          <view v-if="metaRows.length == 0" class="pack-empty">
-            <text class="pack-empty-text" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14) + qtTvSongLineStyle(14)">还没有安装数据包</text>
-          </view>
-          <view v-for="row in metaRows" :key="'m-' + row.id" class="pack-row">
-            <QtOption class="pack-row-main" kind="row" :label="row.name" :description="row.sub" :selected="row.active" @select="!row.active && runSourceActivate(row.id)" />
-            <qt-button v-if="row.id.length > 0" class="pack-row-btn" label="卸载" variant="ghost" size="sm" @click="runSourceUninstall(row.id)" />
-          </view>
-        </qt-card>
-
-        <qt-card class="pack-card" title="播放包" description="配合数据包播放在线歌曲。">
-          <view v-if="playRows.length == 0" class="pack-empty">
-            <text class="pack-empty-text" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14) + qtTvSongLineStyle(14)">还没有安装播放包</text>
-          </view>
-          <view v-for="row in playRows" :key="'p-' + row.id" class="pack-row">
-            <QtOption class="pack-row-main" kind="row" :label="row.name" :description="row.sub" :selected="row.active" @select="!row.active && runSourceActivate(row.id)" />
-            <qt-button class="pack-row-btn" label="卸载" variant="ghost" size="sm" @click="runSourceUninstall(row.id)" />
-          </view>
-        </qt-card>
-
-        <qt-card class="pack-card pack-card-last" title="可用更新" description="确认后才会更新已安装的包。">
-          <view class="check-row">
-            <qt-button class="check-btn" label="检查更新" variant="outline" size="sm" :data-qt-tv-id="layout.isTv ? 'source-pack:check' : ''" @click="runSourceCheck" />
-            <text class="check-hint" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(22, 12) + qtTvSongLineStyle(12)">更新前会做装载自检，失败自动回滚。</text>
-          </view>
-          <view v-if="offerRows.length == 0" class="pack-empty">
-            <text class="pack-empty-text" :style="('color:' + theme.skin.textMuted + ';') + qtFontDual(24, 14) + qtTvSongLineStyle(14)">当前没有待应用的更新。</text>
-          </view>
-          <view v-for="row in offerRows" :key="'u-' + row.id" class="pack-row" :class="row.last ? 'pack-row-last' : ''">
-            <view class="pack-row-main">
-              <text class="pack-row-name" :style="('color:' + theme.skin.accent + ';') + qtFontDual(27, 15) + qtTvSongLineStyle(15)">{{ row.label }}</text>
-            </view>
-            <qt-button class="pack-row-btn" label="更新" variant="secondary" size="sm" @click="runSourceApplyUpdate(row.id)" />
-          </view>
-        </qt-card>
-
+        </QtCard>
       </view>
     </scroll-view>
-
-    <!-- 从链接安装：页内输入弹层（uni.showModal 的 editable 输入框在 App 端不渲染） -->
-    <QtSheet v-model:visible="urlSheetVisible" title="从链接安装" subtitle="粘贴音源包 .js 文件的 https 直链" @close="closeUrlSheet">
-      <view class="url-body" :class="layout.isWide ? 'url-body-wide' : ''">
-        <input
-          class="url-input"
-          :class="layout.isWide ? 'url-input-wide' : ''"
-          :style="(layout.isWide ? urlInputStyleWide : urlInputStyle) + (layout.isTv ? 'height:56px;' + qtFontDual(26, 14) : '')"
-          :value="urlSheetValue"
-          @input="onUrlSheetInput"
-          placeholder="https://example.com/pack.js"
-          :placeholder-class="layout.isWide ? 'url-ph-wide' : 'url-ph'"
-          :maxlength="2048"
-          :data-qt-tv-id="layout.isTv ? 'source-pack:url' : ''"
-          :focus="urlSheetVisible && !layout.isTv"
-        />
-        <text v-if="urlSheetError.length > 0" class="url-error" :class="layout.isWide ? 'url-error-wide' : ''" :style="('color:' + theme.skin.danger + ';') + qtFontDual(22, 12) + qtTvSongLineStyle(12)">{{ urlSheetError }}</text>
-      </view>
+    <QtSheet v-model:visible="addressOpen" :title="directory ? '自定义插件目录' : '从链接安装'" :subtitle="directory ? '输入 plugins.json 的 HTTPS 地址，仅在本页使用。' : '粘贴插件文件的 HTTPS 直链。'" @close="closeAddress">
+      <input class="plugin-url" :style="urlStyle" :value="address" @input="onAddressInput" :placeholder="directory ? 'https://example.org/plugins.json' : 'https://example.org/music.qtplugin'" :maxlength="2048" data-qt-tv-id="source-pack:url" :focus="addressOpen && !layout.isTv" />
+      <text v-if="addressError" class="plugin-note" :style="danger">{{ addressError }}</text>
       <template #footer>
-        <view class="url-btn-row" :class="layout.isWide ? 'url-btn-row-wide' : ''">
-          <qt-button class="url-btn" :class="layout.isWide ? 'url-btn-wide' : ''" label="粘贴" variant="ghost" size="sm" :data-qt-tv-id="layout.isTv ? 'source-pack:paste' : ''" @click="pastePackLink" />
-          <qt-button class="url-btn" :class="layout.isWide ? 'url-btn-wide' : ''" label="取消" variant="ghost" size="sm" @click="closeUrlSheet" />
-          <qt-button class="url-btn" :class="layout.isWide ? 'url-btn-wide' : ''" label="下载并校验" variant="secondary" size="sm" @click="submitUrlSheet" />
+        <view class="plugin-flex">
+          <QtButton class="plugin-action" label="粘贴" size="sm" variant="ghost" data-qt-tv-id="source-pack:paste" @click="paste" />
+          <QtButton class="plugin-action" label="取消" size="sm" variant="ghost" @click="closeAddress" />
+          <QtButton class="plugin-action" :label="directory ? '查看目录' : '下载并校验'" size="sm" @click="submitAddress" />
+        </view>
+      </template>
+    </QtSheet>
+    <QtSheet v-model:visible="reviewOpen" title="确认安装" :subtitle="reviewTitle" scroll-id="plugin:review" @close="clearPreview">
+      <text class="plugin-note" :style="body">{{ reviewDetails }}</text>
+      <text class="plugin-note" :style="muted">{{ reviewHash }}</text>
+      <template #footer>
+        <view class="plugin-flex">
+          <QtButton class="plugin-action" label="取消" variant="ghost" @click="clearPreview" />
+          <QtButton class="plugin-action" label="确认安装" :disabled="busy" @click="confirmInstall" />
         </view>
       </template>
     </QtSheet>
@@ -128,827 +82,294 @@ import { usePlayerStore } from "@/stores/player";
 import QtPageFrame from "@/uni_modules/qt-ui/components/qt-page-frame/qt-page-frame.uvue";
 import QtCard from "@/uni_modules/qt-ui/components/qt-card/qt-card.uvue";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
-import QtIcon from "@/uni_modules/qt-ui/components/qt-icon/qt-icon.uvue";
-import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
+import QtSwitch from "@/uni_modules/qt-ui/components/qt-switch/qt-switch.uvue";
+import QtPluginRoutes from "@/uni_modules/qt-ui/components/qt-plugin-routes/qt-plugin-routes.uvue";
 import QtSheet from "@/uni_modules/qt-ui/components/qt-sheet/qt-sheet.uvue";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
-import { engineStatus, engineVersion, lastEngineError, loadedPlayPackId, playPackReady } from "@/services/source-engine";
-import { packsOfKind, activePack, activeMetaPack, packById, isOfficialPackId, PACK_KIND_META, PACK_KIND_PLAY } from "@/services/source-bundle-fs";
-import { discardPackPreview, verifyPackPreview } from "@/services/pack-signature";
-import type { SourcePackMeta } from "@/services/source-bundle-fs";
-import { discoverUpdates, applyUpdate, installFromText, downloadPackText, uninstallPack, activatePack, pickSmokeSongs, pendingUpdates, syncSourceUpdateBadge, offerLabel } from "@/services/source-update";
-import type { PackUpdateOffer } from "@/services/source-update";
-import { parsePackHeader, UNSUPPORTED_PACK_MESSAGE, isJsPackFileName } from "@/services/source-pack-header";
 import { openInBrowser, pickJsFile } from "@/services/app-native";
 import { OFFICIAL_SOURCE_SETUP_URL } from "@/services/official-site";
 import { useSourceUpdateStore } from "@/stores/source-update";
 import { beginLoading, finishLoading } from "@/services/ui-loading";
 import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
 import { qtTvSongLineStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-metrics";
+import { musicApi } from "@/services/music-api";
+import { engineStatus, engineVersion, lastEngineError } from "@/services/source-engine";
+import { pluginState, pluginSlot, pluginProblem, pluginReady, ensureLocalStateRestored, pluginRevision,
+  PLUGINS_CHANGED_EVENT, pluginRevoked, versionRevoked } from "@/services/plugin-files";
+import { changePlugin, discoverPlugins, downloadPlugin, installPlugin, previewPlugin, platformRoutes } from "@/services/plugin-catalog";
+import type { PluginOffer, PluginPreview } from "@/services/plugin-catalog";
+import { routeObjects, routeList } from "@/services/plugin-routes";
 
-/**
- * 音源包管理独立页（v3 统一包模型）：当前状态 / 数据包 / 播放包 /
- * 可用更新 / 安装入口五块。状态都在非响应式的 service 里，用 refreshTick 做一次
- * 重算触发（与设置页摘要行同一套路），任何操作完成后 bump 一下即可整页刷新。
- */
+type Installed = {
+  id: string; platform: string; name: string; version: string; summary: string; issue: string; previous: string;
+  enabled: boolean; pinned: boolean; revoked: boolean; update: PluginOffer | null;
+};
+type CatalogItem = { offer: PluginOffer; description: string; action: string; disabled: boolean };
 const theme = useThemeStore();
 const layout = useQtLayout();
-const sourceUpdateStore = useSourceUpdateStore();
-const refreshTick = ref(0);
-
-type PackRow = { id: string; name: string; sub: string; active: boolean; last: boolean };
-type OfferRow = { id: string; label: string; last: boolean };
-
-/** 行底分隔线颜色（主题切换时随 skin 重算） */
-const rowBorderStyle = computed<string>(() => "border-bottom-color:" + theme.skin.divider + ";");
-
-/**
- * 置顶教程条：与页面卡片同口径的中性表面 + 皮肤描边；全页唯一的强调色只留给标题旁的角标，
- * 标题与「查看教程」用正文色，避免整条横幅同时抢眼。
- */
-const guideBannerStyle = computed<string>(() => "background-color:" + theme.skin.surface + ";border-color:" + theme.skin.border + ";" + (layout.isTv ? "height:auto;min-height:76px;" : ""));
-/** 置顶教程条的角标：accent 实底 + onAccent 文字，是全页唯一的强对比小块 */
-const guideBannerTagStyle = computed<string>(() => "background-color:" + theme.skin.accent + ";color:" + theme.skin.onAccent + ";" + qtFontDual(19, 11) + qtTvSongLineStyle(11));
-/** 「查看教程」胶囊的描边：皮肤中性描边，比角标弱一档 */
-const guideBannerCtaStyle = computed<string>(() => "border-color:" + theme.skin.border + ";");
-/** 角标文案跟着安装状态走：包没装齐时提醒「还没装完」，都装齐了就只是「推荐先看」 */
-const guideBannerTag = computed((): string => {
-  void refreshTick.value;
-  return activeMetaPack() == null || activePack() == null ? "还没装齐" : "推荐先看";
-});
-
-/** 数据包行：已安装数据包（不设「停用」入口，不用就卸载）；last 行不带分隔线 */
-const readingFile = ref(false);
-const showDetails = ref(false);
-const installStep = computed((): string => {
-  const hasPlay = playRows.value.some((row) => row.active);
-  if (!metaRows.value.some((row) => row.active)) return hasPlay ? "启用数据包，即可搜索和播放。" : "第 1 步，先安装数据包，再安装播放包。";
-  return hasPlay ? "在线功能已就绪。安装新包后可在下方切换。" : "第 2 步，已可在线搜索，启用播放包就能听歌。";
-});
-const metaRows = computed((): PackRow[] => {
-  const _tick = refreshTick.value;
-  const meta = activeMetaPack();
-  const rows: PackRow[] = [];
-  const list = packsOfKind(PACK_KIND_META);
-  for (let i = 0; i < list.length; i++) {
-    const p = list[i];
-    rows.push({ id: p.id, name: p.name, sub: packSubText(p, ""), active: meta != null && meta.id == p.id, last: i == list.length - 1 } as PackRow);
-  }
-  return rows;
-});
-
-/** 播放包行：生效中 = 引擎已热装载且就是它；生效位是它但未热装载 = 待生效 */
-const playRows = computed((): PackRow[] => {
-  const _tick = refreshTick.value;
-  const active = activePack();
-  const list = packsOfKind(PACK_KIND_PLAY);
-  const rows: PackRow[] = [];
-  for (let i = 0; i < list.length; i++) {
-    const p = list[i];
-    const isActive = active != null && active.id == p.id;
-    const live = isActive && playPackReady() && loadedPlayPackId() == p.id;
-    rows.push({ id: p.id, name: p.name, sub: packSubText(p, isActive && !live ? "待生效" : ""), active: isActive, last: i == list.length - 1 } as PackRow);
-  }
-  return rows;
-});
-
-/** 包行次要信息：版本 · 来源 · 日期 ·（生效状态）·（上次失败） */
-function packSubText(p: SourcePackMeta, status: string): string {
-  const parts: string[] = ["v" + p.versionName];
-  const src = installSourceLabel(p.installSource);
-  if (src.length > 0) parts.push(src);
-  parts.push(shortDate(p.updatedAt));
-  if (status.length > 0) parts.push(status);
-  const sub = parts.join(" · ");
-  if (p.lastError.length > 0) {
-    return sub + "\n上次失败：" + truncateText(p.lastError, 30);
-  }
-  return sub;
-}
-
-function installSourceLabel(s: string): string {
-  if (s == "url") return "链接安装";
-  if (s == "file") return "本地安装";
-  if (s == "manifest") return "官方渠道";
-  return "";
-}
-
-/** 毫秒时间戳 → 短日期（同年省年份） */
-function shortDate(ms: number): string {
-  if (ms <= 0) return "";
-  const d = new Date(ms);
-  const now = new Date();
-  const md = (d.getMonth() + 1 < 10 ? "0" : "") + (d.getMonth() + 1) + "-" + (d.getDate() < 10 ? "0" : "") + d.getDate();
-  return d.getFullYear() == now.getFullYear() ? md : d.getFullYear() + "-" + md;
-}
-
-function truncateText(s: string, max: number): string {
-  return s.length > max ? s.substring(0, max) + "…" : s;
-}
-
-const offerRows = computed((): OfferRow[] => {
-  const _tick = refreshTick.value;
-  const offers = pendingUpdates();
-  const rows: OfferRow[] = [];
-  for (let i = 0; i < offers.length; i++) {
-    rows.push({ id: offers[i].targetId, label: offerLabel(offers[i]), last: i == offers.length - 1 } as OfferRow);
-  }
-  return rows;
-});
-
-function metaStatusText(): string {
-  const _tick = refreshTick.value;
-  const meta = activeMetaPack();
-  return meta == null ? "未安装（在线搜索/歌单/歌词及在线播放不可用）" : meta.name + " v" + meta.versionName + "（生效中）";
-}
-
-function playStatusText(): string {
-  const _tick = refreshTick.value;
-  const active = activePack();
-  if (active == null) {
-    return engineStatus() == "failed" ? "未安装（引擎异常）" : "未安装（在线播放不可用）";
-  }
-  const live = playPackReady() && loadedPlayPackId() == active.id;
-  return active.name + " v" + active.versionName + (live ? "（生效中）" : "（待生效）");
-}
-
-function engineFailed(): boolean {
-  return engineStatus() == "failed";
-}
-
-function engineStatusText(): string {
-  const _tick = refreshTick.value;
-  const version = engineVersion();
-  const base = version.length > 0 ? "引擎 v" + version : "引擎待启动";
-  if (engineFailed() && lastEngineError().length > 0) {
-    return base + " · 异常：" + lastEngineError();
-  }
-  return base;
-}
-
+const store = useSourceUpdateStore();
 const player = usePlayerStore();
+const tick = ref(0);
+const selected = ref("");
+const busy = ref(false);
+const checking = ref(false);
+const catalogError = ref("");
+const offers = ref<PluginOffer[]>([]);
+const customCatalog = ref("");
+const directory = ref(false);
+const addressOpen = ref(false);
+const address = ref("");
+const addressError = ref("");
+const reviewOpen = ref(false);
+const reviewTitle = ref("");
+const reviewDetails = ref("");
+const reviewHash = ref("");
+let preview: PluginPreview | null = null;
+let alive = true;
+let sequence = 0;
+let pasteToken = 0;
+
+const migration = computed((): boolean => store.migration);
+const intro = computed((): string => migration.value ?
+  "旧版脚本已停用。安装常用平台插件即可恢复在线功能，原有账号、收藏、歌单和播放历史会保留。" :
+  "每个平台独立提供歌曲数据与播放线路。可设置优先级、下载权限和跨平台换源。");
 const resumeTrack = computed((): string => {
-  refreshTick.value;
-  if (!player.waitingForPlayPack() || player.current == null || activePack() == null || activeMetaPack() == null) return "";
-  return player.current.name;
+  void tick.value;
+  const current = player.current;
+  return current != null && player.waitingForPlugin() && pluginReady(current.platform) ? current.name : "";
+});
+const engineText = computed((): string => {
+  void tick.value;
+  if (engineStatus() == "failed") return "引擎启动失败 · " + clean(lastEngineError());
+  return pluginState().plugins.length.toString() + " 个插件 · " + (engineStatus() == "ready" ? engineVersion() || "引擎已就绪" : "按需加载");
+});
+const body = computed((): string => "color:" + theme.skin.text + ";" + qtFontDual(26, 14) + qtTvSongLineStyle(14));
+const heading = computed((): string => "color:" + theme.skin.text + ";font-weight:600;" + qtFontDual(28, 15) + qtTvSongLineStyle(15));
+const muted = computed((): string => "color:" + theme.skin.textMuted + ";" + qtFontDual(24, 13) + qtTvSongLineStyle(13));
+const danger = computed((): string => "color:" + theme.skin.danger + ";" + qtFontDual(24, 13) + qtTvSongLineStyle(13));
+const urlStyle = computed((): string => "background-color:" + theme.skin.surfaceInset + ";color:" + theme.skin.text + ";" +
+  qtFontDual(26, 14) + (layout.isTv ? "height:56px;" : ""));
+const divider = computed((): string => "border-top-color:" + theme.skin.divider + ";");
+
+function describePermissions(values: string[]): string {
+  return values.map(item => item == "network" ? "网络请求" : item == "account" ? "本平台账号（需单独授权）" : item).join("、");
+}
+function clean(error: any): string {
+  return String(error).replace(/^Error:\s*/, "").replace(/https?:\/\/\S+/gi, "[地址]").slice(0, 160);
+}
+const installed = computed((): Installed[] => {
+  void tick.value;
+  return pluginState().plugins.map(row => {
+    const meta = row.active.manifest;
+    const id = meta.getString("id") ?? "";
+    const platform = meta.getString("platform") ?? "";
+    const count = routeObjects(meta, "lines").length + routeObjects(platformRoutes(platform), "customLines").length;
+    const revoked = pluginRevoked(id);
+    const old = row.previous;
+    const canRollback = !revoked && old != null && !versionRevoked(id, old.manifest.getNumber("versionCode") ?? 0);
+    const update = offers.value.find(item => item.id == id &&
+      (revoked ? item.official : item.code > (meta.getNumber("versionCode") ?? 0)));
+    return { id, platform, name: meta.getString("name") ?? platform, version: meta.getString("versionName") ?? "",
+      summary: (meta.getString("format") == "script" ? "官方签名" : "HTTP 声明") + " · " + count.toString() + " 条线路" +
+        (row.enabled ? "" : " · 已停用") + (row.pinned ? " · 已固定版本" : ""),
+      enabled: row.enabled, pinned: row.pinned, revoked, previous: canRollback ? old?.manifest.getString("versionName") ?? "" : "",
+      issue: pluginProblem(id), update: row.pinned && !revoked ? null : update ?? null };
+  });
+});
+const visibleOffers = computed((): CatalogItem[] => {
+  void tick.value;
+  return offers.value.map(offer => {
+    const slot = pluginSlot(offer.id);
+    const code = slot?.active.manifest.getNumber("versionCode") ?? 0;
+    const revoked = pluginRevoked(offer.id);
+    const recovery = revoked && offer.official;
+    const repair = !revoked && code == offer.code && !!pluginProblem(offer.id);
+    const action = revoked ? (recovery ? "查看恢复版本" : "请到官方目录恢复") : code == 0 ? "查看并安装" : repair ? "重新安装" : code >= offer.code ? "已安装" :
+      slot?.pinned ? "已固定版本" : "查看更新";
+    const description = [offer.notes, Math.ceil(offer.size / 1024).toString() + " KB", describePermissions(offer.permissions)]
+      .filter(value => value.length > 0).join(" · ");
+    return { offer, action, description, disabled: revoked ? !recovery : !repair && (code >= offer.code || slot?.pinned === true) };
+  });
 });
 
-function refreshSourceUi(): void {
-  refreshTick.value++;
-  sourceUpdateStore.refresh();
-  syncSourceUpdateBadge();
+function refreshState(): void {
+  if (!alive) return;
+  store.refresh();
+  tick.value++;
 }
+function closeEditor(): void { selected.value = ""; refreshState(); }
+function saved(): void { closeEditor(); toast("插件设置已生效"); }
+function toast(title: string): void { if (alive) qtShowToast({ title, icon: "none" }); }
+function openGuide(): void { openInBrowser(OFFICIAL_SOURCE_SETUP_URL); }
+function openAccounts(): void { uni.navigateTo({ url: "/pages/source-auth/index" }); }
+function resume(): void { player.retryAfterPluginInstall(player.playbackRevision()); }
 
-/** 打开官网「如何设置音源包」教程（系统浏览器）：三种安装方式、换源、音质与排查都在那一页 */
-function openSourceSetupGuide(): void {
-  openInBrowser(OFFICIAL_SOURCE_SETUP_URL);
-}
-
-onShow(() => {
-  sourceUpdateStore.refresh();
-  refreshTick.value++;
+onShow(async () => {
+  try {
+    await ensureLocalStateRestored();
+    if (!alive) return;
+    refreshState();
+    if (!offers.value.length && !checking.value) void refreshCatalog(false);
+  } catch (e) { toast(clean(e)); }
 });
-
-/**
- * 页面级操作令牌：onUnload 时作废，在途的异步回调（下载 / 验签 / applyUpdate /
- * 引擎重载）回来后先验令牌，失效就静默收手，不再碰页面与 loading。
- *
- * 这页的所有操作都是「弹 loading → 秒级 await → 收 loading」，用户在这期间按返回
- * 会直接销毁页面。框架的 uni-showLoading 内部对已销毁页面调 show/hide 会抛空指针
- * （NativeLoading.updateUI index.kt:84），所以令牌是这里的第一道防线，
- * ui-loading.uts 是第二道。
- */
-let pageAlive: boolean = true;
-
+uni.$on(PLUGINS_CHANGED_EVENT, refreshState);
 onUnload(() => {
-  pageAlive = false;
+  alive = false;
+  sequence++;
+  pasteToken++;
+  preview = null;
+  uni.$off(PLUGINS_CHANGED_EVENT, refreshState);
 });
 
-/** 端口号字符串 → 数值；非法（空/非数字/越界/0）返回 -1，逐字符累加避免 parseInt 的宽松解析 */
-function portValue(port: string): number {
-  let n = 0;
-  for (let i = 0; i < port.length; i++) {
-    const c = port.charCodeAt(i);
-    if (c < 48 || c > 57) return -1;
-    n = n * 10 + (c - 48);
-    if (n > 65535) return -1;
-  }
-  return n >= 1 ? n : -1;
-}
-
-/** 常规主机名校验：每段非空、仅字母数字连字符、不以连字符开头结尾；至少两段或 localhost */
-function isValidHostName(host: string): boolean {
-  if (host.length == 0) return false;
-  if (host == "localhost") return true;
-  const labels = host.split(".");
-  if (labels.length < 2) return false;
-  for (let i = 0; i < labels.length; i++) {
-    const lab = labels[i];
-    if (lab.length == 0 || lab.startsWith("-") || lab.endsWith("-")) return false;
-    for (let j = 0; j < lab.length; j++) {
-      const c = lab.charCodeAt(j);
-      const ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45;
-      if (!ok) return false;
-    }
-  }
-  return true;
-}
-
-/**
- * 严格校验音源包直链，返回错误文案；空串 = 通过。
- * 规则：**仅 https** 直链（明文 http 可被中间人替换包全文，而装包 = 注入代码到
- * 引擎 realm 执行，故不做兜底，与服务层 isSecurePackLink / downloadToTemp 同口径）；
- * 无空格/换行/制表；长度 ≤2048；主机合法（域名 ≥2 段、
- * localhost、IPv6 [..]，可带端口 1-65535）；路径以 / 开始、以 .js 结尾
- * （? 查询串和 # 锚点截断后再判）。剪贴板粗判与输入弹层共用这一套。
- */
-function validatePackLink(raw: string): string {
-  const t = raw.trim();
-  if (t.length == 0) return "链接不能为空";
-  if (t.length > 2048) return "链接过长（上限 2048 字符）";
-  if (t.indexOf(" ") >= 0 || t.indexOf("\n") >= 0 || t.indexOf("\r") >= 0 || t.indexOf("\t") >= 0) {
-    return "链接里不能包含空格或换行";
-  }
-  const isHttps = t.startsWith("https://");
-  if (!isHttps) return "只支持 https:// 直链（明文 http 已禁用）";
-  const rest = t.substring("https://".length);
-  // 主机段：到第一条 / ? # 为止
-  let hostEnd = rest.length;
-  const slash = rest.indexOf("/");
-  const q1 = rest.indexOf("?");
-  const h1 = rest.indexOf("#");
-  if (slash >= 0 && slash < hostEnd) hostEnd = slash;
-  if (q1 >= 0 && q1 < hostEnd) hostEnd = q1;
-  if (h1 >= 0 && h1 < hostEnd) hostEnd = h1;
-  const hostPort = rest.substring(0, hostEnd);
-  if (hostPort.length == 0) return "缺少主机名";
-  // 主机与端口拆分：IPv6 走 [..] / [..]:port；否则最后一个冒号是端口分隔
-  if (hostPort.startsWith("[")) {
-    const close = hostPort.indexOf("]");
-    if (close < 1) return "主机名不合法";
-    const after = hostPort.substring(close + 1);
-    if (after.length > 0) {
-      if (!after.startsWith(":")) return "主机名不合法";
-      if (portValue(after.substring(1)) < 0) return "端口不合法";
-    }
-  } else {
-    let host = hostPort;
-    const colon = hostPort.indexOf(":");
-    if (colon >= 0) {
-      host = hostPort.substring(0, colon);
-      if (portValue(hostPort.substring(colon + 1)) < 0) return "端口不合法";
-    }
-    if (!isValidHostName(host)) return "主机名不合法";
-  }
-  // 路径：截掉 # 和 ? 后必须以 / 开始、.js 结尾
-  let pathPart = rest.substring(hostEnd);
-  const hashIdx = pathPart.indexOf("#");
-  if (hashIdx >= 0) pathPart = pathPart.substring(0, hashIdx);
-  const qIdx = pathPart.indexOf("?");
-  if (qIdx >= 0) pathPart = pathPart.substring(0, qIdx);
-  if (!pathPart.startsWith("/") || !pathPart.endsWith(".js")) {
-    return "路径需以 / 开始且指向 .js 文件";
-  }
-  return "";
-}
-
-/** 从 https 直链安装：严格校验 → 下载全文 → 安装预览确认 → 统一安装管线 */
-function installFromLink(url: string): void {
-  const vErr = validatePackLink(url);
-  if (vErr.length > 0) {
-    qtShowToast({ title: vErr, icon: "none" });
-    return;
-  }
-  const link = url.trim();
-  const token = beginLoading("下载中");
-  downloadPackText(link).then((text) => {
-    finishLoading(token);
-    if (text.length == 0) {
-      qtShowToast({ title: "下载失败，请检查链接是否可直连", icon: "none" });
-      return;
-    }
-    confirmAndInstall(text, "url", link);
-  }).catch(() => {
-    finishLoading(token);
-    qtShowToast({ title: "下载失败，请重试", icon: "none" });
-  });
-}
-
-/**
- * 安装预览：解析包头给用户过目再装（信息透明 + 官方 id 防仿冒）。
- * 自称 play-official/meta-official 的包先做 ed25519 签名校验：
- * 通过 → 预览标注「官方签名校验通过」正常安装（官方包也走直链/本地分发，
- *        签名通过即证明官方原版，不再按渠道加摩擦）；
- * 不通过 → 直接拒绝（文件被篡改或冒充，服务层还会再拦一道）。
- * 第三方包不需要签名，走原预览。manifest 渠道更新不经过这里。
- */
-let installPending = false;
-
-async function confirmAndInstall(text: string, source: string, ref: string): Promise<void> {
-  if (!pageAlive || installPending) return;
-  installPending = true;
+async function refreshCatalog(force: boolean): Promise<void> {
+  const token = ++sequence;
+  checking.value = true;
+  catalogError.value = "";
   try {
-    await previewAndInstall(text, source, ref);
+    const rows = await discoverPlugins(force, customCatalog.value);
+    if (alive && token == sequence) offers.value = rows;
+  } catch (e) {
+    if (alive && token == sequence) catalogError.value = clean(e);
   } finally {
-    discardPackPreview(text);
-    installPending = false;
+    if (alive && token == sequence) { checking.value = false; refreshState(); }
   }
 }
-
-async function previewAndInstall(text: string, source: string, ref: string): Promise<void> {
-  const header = parsePackHeader(text);
-  if (header == null) {
-    // 带上收到内容的开头：链接装失败时用户能直接看出拉回来的是不是网页/空壳
-    //（例如直链不通被网关回了个 HTML 错误页，安卓与鸿蒙的网络栈行为可能不同）
-    const head = text.length > 60 ? text.substring(0, 60) + "…" : text;
-    qtConfirm({
-      title: "无法安装",
-      content: UNSUPPORTED_PACK_MESSAGE + (text.length > 0 ? "\n\n收到内容开头：" + head : ""),
-      showCancel: false,
-    });
-    return;
-  }
-  const kindLabel = header.kind == "meta" ? "数据包" : header.kind == "play" ? "播放包" : "未知类型（" + header.kind + "）";
-  const refLine = ref.length > 0 ? "来源：" + truncateText(ref, 50) + "\n" : "";
-  let content = "类型：" + kindLabel + "\n名称：" + (header.name.length > 0 ? header.name : header.id) + "\n版本：" + header.versionName + "（" + header.versionCode + "）\nid：" + header.id + "\n" + refLine;
-  if (isOfficialPackId(header.id)) {
-    while (pageAlive) {
-      const sigToken = beginLoading("校验签名");
-      const check = await verifyPackPreview(text);
-      finishLoading(sigToken);
-      if (!pageAlive) return;
-      if (check.ok) break;
-      if (check.retryable === true) {
-        const retry = await qtConfirm({
-          title: "签名校验超时",
-          content: "还未确认文件的官方签名，暂未安装。可以直接重新校验这份文件。",
-          confirmText: "重新校验",
-          cancelText: "取消",
-          showCancel: true,
-        });
-        if (!retry || !pageAlive) return;
-        continue;
-      }
-      qtConfirm({
-        title: "官方包校验失败",
-        content: "该文件自称官方" + (header.kind == "meta" ? "数据" : "播放") + "包，但签名校验未通过：" + check.message + "。可能不是官方原版或已被篡改，已拒绝安装。",
-        showCancel: false,
-      });
-      return;
-    }
-    content += "✓ 官方签名校验通过\n";
-  }
-  const confirmed = await qtConfirm({
-    title: "安装音源包",
-    content: content,
-    confirmText: "安装",
-    cancelText: "取消",
-    // R10-B：安装是重操作（写注册表+smoke 校验），必须给用户留取消入口；
-    // 这里曾经 showCancel:false——cancelText 写了却不渲染，用户只能硬着头皮装
-    showCancel: true,
-  });
-  if (!confirmed || !pageAlive) return;
-  const installToken = beginLoading("安装中");
-  try {
-    const songs = await pickSmokeSongs();
-    if (!pageAlive) return;
-    const result = await installFromText(text, songs, source, ref);
-    if (!pageAlive) return;
-    refreshSourceUi();
-    qtConfirm({ title: result.ok ? "安装完成" : "安装失败", content: result.message, showCancel: false });
-  } catch (_) {
-    if (pageAlive) qtShowToast({ title: "安装失败，请重试", icon: "none" });
-  } finally {
-    finishLoading(installToken);
-  }
+function useOfficial(): void { customCatalog.value = ""; offers.value = []; void refreshCatalog(true); }
+function openAddress(isCatalog: boolean): void {
+  directory.value = isCatalog;
+  address.value = isCatalog ? customCatalog.value : "";
+  addressError.value = "";
+  addressOpen.value = true;
+  pasteToken++;
 }
-
-/** URL 输入弹层状态（uni.showModal 的 editable 在 App 端不出输入框，改页内弹层） */
-const urlSheetVisible = ref(false);
-const urlSheetValue = ref("");
-const urlSheetError = ref("");
-let pasteRequest = 0;
-
-function pastePackLink(): void {
-  const request = ++pasteRequest;
-  const canPaste = (): boolean => pageAlive && urlSheetVisible.value && request == pasteRequest;
+function closeAddress(): void { pasteToken++; addressOpen.value = false; }
+function onAddressInput(event: InputEvent): void { pasteToken++; address.value = event.detail.value; addressError.value = ""; }
+function paste(): void {
+  const token = ++pasteToken;
   uni.getClipboardData({
-    success: (result) => {
-      if (!canPaste()) return;
-      const link = (result.data ?? "").trim();
-      if (validatePackLink(link).length > 0) {
-        urlSheetError.value = "剪贴板中没有可用的 HTTPS 音源包直链";
-        return;
-      }
-      urlSheetValue.value = link;
-      urlSheetError.value = "";
+    success: result => {
+      if (!alive || token != pasteToken || !addressOpen.value) return;
+      address.value = (result.data ?? "").trim();
+      addressError.value = "";
     },
-    fail: () => {
-      if (canPaste()) urlSheetError.value = "无法读取剪贴板，请在输入框中手动粘贴";
-    },
+    fail: () => { if (alive && token == pasteToken) addressError.value = "请手动粘贴地址"; }
   });
 }
-
-/** 弹层卡片底色与圆角（主题切换随 skin 重算；宽窄屏圆角基准不同） */
-const urlCardStyle = computed<string>(() => "background-color:" + theme.skin.surfaceStrong + ";border-radius:24rpx;");
-const urlCardStyleWide = computed<string>(() => "background-color:" + theme.skin.surfaceStrong + ";border-radius:14px;");
-/** 输入框填充底色 + 文字色 */
-const urlInputStyle = computed<string>(() => "background-color:" + theme.skin.surfaceInset + ";color:" + theme.skin.text + ";border-radius:14rpx;");
-const urlInputStyleWide = computed<string>(() => "background-color:" + theme.skin.surfaceInset + ";color:" + theme.skin.text + ";border-radius:8px;");
-
-/** 「从链接安装」入口：打开页内输入弹层（点遮罩或「取消」关闭） */
-function openUrlSheet(): void {
-  pasteRequest++;
-  urlSheetValue.value = "";
-  urlSheetError.value = "";
-  urlSheetVisible.value = true;
+function submitAddress(): void {
+  const url = address.value.trim();
+  if (!/^https:\/\//i.test(url)) { addressError.value = "请输入 HTTPS 直链"; return; }
+  closeAddress();
+  if (directory.value) {
+    customCatalog.value = url;
+    offers.value = [];
+    void refreshCatalog(true);
+  } else void review(url, null, "");
 }
-
-function closeUrlSheet(): void {
-  urlSheetVisible.value = false;
-}
-
-function onUrlSheetInput(e: InputEvent): void {
-  pasteRequest++;
-  urlSheetValue.value = e.detail.value;
-  if (urlSheetError.value.length > 0) urlSheetError.value = "";
-}
-
-/** 提交：严格校验不过就在弹层里红字提示，过了关层走 installFromLink */
-function submitUrlSheet(): void {
-  const vErr = validatePackLink(urlSheetValue.value);
-  if (vErr.length > 0) {
-    urlSheetError.value = vErr;
-    return;
-  }
-  urlSheetVisible.value = false;
-  installFromLink(urlSheetValue.value);
-}
-
-/** 从本地 .js 文件安装（系统选择器；content URI 一次性读权限，原生侧读完带回全文） */
-function runSourceInstallFile(): void {
-  if (readingFile.value) return;
-  readingFile.value = true;
-  const readToken = beginLoading("读取音源包");
-  pickJsFile().then((picked) => {
-    readingFile.value = false;
-    finishLoading(readToken);
-    if (!pageAlive) return;
-    if (!picked.ok || picked.content.length == 0) {
-      if (picked.message.length > 0) qtShowToast({ title: picked.message, icon: "none" });
-      return;
-    }
-    if (!isJsPackFileName(picked.name)) {
-      qtShowToast({ title: "请选择 .js 格式的音源文件", icon: "none" });
-      return;
-    }
-    confirmAndInstall(picked.content, "file", picked.name);
-  }, () => {
-    readingFile.value = false;
-    finishLoading(readToken);
-    if (pageAlive) qtShowToast({ title: "读取失败，请重新选择文件", icon: "none" });
-  });
-}
-
-/** 检查更新：双渠道发现（force 跳过节流），发现到新版逐条列出、可一键全部更新 */
-function runSourceCheck(): void {
-  const checkToken = beginLoading("检查更新");
-  discoverUpdates(true).then((offers) => {
-    finishLoading(checkToken);
-    if (!pageAlive) return;
-    refreshSourceUi();
-    if (offers.length == 0) {
-      qtShowToast({ title: "所有音源包都已是最新版本", icon: "none" });
-      return;
-    }
-    const lines: string[] = [];
-    for (let i = 0; i < offers.length; i++) lines.push(offerLabel(offers[i]));
-        qtConfirm({
-      title: "发现 " + offers.length + " 个可用更新",
-      content: lines.join("\n") + "\n\n是否立即下载并更新？（更新前会做装载自检，失败自动回滚）",
-      confirmText: "全部更新",
-      cancelText: "暂不",
-    }).then((ok: boolean) => {
-        if (!ok) return;
-        runSourceApplyAll(offers);
-    });
-  }).catch(() => {
-    finishLoading(checkToken);
-    if (!pageAlive) return;
-    qtShowToast({ title: "检查失败", icon: "none" });
-  });
-}
-
-/** 依次应用一组更新（复用单条管线，含下载/校验/生效/回滚） */
-async function runSourceApplyAll(offers: PackUpdateOffer[]): Promise<void> {
-  let token = beginLoading("更新中");
+function clearPreview(): void { preview = null; reviewOpen.value = false; }
+function choose(offer: PluginOffer | null): void { if (offer != null) void review(offer.url, offer, ""); }
+async function openFile(): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  let content = "";
   try {
-    const songs = await pickSmokeSongs();
-    for (let i = 0; i < offers.length; i++) {
-      if (!pageAlive) return;
-      const r = await applyUpdate(offers[i], songs);
-      finishLoading(token);
-      if (!pageAlive) return;
-      refreshSourceUi();
-      qtShowToast({ title: r.message, icon: "none", duration: 3000 });
-      if (i < offers.length - 1) {
-        token = beginLoading("更新中（" + (i + 2) + "/" + offers.length + "）");
-      }
+    const file = await pickJsFile();
+    if (!file.ok) { if (file.message) toast(file.message); return; }
+    if (file.name && !/\.(qtplugin|json)$/i.test(file.name)) throw new Error("请选择 .qtplugin 或 .json 文件");
+    content = file.content;
+  } catch (e) { toast(clean(e)); }
+  finally { busy.value = false; }
+  if (alive && content.length > 0) await review("", null, content);
+}
+async function review(url: string, offer: PluginOffer | null, content: string): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  const loading = beginLoading("正在校验插件…", false);
+  try {
+    const file = content || await downloadPlugin(url);
+    const result = await previewPlugin(file, offer);
+    if (!alive) return;
+    const version = result.file.version;
+    const meta = version.manifest;
+    const platform = meta.getString("platform") ?? "";
+    const slot = pluginSlot(platform);
+    const domains = routeList(meta, "domains");
+    const permissions = describePermissions(routeList(meta, "permissions"));
+    reviewTitle.value = (meta.getString("name") ?? platform) + " · " + (meta.getString("versionName") ?? "");
+    reviewDetails.value = [
+      result.recoveryUrl ? "当前版本已撤销，将恢复为官方指定版本，并沿用之前的启用状态。" : "",
+      meta.getString("format") == "script" ? "官方签名已验证" : "声明式 HTTP 插件，仅匿名请求",
+      "平台 " + platform + " · " + routeObjects(meta, "lines").length.toString() + " 条线路",
+      permissions ? "权限 " + permissions : "", domains.length > 0 ? "域名 " + domains.join("、") : "",
+      offer?.notes ?? "", slot != null && slot.pinned ? "已固定版本，本次手动安装后仍然固定。" : "",
+      slot != null && !slot.enabled ? "此平台已停用，安装后可手动启用。" : ""
+    ].filter(line => !!line).join("\n");
+    reviewHash.value = "SHA-256  " + version.sha256;
+    preview = result;
+    reviewOpen.value = true;
+  } catch (e) { toast(clean(e)); }
+  finally { finishLoading(loading); busy.value = false; }
+}
+async function confirmInstall(): Promise<void> {
+  const target = preview;
+  if (target == null || busy.value) return;
+  busy.value = true;
+  clearPreview();
+  const loading = beginLoading("正在安装并检查插件…", false);
+  try {
+    await installPlugin(target);
+    toast("插件安装完成");
+  } catch (e) { toast(clean(e)); }
+  finally { finishLoading(loading); busy.value = false; refreshState(); }
+}
+async function operate(row: Installed, action: string): Promise<void> {
+  if (busy.value) return;
+  const version = pluginRevision();
+  busy.value = true;
+  try {
+    if (action == "uninstall" || action == "rollback") {
+      const rollback = action == "rollback";
+      if (!await qtConfirm({
+        title: rollback ? "回退 " + row.name + "？" : "卸载 " + row.name + "？",
+        content: rollback ? "回退后自动固定版本，可在插件中心取消固定。" : "删除插件文件，保留线路设置、账号、收藏、歌单和历史。重新安装后可继续使用。",
+        confirmText: rollback ? "回退" : "卸载", cancelText: "取消", showCancel: true
+      })) return;
     }
-  } catch (_) {
-    finishLoading(token);
-    if (!pageAlive) return;
-    qtShowToast({ title: "更新失败，请重试", icon: "none" });
-  } finally {
-    // 兜底：任何提前 return / 异常路径都保证 loading 被收掉（页面已销毁则静默跳过）
-    finishLoading(token);
-  }
+    if (!alive) return;
+    await changePlugin(row.id, action, version);
+    toast("插件状态已更新");
+  } catch (e) { toast(clean(e)); }
+  finally { busy.value = false; refreshState(); }
 }
-
-/** 应用单条可用更新（更新列表逐条「更新」按钮走这里） */
-function runSourceApplyUpdate(id: string): void {
-  const offers = pendingUpdates();
-  let target: PackUpdateOffer | null = null;
-  for (let i = 0; i < offers.length; i++) {
-    if (offers[i].targetId == id) target = offers[i];
-  }
-  if (target == null) {
-    qtShowToast({ title: "该更新已处理", icon: "none" });
-    return;
-  }
-  const list: PackUpdateOffer[] = [target as PackUpdateOffer];
-  runSourceApplyAll(list);
-}
-
-/** 启用一个已落盘的包（meta 重装引擎槽 / play 热装载 + 冒烟自检） */
-function runSourceActivate(id: string): void {
-  const actToken = beginLoading("启用中");
-  pickSmokeSongs().then((songs) => {
-    return activatePack(id, songs);
-  }).then((r) => {
-    finishLoading(actToken);
-    if (!pageAlive) return;
-    refreshSourceUi();
-        qtConfirm({
-      title: "启用音源包",
-      content: r.message,
-      showCancel: false,
-    });
-  }).catch(() => {
-    finishLoading(actToken);
-    if (!pageAlive) return;
-    qtShowToast({ title: "启用失败", icon: "none" });
-  });
-}
-
-/** 卸载一个包：生效中的播放包卸载后在线取链不可用；生效中的数据包卸载后数据面下线 */
-function runSourceUninstall(id: string): void {
-  const p = packById(id);
-  if (p == null) {
-    qtShowToast({ title: "该包已不存在", icon: "none" });
-    return;
-  }
-  const active = activePack();
-  const meta = activeMetaPack();
-  const wasActive = (active != null && active.id == id) || (meta != null && meta.id == id);
-  let consequence = "";
-  if (p.kind == PACK_KIND_META) {
-    consequence = wasActive ? "这是当前生效的数据包，卸载后在线搜索/歌单/歌词及在线播放将不可用（本地音乐不受影响）。" : "";
-  } else {
-    consequence = wasActive ? "这是当前生效的播放包，卸载后在线播放将不可用（本地音乐不受影响）。" : "";
-  }
-  const label = (p.kind == PACK_KIND_META ? "数据包" : "播放包") + " " + p.name + " v" + p.versionName;
-    qtConfirm({
-    title: "卸载音源包",
-    content: "卸载「" + label + "」？" + consequence + "需要时可再从链接或本地文件安装。",
-    confirmText: "卸载",
-    cancelText: "取消",
-  }).then((ok: boolean) => {
-      if (!ok) return;
-      const unToken = beginLoading("卸载中");
-      uninstallPack(id).then((r) => {
-        finishLoading(unToken);
-        if (!pageAlive) return;
-        refreshSourceUi();
-        qtShowToast({ title: r.ok ? "已卸载" : r.message, icon: "none" });
-      }).catch(() => {
-        finishLoading(unToken);
-        if (!pageAlive) return;
-        qtShowToast({ title: "卸载失败，请重试", icon: "none" });
-      });
-  });
+async function testPlugin(row: Installed): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  const loading = beginLoading("正在检测播放线路…", false);
+  const version = pluginRevision();
+  let result = "";
+  try {
+    const current = player.current;
+    const song = current != null && current.platform == row.platform ? current :
+      (await musicApi.search("晴天", row.platform, "song", 1, 3))[0];
+    if (song == null) throw new Error("未找到测试曲目，可先选中本平台的一首歌");
+    const onlyOwn = musicApi.lineChoice(row.platform, "", null);
+    const info = await musicApi.resolveForPurpose(song, player.effQualityOf(song), "play", onlyOwn, true);
+    result = song.name + " · " + (info.line?.name ?? "") + " · " + (info.actualQuality || info.resolvedQuality) + "\n已取得可用地址，未中断当前播放。";
+  } catch (e) { result = clean(e); }
+  finally { finishLoading(loading); busy.value = false; }
+  if (alive && version == pluginRevision()) await qtConfirm({ title: row.name + " · 播放检测", content: result, showCancel: false });
 }
 </script>
 <style>
-.pack-scroll {
-  flex: 1;
-  min-height: 0;
-}
-.pack-content {
-  padding: 10rpx 24rpx 120rpx;
-}
-.pack-content-wide {
-  padding: 8px 24px 72px;
-}
-/* qt-card 组件自身不带外边距（theme 页同款堆叠），这里给卡片间加间距 */
-.pack-card {
-  margin-bottom: 24rpx;
-}
-.pack-card-last {
-  margin-bottom: 0;
-}
-
-.status-row {
-  flex-direction: row;
-  align-items: center;
-  padding: 18rpx 0;
-  border-bottom-width: 1px;
-  border-bottom-style: solid;
-}
-.status-row-last {
-  border-bottom-width: 0;
-}
-.status-icon {
-  margin-right: 20rpx;
-}
-.status-main {
-  flex-direction: column;
-  flex: 1;
-}
-.status-key {
-  font-size: 26rpx;
-  font-weight: 600;
-}
-.status-value {
-  margin-top: 4rpx;
-  font-size: 24rpx;
-}
-
-/* 分隔线由 QtOption 自己画（.qo-row 的 border-bottom + theme.skin.divider）；
-   外层再画一条会在行间出现两条线、且行尾多出 18rpx 的细缝（2026-11-02 审阅） */
-.pack-row {
-  flex-direction: row;
-  align-items: center;
-  padding: 18rpx 0;
-}
-.pack-row-check {
-  margin-right: 12rpx;
-}
-.pack-row-main {
-  flex-direction: column;
-  flex: 1;
-  padding-right: 12rpx;
-}
-.pack-row-name {
-  font-size: 27rpx;
-  font-weight: 600;
-}
-.pack-row-sub {
-  margin-top: 4rpx;
-  font-size: 23rpx;
-}
-.pack-row-btn {
-  margin-left: 14rpx;
-}
-
-.pack-empty {
-  padding: 10rpx 0 16rpx 0;
-}
-.pack-empty-text {
-  font-size: 24rpx;
-  line-height: 1.6;
-}
-
-.check-row {
-  flex-direction: row;
-  align-items: center;
-  margin-bottom: 8rpx;
-}
-.check-btn {
-  margin-right: 16rpx;
-}
-.check-hint {
-  flex: 1;
-  font-size: 22rpx;
-}
-
-.install-row {
-  flex-direction: row;
-  align-items: center;
-}
-.install-btn {
-  margin-right: 16rpx;
-}
-.install-hint {
-  margin-top: 14rpx;
-  font-size: 22rpx;
-  line-height: 1.6;
-}
-/* 置顶教程条：整条可点，视觉上先从信息卡里跳出来（弱化 accent 底 + 半透明 accent 描边） */
-.guide-banner {
-  flex-direction: row;
-  align-items: center;
-  margin-bottom: 24rpx;
-  padding: 22rpx 22rpx;
-  border-width: 1px;
-  border-style: solid;
-  border-radius: 20rpx;
-}
-.guide-banner-wide {
-  margin-bottom: 14px;
-  padding: 13px 15px;
-  border-radius: 12px;
-}
-.guide-banner-icon {
-  margin-right: 16rpx;
-}
-.guide-banner-main {
-  flex-direction: column;
-  flex: 1;
-  padding-right: 14rpx;
-}
-.guide-banner-head {
-  flex-direction: row;
-  align-items: center;
-}
-.guide-banner-title {
-  font-size: 28rpx;
-  font-weight: 600;
-}
-.guide-banner-tag {
-  margin-left: 12rpx;
-  padding: 3rpx 12rpx;
-  border-radius: 10rpx;
-}
-.guide-banner-tag-wide {
-  margin-left: 8px;
-  padding: 2px 8px;
-  border-radius: 6px;
-}
-.guide-banner-sub {
-  margin-top: 6rpx;
-  font-size: 22rpx;
-}
-.guide-banner-cta {
-  flex-direction: row;
-  align-items: center;
-  padding: 8rpx 14rpx;
-  border-width: 1px;
-  border-style: solid;
-  border-radius: 24rpx;
-}
-.guide-banner-cta-wide {
-  padding: 5px 10px;
-  border-radius: 14px;
-}
-.guide-banner-cta-text {
-  font-size: 22rpx;
-  font-weight: 600;
-  margin-right: 2rpx;
-}
-
-/* 链接输入业务留在页面，弹层壳由 QtSheet 统一。 */
-.url-body { padding: 0 28rpx 24rpx; }
-.url-body-wide { padding: 0 24px 18px; }
-.url-input {
-  margin-top: 22rpx;
-  height: 78rpx;
-  padding: 0 20rpx;
-  font-size: 26rpx;
-}
-.url-input-wide {
-  margin-top: 12px;
-  height: 40px;
-  padding: 0 12px;
-  font-size: 14px;
-}
-.url-ph {
-  font-size: 24rpx;
-  color: #9aa1b0;
-}
-.url-ph-wide {
-  font-size: 13px;
-  color: #9aa1b0;
-}
-.url-error {
-  margin-top: 10rpx;
-  font-size: 22rpx;
-  line-height: 1.5;
-}
-.url-error-wide {
-  margin-top: 6px;
-  font-size: 12px;
-}
-.url-btn-row {
-  flex-direction: row;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  padding: 10rpx 22rpx;
-}
-.url-btn-row-wide {
-  padding: 8px 20px;
-}
-.url-btn { margin: 6rpx; }
-.url-btn-wide { margin: 4px; }
+.plugin-scroll { flex: 1; min-height: 0; }
+.plugin-content { padding: 10rpx 24rpx 120rpx; }
+.plugin-content-wide { padding: 8px 24px 72px; }
+.plugin-card { margin-bottom: 24rpx; }
+.plugin-flex { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.plugin-header { flex-direction: row; align-items: center; }
+.plugin-text { flex: 1; margin-right: 18rpx; }
+.plugin-note { margin-top: 8rpx; margin-bottom: 16rpx; }
+.plugin-entry { border-top-width: 1px; border-top-style: solid; padding: 22rpx 0; }
+.plugin-action { margin-right: 14rpx; margin-top: 10rpx; margin-bottom: 10rpx; }
+.plugin-url { height: 92rpx; min-height: 42px; padding: 0 20rpx; border-radius: 14rpx; }
 </style>

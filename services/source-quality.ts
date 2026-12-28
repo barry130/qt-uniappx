@@ -9,7 +9,7 @@
  *  - 形状校验：平台 id / 档位 id 都只收短字母数字下划线（脏数据整条丢弃）；
  *  - 读取口径：进程内缓存 + 同步 getter，回落链「平台独立 → 全局默认」；
  *  - 变更事件：SOURCE_QUALITIES_CHANGED_EVENT（菜单高亮/账号页下拉订阅刷新）；
- *  - v12：fetchSourceQualityProfile——生效档位清单由数据包判定（它持有播放面
+ *  - v12：fetchSourceQualityProfile——生效档位清单由平台插件判定（它持有播放面
  *    凭据与 officialQualities 自述），宿主只把会员档作为数据传入并缓存展示。
  *  - 2026-11-14 网络面别拆分：播放/下载表各拆成 WIFI 与移动网络两张
  *    （用户需求「分别独立管理」），读写都按当前网络面别（./network-kind）
@@ -75,7 +75,7 @@ export const SOURCE_QUALITIES_CHANGED_EVENT = "qt-source-qualities-changed";
 
 // ---------- 校验 ----------
 
-/** 平台 id 形状校验（与 source-auth 的 ID_PATTERN 同款：数据包下发的源 id 都是短标识） */
+/** 平台 id 形状校验（与 source-auth 的 ID_PATTERN 同款：平台插件下发的源 id 都是短标识） */
 const SOURCE_RE = /^[A-Za-z0-9_-]{1,32}$/;
 /** 档位 id 形状校验：第三方档（128/320/flac/flac24bit…）与官方 level（standard…jymaster）都是短标识 */
 const QUALITY_RE = /^[A-Za-z0-9_-]{1,24}$/;
@@ -402,25 +402,25 @@ export function clearQualityProfiles(): void {
   profileLoaded.clear();
 }
 
-/** 数据包缺入口（旧包）与「引擎未就绪」「接口执行失败」区分开：只有前者换「该更新包了」 */
+/** 平台插件缺入口（旧包）与「引擎未就绪」「接口执行失败」区分开：只有前者换「该更新包了」 */
 function isMissingEntryError(message: string): boolean {
   return message.indexOf("缺少") >= 0 || message.indexOf("入口不存在") >= 0;
 }
 
 function packOutdatedV12(entry: string): Error {
   return new Error(
-    "数据包版本过旧：缺少 " +
+    "平台插件版本过旧：缺少 " +
       entry +
-      " 入口（需要 2026.10.24.17 / META_REVISION 12 及以上的数据包），请到「设置 → 音源包管理」更新后重试",
+      " 入口，请到「设置 → 插件中心」更新后重试",
   );
 }
 
 /**
  * 某源当前生效的音质档位清单（v12）：登录态→官方清单的判定、会员档过滤、
- * 旧档名别名表全部由数据包决定（它持有播放面凭据与 officialQualities
+ * 旧档名别名表全部由平台插件决定（它持有播放面凭据与 officialQualities
  * 自述），宿主只把账号会员档作为数据传入。官方清单未生效时返回
  * mode="platform"、qualities 为空，调用方回落注册表普通子集。
- * 旧包缺入口 → 抛「数据包版本过旧」（refreshQualityProfiles 捕获记失败，
+ * 旧包缺入口 → 抛「平台插件版本过旧」（refreshQualityProfiles 捕获记失败，
  * 消费方回落宿主判定，不打扰用户）。
  */
 export async function fetchSourceQualityProfile(
@@ -442,7 +442,7 @@ export async function fetchSourceQualityProfile(
   const modeV = obj.get("mode");
   const mode = modeV == null ? "" : modeV.toString();
   if (mode != PROFILE_MODE_OFFICIAL && mode != PROFILE_MODE_PLATFORM) {
-    throw new Error("数据包返回的音质清单不合法");
+    throw new Error("平台插件返回的音质清单不合法");
   }
   const qualities: SourceOfficialQuality[] = [];
   const rawList = obj.get("qualities") as UTSJSONObject[] | null;

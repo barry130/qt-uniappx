@@ -1,5 +1,6 @@
 // Run current production functions with synthetic storage/network/time boundaries.
 // No live requests or native-runtime claims.
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -35,6 +36,7 @@ function load(text, names, extra = {}) {
   const uni = extra.uni ?? { getStorageSync: () => "" };
   extra = { ...extra, uni, ...sourcePolicyFixture(uni) };
   const context = vm.createContext({
+    ...pluginFixture(),
     console, ref, computed, UTSJSONObject, parseJsonToUtso: text => toUTS(JSON.parse(text)),
     logMsgErr: noop, logWarn: noop, logErrV: noop, qtShowToast: noop,
     numAt: (object, key) => Number(object[key]) || 0, candidatesToJson: items => items,
@@ -350,7 +352,7 @@ for (const sparse of ['empty', 'duplicate']) {
   });
   const context = { source: 'wyy', artist: 'A', artistId: 'id', pageSize: 30, packFingerprint: 'old', key: 'artist-old' };
   const request = artist.fetchPage(1, context); fingerprint = 'new';
-  pending.resolve({ songs: [], picUrl: '', hasMore: false }); await assert.rejects(request, /音源包已变更/);
+  pending.resolve({ songs: [], picUrl: '', hasMore: false }); await assert.rejects(request, /平台插件已变更/);
   assert.deepEqual(cleared, ['artist-old']);
   pass('Artist package replacement invalidates the old job before response commit');
 }

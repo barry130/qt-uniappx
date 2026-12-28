@@ -151,7 +151,7 @@ public final class QtAppNativeIOS {
             }
             let delegate = QtIOSDocumentPicker(kind, callback)
             picker = delegate
-            let types: [UTType] = kind == "folder" ? [.folder] : (kind == "audio" ? [.audio] : [.javaScript, .plainText, .data])
+            let types: [UTType] = kind == "folder" ? [.folder] : (kind == "audio" ? [.audio] : [.json, .plainText, .data])
             let controller = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
             controller.allowsMultipleSelection = kind == "audio"
             controller.shouldShowFileExtensions = true
@@ -754,8 +754,8 @@ fileprivate final class QtIOSDocumentPicker: NSObject, UIDocumentPickerDelegate,
                              "message": failed > 0 ? String(failed) + " 个文件未能导入" : ""])
                 return
             }
-            guard first.pathExtension.lowercased() == "js" else {
-                self.finish(["ok": false, "message": "请选择 .js 音源文件"])
+            guard ["qtplugin", "json"].contains(first.pathExtension.lowercased()) else {
+                self.finish(["ok": false, "message": "请选择 .qtplugin 或 .json 插件文件"])
                 return
             }
             let accessing = first.startAccessingSecurityScopedResource()
@@ -764,12 +764,12 @@ fileprivate final class QtIOSDocumentPicker: NSObject, UIDocumentPickerDelegate,
             var text: String?
             NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: first, options: .withoutChanges, error: &coordinationError) { url in
                 guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-                      let size = attrs[.size] as? NSNumber, size.intValue <= 16 * 1024 * 1024,
+                      let size = attrs[.size] as? NSNumber, size.intValue <= 4 * 1024 * 1024,
                       let data = try? Data(contentsOf: url) else { return }
                 text = String(data: data, encoding: .utf8)
             }
             guard coordinationError == nil, let content = text else {
-                self.finish(["ok": false, "message": "无法读取文件（仅支持 16 MB 以内的 UTF-8 文本）"])
+                self.finish(["ok": false, "message": "无法读取文件（仅支持 4 MiB 以内的 UTF-8 文本）"])
                 return
             }
             self.finish(["ok": true, "name": first.lastPathComponent, "content": content, "message": ""])

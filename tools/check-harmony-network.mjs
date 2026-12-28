@@ -2,9 +2,7 @@
  * 鸿蒙网络回归：stripTypeScriptTypes + vm 执行真实请求/回调，不发网络或写构建输出。
  * 运行：node --disable-warning=ExperimentalWarning tools/check-harmony-network.mjs
  *
- * HTTP 的 .ts 工具编译后保留标准 JSON.parse（坏 JSON 抛错）；包头 .uts 则变成
- * UTS.JSON.parse（坏 JSON 记错并返回 null）。替身必须保留这个区别，否则会漏检。
- * 这是源码隔离测试；Harmony 编译、桥接与设备启动由 Lead 单独验证。
+ * 真实 .ts 网络层负责安全 JSON 转换，官方目录与外部插件分别验证认证头。
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -13,9 +11,8 @@ import vm from 'node:vm';
 
 const source = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const httpSource = source('services/http.ts');
-const updateSource = source('services/source-update.uts');
+const updateSource = source('services/plugin-catalog.uts');
 const statSource = source('uni_modules/qt-stat/utssdk/app-harmony/index.uts');
-const headerSource = source('services/source-pack-header.uts');
 
 function executable(text) {
   return stripTypeScriptTypes(text
@@ -26,6 +23,8 @@ function executable(text) {
 
 class UTSJSONObject {
   get(key) { return this[key] ?? null; }
+  getNumber(key) { return this.get(key); }
+  getString(key) { return this.get(key); }
   set(key, value) { this[key] = value; }
   static keys(value) { return Object.keys(value); }
 }
@@ -47,18 +46,17 @@ function constants(text, names) {
 }
 const httpCode = executable(httpSource);
 const authCode = executable(source('services/auth.ts'));
-const updateCode = executable(
-  constants(updateSource, ['HOST_API_VERSION', 'MANIFEST_TIMEOUT_MS', 'PROBE_TIMEOUT_MS', 'PROBE_RANGE_BYTES', 'DOWNLOAD_TIMEOUT_MS']) + '\n' +
-  functions(updateSource, ['requestJson', 'bodyOf', 'fetchManifest', 'probePackHeader', 'probeRangeText', 'manifestFromJson', 'releaseFromJson', 'strOf', 'numOf', 'boolOfDefault', 'downloadTextFollowHop', 'downloadTextOnce', 'downloadToTemp', 'extractHopLink', 'isSecurePackLink']),
-);
+const updateCode = executable(updateSource);
 const statCode = executable(
   constants(statSource, ['QUEUE_KEY', 'MAX_RETRY', 'SERVER_BATCH_LIMIT', 'REQUEST_TIMEOUT']) + '\n' +
   functions(statSource, ['persistQueue', 'flushInternal', 'applyClientHeaders', 'sendNext', 'onSendFailure']),
 );
-const headerCode = executable(headerSource);
 const gateway = 'https://gateway.test/api/v1/';
-const packUrl = 'https://packs.test/play.js?signature=private';
-const packText = '/*__QT_PACK__{"kind":"play","id":"play-test","name":"test","versionCode":2,"versionName":"2"}*/\n(function(){})()';
+const pluginUrl = 'https://plugins.test/wyy.qtplugin';
+const catalog = { schema: 4, hostApiVersion: 2, plugins: [{
+  id: 'quietmusic.wyy', platform: 'wyy', name: '网易云', format: 'script', notes: ['首条','第 2 条'], apiVersion: 2, versionCode: 2, versionName: '2',
+  systems: [1106], permissions: ['network'], size: 10, sha256: 'a'.repeat(64), url: pluginUrl,
+}] };
 let passed = 0;
 async function check(label, fn) {
   // 原生 success 回调丢异常时 Promise 会悬空；用短 watchdog 把挂起变成明确失败。
@@ -114,14 +112,17 @@ function environment() {
     downloadFile: (options) => {
       env.downloads.push(options);
       const reply = env.downloadReplies.shift();
+      let progress;
       queueMicrotask(() => {
         try {
+          if (reply?.large) progress({ totalBytesWritten: 4194305, totalBytesExpectedToWrite: 0 });
           if (!reply || reply.fail) { options.fail({ errMsg: 'downloadFile:fail offline' }); return; }
           options.success({ statusCode: reply.status ?? 200, tempFilePath: reply.tempFilePath ?? '/tmp/pack.js' });
         } catch (error) {
           env.callbackErrors.push(error);
         }
       });
+      return { onProgressUpdate: cb => { progress = cb; }, abort() { env.aborted = true; } };
     },
   };
   const auth = vm.runInNewContext(authCode + '\n({ getAccessToken, getRefreshToken, saveTokens, clearTokens, parseTokenResponse, shouldRefreshToken, captureAuthSession, renewTokensIfCurrent, clearTokensIfCurrent, getSessionEpoch, sessionIsCurrent });', { uni, Date });
@@ -154,12 +155,14 @@ function environment() {
       catch (error) { env.logs.push(['UTS.JSON', String(error)]); return null; }
     },
   };
-  const headerContext = vm.createContext({ UTSJSONObject, JSON: env.utsJSON });
-  context.parsePackHeader = vm.runInContext(headerCode + '\nparsePackHeader;', headerContext);
+  context.MAX_PLUGIN_BYTES = 4194304;
+  context.ensureLocalStateRestored = async () => {};
+  uni.$emit = () => {};
   context.parseJsonToUtso = env.http.parseJsonToUtso;
   context.getCurrentVersionCode = () => 42;
   context.currentPlatform = () => 1106;
-  env.update = vm.runInContext(updateCode + '\n({ requestJson, fetchManifest, probePackHeader });', context);
+  context.versionRevoked = () => false;
+  env.update = vm.runInContext(updateCode + '\n({ discoverPlugins, downloadPlugin });', context);
   const statContext = vm.createContext({
     UTSJSONObject, uni, JSON,
     initialized: true, ingestUrl: gateway + 'app/stat/report',
@@ -431,146 +434,71 @@ await check('external API URLs retain their absolute address and receive no toke
   env.assertText();
 });
 
-await check('manifest/report JSON accepts code=0/200; HTTP, business and malformed responses resolve null', async () => {
-  for (const [reply, ok] of [
-    [{ data: '{"code":200,"data":{"schema":1}}' }, true],
-    [{ data: '{"code":0,"data":{"schema":2}}' }, true],
-    [{ status: 502, data: '<html>private-response</html>' }, false],
-    [{ data: '<html>private-response</html>' }, false], [{ data: '' }, false],
-    [{ data: '{"bad":' }, false], [{ data: 'null' }, false], [{ data: '[]' }, false],
-    [{ data: '{"code":300,"msg":"rejected"}' }, false], [{ data: '{"schema":1}' }, false],
-    [{ fail: true }, false],
+await check('official plugin catalog uses the common client and validates the platform and API', async () => {
+  for (const code of [0, 200]) {
+    const env = environment();
+    env.replies.push({ data: JSON.stringify({ code, data: catalog }) });
+    const [offer] = await env.update.discoverPlugins(true);
+    assert.equal(offer.id, 'quietmusic.wyy');
+    assert.equal(offer.url, pluginUrl);
+    assert.equal(offer.code, 2);
+    assert.equal(offer.notes, '首条\n第 2 条');
+    const request = env.requests[0];
+    assert.equal(request.url, gateway + 'app/source/plugins');
+    assert.equal(request.data.get('platform'), 1106);
+    assert.equal(request.data.get('hostApiVersion'), 2);
+    assert.equal(request.data.get('appVersionCode'), 42);
+    assert.equal(request.header.get('X-App-Ut'), 'app-harmony');
+    env.assertText();
+  }
+});
+
+await check('failed, malformed, duplicate or incompatible catalogs cannot displace the active directory', async () => {
+  const env = environment();
+  env.replies.push({ data: JSON.stringify({ code: 200, data: catalog }) });
+  const good = await env.update.discoverPlugins(true);
+  for (const reply of [
+    { status: 500, data: 'private-error' }, { fail: true }, { data: 'not-json' },
+    { data: JSON.stringify({ code: 300, data: catalog }) },
+    ...[{ hostApiVersion: 1 }, { schema: 3 }, { plugins: [...catalog.plugins, ...catalog.plugins] },
+      { plugins: [{ ...catalog.plugins[0], url: 'http://plain.test/music' }] },
+      { plugins: [{ ...catalog.plugins[0], size: 4194305 }] }]
+      .map(invalid => ({ data: JSON.stringify({ code: 200, data: { ...catalog, ...invalid } }) })),
   ]) {
-    const env = environment();
-    env.login('access-secret');
     env.replies.push(reply);
-    const body = await env.update.requestJson(gateway + 'app/source/manifest', 'GET', null);
-    assert.equal(body != null, ok);
-    if (ok) assert.ok(body.get('data').get('schema') > 0);
-    assert.equal(env.requests[0].header.get('X-App-Ut'), 'app-harmony');
-    assert.equal(env.requests[0].header.get('satoken'), 'access-secret');
-    assert.equal(env.logs.flat().join(' ').includes('private-response'), false);
-    env.assertText();
+    await assert.rejects(env.update.discoverPlugins(true));
+    assert.equal(await env.update.discoverPlugins(), good);
   }
-});
-
-await check('fetchManifest parses real nested release fields and returns null for bad JSON without throwing', async () => {
-  const env = environment();
-  const manifest = {
-    schema: 1, generatedAt: '2026-10-25',
-    release: {
-      sourceVersionCode: 2, sourceVersionName: '2', platforms: [1106], hostApiVersion: 1,
-      artifacts: [{ path: 'play-bundle.js', version: 1, url: packUrl }],
-    },
-  };
-  env.replies.push({ data: JSON.stringify({ code: 200, data: manifest }) });
-  const parsed = await env.update.fetchManifest();
-  assert.equal(parsed.schema, 1);
-  assert.equal(parsed.release.platforms[0], 1106);
-  assert.equal(parsed.release.artifacts[0].url, packUrl);
-  assert.equal(parsed.release.published, true);
-  assert.equal(env.requests[0].url, gateway + 'app/source/manifest?platform=1106&hostApiVersion=1&appVersionCode=42');
-  env.assertText();
-  for (const data of ['', '{"bad":', '<html>private-response</html>', 'null', '{"code":200,"data":null}']) {
-    const invalid = environment();
-    invalid.replies.push({ data });
-    assert.equal(await invalid.update.fetchManifest(), null);
-    assert.equal(invalid.logs.flat().join(' ').includes('private-response'), false);
-    invalid.assertText();
-  }
-  const unavailable = environment();
-  unavailable.replies.push({ status: 503, data: '<html>private-response</html>' });
-  assert.equal(await unavailable.update.fetchManifest(), null);
-  assert.equal(unavailable.strictParses.length, 0, 'non-2xx manifest must not parse body');
-  unavailable.assertText();
-});
-
-await check('manifest artifacts parse direct packId/packVersionCode/packVersionName (meta offer without probe) and default to empty when absent', async () => {
-  const env = environment();
-  const manifest = {
-    schema: 3, generatedAt: '2026-10-26',
-    release: {
-      sourceVersionCode: 2026102601, sourceVersionName: '2026.10.26.1', platforms: [1106], hostApiVersion: 1,
-      artifacts: [
-        { path: 'meta-bundle.js', version: 5, url: packUrl, packId: 'meta-official', packVersionCode: 2026102601, packVersionName: '2026.10.26.meta' },
-        { path: 'play-bundle.js', version: 5, url: packUrl },
-      ],
-    },
-  };
-  env.replies.push({ data: JSON.stringify({ code: 200, data: manifest }) });
-  const parsed = await env.update.fetchManifest();
-  const meta = parsed.release.artifacts[0];
-  assert.equal(meta.path, 'meta-bundle.js');
-  assert.equal(meta.packId, 'meta-official');
-  assert.equal(meta.packVersionCode, 2026102601);
-  assert.equal(meta.packVersionName, '2026.10.26.meta');
-  // 旧后端不下发直发字段 → 空 id/0 版本号，meta 分支回退产物头探测
-  const legacy = parsed.release.artifacts[1];
-  assert.equal(legacy.packId, '');
-  assert.equal(legacy.packVersionCode, 0);
-  assert.equal(legacy.packVersionName, '');
-  // 直发口径只解析 manifest，不应对产物 url 发起任何探测请求
-  assert.equal(env.requests.length, 1);
   env.assertText();
 });
 
-await check('Range pack probe receives JS verbatim for HTTP 200/206 without implicit JSON or client headers', async () => {
-  for (const status of [200, 206]) {
-    const env = environment();
-    env.replies.push({ status, data: packText });
-    const header = await env.update.probePackHeader(packUrl);
-    assert.equal(header.id, 'play-test');
-    assert.equal(header.versionCode, 2);
-    assert.equal(env.requests[0].header.get('Range'), 'bytes=0-4095');
-    assert.equal(env.requests[0].header.get('X-App-Ut'), null);
-    assert.equal(env.requests[0].header.get('satoken'), null);
-    assert.equal(env.strictParses.length, 0, 'JS pack must not enter the HTTP JSON parser');
-    assert.equal(env.utsParses.length, 1);
-    assert.equal(env.utsParses[0], packText.substring('/*__QT_PACK__'.length, packText.indexOf('*/')));
-    assert.equal(env.logs.length, 0);
-    env.assertText();
-  }
-});
-
-await check('Range probe HTML/HTTP error returns null and rejects non-HTTPS without a request', async () => {
-  for (const reply of [{ data: '<html>private-response</html>' }, { status: 404, data: packText }]) {
-    const env = environment();
-    env.replies.push(reply);
-    assert.equal(await env.update.probePackHeader(packUrl), null);
-    env.assertText();
-  }
+await check('external catalog and CDN share no Astral headers and release all temporary files', async () => {
   const env = environment();
-  assert.equal(await env.update.probePackHeader('http://packs.test/play.js'), null);
+  env.login();
+  env.files.set('/tmp/hop', '<a href="https://cdn.test/plugins.json?x=1&amp;y=2">Found</a>');
+  env.files.set('/tmp/list', JSON.stringify(catalog));
+  env.downloadReplies.push({ tempFilePath: '/tmp/hop' }, { tempFilePath: '/tmp/list' });
+  const result = await env.update.discoverPlugins(true, 'https://plugins.test/plugins.json');
+  assert.equal(result[0].id, 'quietmusic.wyy');
+  assert.equal(env.downloads[1].url, 'https://cdn.test/plugins.json?x=1&y=2');
+  assert.ok(env.downloads.every(item => item.header == null));
   assert.equal(env.requests.length, 0);
-  assert.equal(env.downloads.length, 0, 'HTTPS gate must reject before downloadFile');
+  assert.deepEqual(env.removed, ['/tmp/hop', '/tmp/list']);
+  assert.equal(env.files.size, 0);
 });
 
-await check('probe follows the HTML jump-page hop when the Range probe body carries an https link', async () => {
+await check('untrusted links, transport errors and streamed oversized plugins fail closed', async () => {
   const env = environment();
-  env.replies.push({ status: 200, data: '<a href="https://asset.test/play.js">Found</a>' });
-  env.replies.push({ status: 206, data: packText });
-  const header = await env.update.probePackHeader(packUrl);
-  assert.equal(header.id, 'play-test');
-  assert.equal(header.versionCode, 2);
-  assert.equal(env.requests.length, 2);
-  assert.equal(env.requests[1].url, 'https://asset.test/play.js');
-  assert.equal(env.downloads.length, 0, 'successful hop must not fall through to downloadFile');
-  env.assertText();
-});
-
-await check('probe falls back to the install-channel downloadFile when the Range probe gets a redirect status', async () => {
-  const env = environment();
-  env.replies.push({ status: 302, data: '<a href="https://asset.test/meta.js">Found</a>' });
-  env.downloadReplies.push({ status: 200, tempFilePath: '/tmp/meta.js' });
-  env.files.set('/tmp/meta.js', packText);
-  const header = await env.update.probePackHeader(packUrl);
-  assert.equal(header.id, 'play-test');
-  assert.equal(header.versionCode, 2);
-  assert.equal(env.downloads.length, 1);
-  assert.equal(env.downloads[0].url, packUrl);
-  assert.deepEqual(env.removed, ['/tmp/meta.js']);
-  assert.equal(env.files.size, 0, 'temp file must be cleaned after read');
-  env.assertText();
+  for (const link of ['http://plugins.test/a', 'https://127.0.0.1/a', 'https://lan.local/a', 'file:///plugin']) {
+    await assert.rejects(env.update.downloadPlugin(link));
+  }
+  assert.equal(env.downloads.length, 0);
+  for (const reply of [{ fail: true }, { status: 302 }, { status: 500 }, { large: true }]) {
+    env.downloadReplies.push(reply);
+    await assert.rejects(env.update.downloadPlugin(pluginUrl));
+  }
+  assert.equal(env.aborted, true);
+  assert.equal(env.callbackErrors.length, 0);
 });
 
 await check('statistics accepts empty/non-JSON 2xx based on status and retains failed batches for retry', async () => {
