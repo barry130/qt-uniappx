@@ -327,15 +327,15 @@ function installCompilerBoundary(b) {
   b.close = async () => { try { await close(); } finally { restore(); } };
   try {
     for (const [name, type] of accessors) Object.defineProperty(prototype, name, { configurable:true, value(key) { const value = this.get(key); return typeof value === type ? value : null; } });
-    for (const [path, name] of [['services/source-pack-header.uts','parsePackHeader'], ['services/source-engine.uts','sourceEngineEpoch']]) {
+    for (const [path, name] of [['services/plugin-files.uts','pluginRevision'], ['services/source-engine.uts','sourceEngineEpoch']]) {
       const json = b.load(path)[name].constructor('return JSON')(), parse = json.parse;
       realms.push({ json, parse }); json.parse = input => http.parseJsonToUtso(input);
     }
   } catch (error) { restore(); throw error; }
 }
 const registryData = { sourcePolicyVersion:1, sources:[
-  { id:'wyy', name:'包侧网易云', short:'网', color:'#c73044', qualities:['320','flac'] },
-  { id:'qq', name:'包侧QQ音乐', short:'Q', color:'#248a58', qualities:['128','320','flac'] },
+  { id:'wyy', name:'网易云', short:'网', color:'#c73044', qualities:['320','flac'] },
+  { id:'qq', name:'QQ音乐', short:'Q', color:'#248a58', qualities:['128','320','flac'] },
   { id:'kg', name:'原已关闭平台', short:'酷', color:'#2778ca', qualities:['320'] },
 ], qualities:[{ id:'128', name:'基本音质' }, { id:'320', name:'标准音质' }, { id:'flac', name:'无损音质' }] };
 async function sourceCase() {
@@ -348,15 +348,21 @@ async function sourceCase() {
   try {
     installCompilerBoundary(b);
     const registry = b.load('stores/source-registry.ts').useSourceRegistryStore();
-    const playbackBefore = b.player.playbackRevision(), events = [], props = reactive({ visible:true, source:'wyy', quality:'flac', local:false, podcast:false,
+    const lines = [
+      { platform:'wyy', platformName:'网易云', lineId:'main', name:'主线路' },
+      { platform:'qq', platformName:'QQ音乐', lineId:'other', name:'备用线路' },
+    ];
+    const playbackBefore = b.player.playbackRevision(), events = [], props = reactive({
+      visible:true, source:'wyy/main', original:'wyy', lines, quality:'flac', local:false, podcast:false,
       'onUpdate:visible':value => events.push(['visible', value]), onSource:id => events.push(['source', id]), onQuality:id => events.push(['quality', id]) });
     await registry.ensure(); await b.flush();
-    assert.equal(registry.ready, true, 'original native state/header/meta engine boots and real registry becomes ready');
+    assert.equal(registry.ready, true, 'original native state/header/plugin engine boots and real registry becomes ready');
     assert.deepEqual(plain(registry.sources.map(item => item.id)), ['qq','wyy'], 'real persisted source policy preserves priority and excludes the disabled source');
     assert.ok(native.calls.some(call => call.name === 'loadBundle') && native.calls.some(call => call.name === 'getSourceQualities'), 'real boot and quality-profile orchestration cross only the SDK callback boundary');
     b.fonts.fontScale.setTier('huge'); await b.mount(component('qt-playback-source-sheet'), props); await b.clock.runTimers(32);
-    assert.equal(b.byClass('qo').length, 4, 'original two enabled sources and current source subset render without a fake business registry');
-    console.log('SETUP PASS source complete SFC/real native meta registry/policy/quality');
+    assert.equal(b.byClass('qo').length, 5, 'automatic selection, two allowed lines and two qualities from the original platform');
+    assert.ok(b.option('恢复自动选线'));
+    console.log('SETUP PASS source complete SFC/real plugin registry/policy/quality');
     const body = b.byClass('pso-body')[0];
     const panel = b.byClass('qs-panel')[0], header = b.byClass('qs-header')[0];
     assert.equal(header.parent, panel, 'source sheet heading stays fixed');
@@ -371,15 +377,15 @@ async function sourceCase() {
     assert.ok(lists.every(node => parseFloat(b.css(node).height) + parseFloat(b.css(b.byClass('pso-heading')[0]).height) + 2 <= parseFloat(b.css(body).height)), 'each list fits below its fixed column heading');
     assert.ok(lists[0].props['scroll-into-view'].endsWith('-1') && lists[1].props['scroll-into-view'].endsWith('-1'), 'opening reveals the actual current source and quality in independent lists');
     tvFonts(b, ['pso-heading', 'qo-label']);
-    assert.equal(b.option('包侧QQ音乐').props['data-qt-tv-id'], 'playback-source:qq');
+    assert.equal(b.option('QQ音乐 · 备用线路').props['data-qt-tv-id'], 'playback-source:qq/other');
     assert.equal(b.option('无损音质').props['data-qt-tv-id'], 'playback-quality:flac');
-    await b.focus(b.option('包侧QQ音乐')); await b.remote('menu'); await b.remote('ok', 1); assert.deepEqual(events, []);
-    await b.remote('ok'); assert.deepEqual(events, [['visible', false], ['source', 'qq']], 'native source selection emits original platform ID once and closes without playing or mutating browsing source');
+    await b.focus(b.option('QQ音乐 · 备用线路')); await b.remote('menu'); await b.remote('ok', 1); assert.deepEqual(events, []);
+    await b.remote('ok'); assert.deepEqual(events, [['visible', false], ['source', 'qq/other']], 'native source selection emits the selected platform and line once and closes without playing or mutating browsing source');
     assert.equal(b.player.playbackRevision(), playbackBefore, 'source choice never issues a real player playback request');
     assert.equal(b.nativeCalls.filter(call => call.name === 'audioSetPlaylist').length, 0, 'source choice never pushes a native audio timeline');
-    events.length = 0; props.source = 'qq'; props.quality = '128'; await b.flush(); await b.clock.runTimers(32);
+    events.length = 0; props.source = 'auto'; props.quality = '320'; await b.flush(); await b.clock.runTimers(32);
     assert.ok(lists[0].props['scroll-into-view'].endsWith('-0') && lists[1].props['scroll-into-view'].endsWith('-0'), 'external source/quality changes reveal their live native rows');
-    await b.focus(b.option('标准音质')); await b.remote('ok'); assert.deepEqual(events, [['visible', false], ['quality', '320']], 'quality selection emits the exact package ID once');
+    await b.focus(b.option('无损音质')); await b.remote('ok'); assert.deepEqual(events, [['visible', false], ['quality', 'flac']], 'quality selection keeps the original platform quality ID');
     events.length = 0; props.source = 'missing'; props.quality = 'missing'; await b.flush(); await b.clock.runTimers(32);
     assert.equal(lists[0].props['scroll-into-view'], ''); assert.equal(lists[1].props['scroll-into-view'], '');
     assert.equal(b.byClass('qo-selected').length, 0, 'invalid IDs mean no selected source or quality');
@@ -482,7 +488,7 @@ async function compilerCleanupCheck() {
   try {
     const prototype = Object.getPrototypeOf(b.load('services/http.ts').parseJsonToUtso('{}'));
     const before = ['getString','getNumber','getBoolean'].map(name => [name, Object.getOwnPropertyDescriptor(prototype, name)]);
-    const json = b.load('services/source-pack-header.uts').parsePackHeader.constructor('return JSON')(), originalParse = json.parse;
+    const json = b.load('services/plugin-files.uts').pluginRevision.constructor('return JSON')(), originalParse = json.parse;
     const failed = new Error('owned compiler second-realm setup failure');
     // Compiler-loader fault only; no production business service or handler is replaced.
     adapted = { ...b, load(path) { if (path === 'services/source-engine.uts') throw failed; return b.load(path); } };

@@ -58,7 +58,7 @@ function installedDataBoundary({ responses = {}, failures = {} } = {}) {
   files.set('/owned-fixture/source-plugins/' + digest + '.qtplugin', bytes);
   const response = (name, args) => {
     if (Object.hasOwn(responses, name)) return responses[name];
-    if (name === 'pluginInfo') return { name:'meta-bundle', hostApiVersion:2, metaRevision:1, sourcePolicyVersion:1 };
+    if (name === 'pluginInfo') return { hostApiVersion:2, sourcePolicyVersion:1 };
     if (name === 'setSourcePolicy') return { ok:true, playSupported:true };
     if (name === 'sourceRegistry') return { sourcePolicyVersion:1, sources:[{ id:'wyy', name:'验证音源', short:'验', color:'#248A58', features:{ playlists:true, charts:true, latest:true }, playlistSorts:[{ id:'hot', name:'热门' }, { id:'new', name:'最新' }] }], qualities:[{ id:'320', name:'标准' }] };
     if (name === 'getSourceQualities') return { source:'wyy', mode:'platform', qualities:[{ id:'320', name:'标准' }] };
@@ -446,7 +446,7 @@ async function playlistsCase() {
   try {
     await b.mount('pages/playlists/index.uvue'); await b.clock.runTimers(1000); await b.flush();
     assert.equal(b.load('stores/source-registry.ts').useSourceRegistryStore().ready, true, 'real source registry is initialized through the real engine/FS services: ' + JSON.stringify({ calls:data.calls, error:b.load('services/source-engine.uts').lastEngineError(), text:b.text() }));
-    assert.equal(data.calls.filter(call => call.name === 'loadBundle').length, 1, 'real engine installs metadata once');
+    assert.equal(data.calls.filter(call => call.name === 'loadBundle').length, 1, 'real engine loads the plugin host once');
     assert.equal(b.byClass('name').length, 7, 'real response contracts pass through music-api into the production list host');
     assert.match(b.text(), /R&B/);
     assert.doesNotMatch(b.text(), /R&amp;B/);
@@ -669,7 +669,11 @@ async function homeLocalMixStyleRefreshCase() {
   const data = installedDataBoundary(), b = await fixture({ width:390, height:844, savedMode:'touch', boundaryOverrides:{ 'uni_modules/qt-js-engine':data.sdk } });
   try {
     const stats = b.load('stores/listen-stats.ts').useListenStatsStore(); await stats.load();
-    const now = b.clock.now();
+    // Keep this fixture out of the time-dependent 22:00–06:00 listening mix in every timezone.
+    const noon = new Date(b.clock.now());
+    noon.setHours(12, 0, 0, 0);
+    if (noon.getTime() < b.clock.now()) noon.setDate(noon.getDate() + 1);
+    const now = b.clock.advance(noon.getTime() - b.clock.now());
     stats.songs = Array.from({ length:10 }, (_, index) => ({
       song:{ id:'mix-' + index, name:'合辑测试歌' + index, singer:'测试歌手', album:'', picUrl:'https://mix.fixture.invalid/' + index + '.jpg', platform:'wyy', duration:180 },
       count:2, effectiveCount:2, legacyCount:0, seconds:120, completed:1, firstPlayedAt:now - 1000, lastPlayedAt:now - index * 1000,
@@ -758,9 +762,9 @@ async function homePrewarmSourceCase() {
       assert.equal(b.byClass(width === 390 ? 'song-row' : 'wide-song-row').length, 8, 'Home has rendered the real latest-song response after plugin mount');
       assert.ok(b.text().includes('真实契约歌单1') && b.text().includes('真实榜单1'), 'recommendations and charts also arrived');
       const label = () => textOf(walk(b.byClass('switcher')[0]).find(node => hasClass(node, 'qo-label')));
-      assert.equal(label(), '验证音源', 'loaded Home must show the package-provided current source during playback prewarm');
+      assert.equal(label(), '验证音源', 'loaded Home must show the plugin-provided current source during playback prewarm');
       const revision = engine.sourceMetaRevision();
-      assert.equal(engine.sourceMetaCurrent(revision), true, 'the same loaded data package stays current after catalog loading');
+      assert.equal(engine.sourceMetaCurrent(revision), true, 'the same loaded plugin stays current after catalog loading');
       assert.equal(engine.engineUsable(), true, 'platform discovery and playback share one ready host');
       data.sdk.isHealthy = () => false;
       assert.equal(engine.sourceMetaCurrent(revision), false, 'an unhealthy engine still invalidates the data result');
@@ -796,7 +800,7 @@ async function homePrewarmSourceCase() {
       assert.equal(b.action.qtActionSheetState().selectedIndex.value, 0, 'the actual source remains selected in the public sheet');
       await engine.shutdownEngine();
       assert.equal(engine.sourceMetaCurrent(revision), false, 'shutdown invalidates the captured data result');
-      assert.equal(engine.sourceMetaCurrent(engine.sourceMetaRevision()), false, 'a fresh token without a loaded data package is not valid');
+      assert.equal(engine.sourceMetaCurrent(engine.sourceMetaRevision()), false, 'a fresh token without a loaded plugin is not valid');
       assert.equal(await engine.ensureDataEngine(), true);
       assert.equal(engine.sourceMetaCurrent(revision), false, 'reloading the same package does not revive an old engine receipt');
       assert.equal(engine.sourceMetaCurrent(engine.sourceMetaRevision()), true);
