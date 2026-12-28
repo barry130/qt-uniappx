@@ -215,6 +215,7 @@ export type PluginState = {
   plugins: PluginSlot[];
   routes: UTSJSONObject;
   migrated: boolean;
+  revokedVersions: UTSJSONObject;
 };
 export type CheckedPlugin = { version: PluginVersion; text: string };
 
@@ -223,7 +224,7 @@ export const MAX_PLUGIN_BYTES = 4194304;
 export const PLUGINS_CHANGED_EVENT = "qt-source-plugins-changed";
 export const PLUGIN_MISSING_EVENT = "qt-source-plugin-missing";
 
-let state: PluginState = { schema: 4, revision: 0, plugins: [], routes: new UTSJSONObject(), migrated: false };
+let state: PluginState = { schema: 4, revision: 0, plugins: [], routes: new UTSJSONObject(), migrated: false, revokedVersions: new UTSJSONObject() };
 let restoring: Promise<PluginState> | null = null;
 let restored = false;
 let legacyPresent = false;
@@ -231,7 +232,20 @@ const issues = new Map<string, string>();
 
 export function pluginState(): PluginState { return state; }
 export function pluginRevision(): number { return state.revision; }
-export function pluginProblem(id: string): string { return issues.get(id) ?? ""; }
+export function versionRevoked(id: string, code: number): boolean {
+  const records = state.revokedVersions.get(id) as number[] | null;
+  return records != null && records.includes(code);
+}
+
+export function pluginRevoked(id: string): boolean {
+  const current = pluginSlot(id);
+  return current != null && versionRevoked(id, current.active.manifest.getNumber("versionCode") ?? 0);
+}
+
+export function pluginProblem(id: string): string {
+  if (pluginRevoked(id)) return "当前版本已撤销，插件已暂停。请从官方目录恢复或等待新版本。";
+  return issues.get(id) ?? "";
+}
 export function pluginNeedsMigration(): boolean { return legacyPresent && !state.migrated; }
 
 function root(): string {
@@ -275,7 +289,9 @@ function parseState(raw: string): PluginState {
       enabled: row.get("enabled") === true, pinned: row.get("pinned") === true });
   }
   const routes = o.get("routes") as UTSJSONObject | null;
-  return { schema: 4, revision, plugins, routes: routes ?? new UTSJSONObject(), migrated: o.get("migrated") === true };
+  const revoked = o.get("revokedVersions") as UTSJSONObject | null;
+  return { schema: 4, revision, plugins, routes: routes ?? new UTSJSONObject(),
+    migrated: o.get("migrated") === true, revokedVersions: revoked ?? new UTSJSONObject() };
 }
 
 export function copyPluginState(): PluginState { return parseState(JSON.stringify(state)); }
@@ -370,6 +386,15 @@ export async function inspectPlugin(text: string): Promise<CheckedPlugin> {
       (script ? manifest.getString("format") != "script" || id != "quietmusic." + platform : manifest.getString("format") != "http")) {
     throw new Error("仅官方签名的插件可以执行脚本");
   }
+  const version = manifest.getNumber("versionCode") ?? 0;
+  if (!Number.isSafeInteger(version) || version < 1 || !manifest.getString("versionName")?.trim() ||
+      !manifest.getString("name")?.trim() || ["constructor", "prototype"].includes(id) ||
+      ["constructor", "prototype"].includes(platform)) throw new Error("插件身份或版本无效");
+  if (!script && (id.toLowerCase().startsWith("quietmusic.") || ["wyy","qq","kw","kg","bili","migu","bd","qs"].includes(platform) ||
+      manifest.get("auth") != null || JSON.stringify(manifest.get("permissions")) != '["network"]')) {
+    throw new Error("第三方插件只能使用独立平台和匿名 HTTP 接口");
+  }
+  if (script && versionRevoked(id, version)) throw new Error("该插件版本已撤销");
   const address = (await fingerprint(text)).split(":");
   const size = parseInt(address[1], 10);
   if (!(size > 0 && size <= MAX_PLUGIN_BYTES)) throw new Error("插件大小超出限制");

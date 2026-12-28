@@ -21,7 +21,7 @@ import { resolveUrl } from '@/services/http'
 import { initQtStat, qtTrack, qtTrackError, qtStatFlush } from '@/uni_modules/qt-stat'
 import { checkAppUpdate, checkOfficialVersion, setPendingUpdate } from '@/services/upgrade'
 import { prewarmSourceEngine } from '@/services/source-engine'
-import { PLUGINS_CHANGED_EVENT, PLUGIN_MISSING_EVENT, pluginReady } from '@/services/plugin-files'
+import { PLUGINS_CHANGED_EVENT, PLUGIN_MISSING_EVENT, pluginReady, pluginRevoked } from '@/services/plugin-files'
 import { discoverUpdatesAtStartup, PLUGIN_UPDATES_EVENT, pluginUpdates, installOffer } from '@/services/plugin-catalog'
 import { exitApp, ensureNotificationPermission, openNotificationSettings, applyLegacyInsets, isIgnoringBatteryOptimizations, openBatteryOptimizationSettings, readBottomNavInset } from '@/services/app-native'
 import { beginLoading, finishLoading } from '@/services/ui-loading'
@@ -237,11 +237,12 @@ onLaunch(() => {
 async function promptPluginUpdates(): Promise<void> {
   for (const offer of pluginUpdates()) {
     if (!pluginUpdates().some(item => item.sha256 == offer.sha256)) continue
+    const recovery = pluginRevoked(offer.id)
     const confirmed = await qtConfirm({
-      title: '更新 ' + offer.name,
-      content: '版本 ' + offer.version + ' · ' + (offer.permissions.includes('account') ? '联网、按授权访问本平台账号' : '联网') +
+      title: (recovery ? '恢复 ' : '更新 ') + offer.name,
+      content: (recovery ? '当前版本已撤销。确认安装官方恢复版本 ' : '版本 ') + offer.version + ' · ' + (offer.permissions.includes('account') ? '联网、按授权访问本平台账号' : '联网') +
         (offer.notes ? '\n' + offer.notes : ''),
-      confirmText: '更新',
+      confirmText: recovery ? '恢复' : '更新',
       cancelText: '暂不',
     })
     if (!confirmed || !pluginUpdates().some(item => item.sha256 == offer.sha256)) continue
@@ -257,7 +258,8 @@ async function promptPluginUpdates(): Promise<void> {
       qtShowToast({ title: offer.name + ' 已更新', icon: 'none' })
     } catch (e) {
       // 单条更新链路意外失败不拦住后续 offer：落日志、继续弹下一条
-      logMsgErr('[App] 插件更新失败: ' + (e != null ? String(e) : 'unknown'))
+      logMsgErr('[App] 插件更新失败: ' + offer.id)
+      if (routeAtPrompt == currentTopRoute()) qtShowToast({ title: '安装失败，请在插件中心重试', icon: 'none' })
     } finally {
       // beginLoading/finishLoading 必须配对：ui-loading 只防页面销毁/跨页错位，
       // 不兜业务异常，漏收口就是永久 loading

@@ -54,7 +54,7 @@ const statCode = executable(
 const gateway = 'https://gateway.test/api/v1/';
 const pluginUrl = 'https://plugins.test/wyy.qtplugin';
 const catalog = { schema: 4, hostApiVersion: 2, plugins: [{
-  id: 'quietmusic.wyy', platform: 'wyy', name: '网易云', apiVersion: 2, versionCode: 2, versionName: '2',
+  id: 'quietmusic.wyy', platform: 'wyy', name: '网易云', format: 'script', notes: ['首条','第 2 条'], apiVersion: 2, versionCode: 2, versionName: '2',
   systems: [1106], permissions: ['network'], size: 10, sha256: 'a'.repeat(64), url: pluginUrl,
 }] };
 let passed = 0;
@@ -161,6 +161,7 @@ function environment() {
   context.parseJsonToUtso = env.http.parseJsonToUtso;
   context.getCurrentVersionCode = () => 42;
   context.currentPlatform = () => 1106;
+  context.versionRevoked = () => false;
   env.update = vm.runInContext(updateCode + '\n({ discoverPlugins, downloadPlugin });', context);
   const statContext = vm.createContext({
     UTSJSONObject, uni, JSON,
@@ -441,6 +442,7 @@ await check('official plugin catalog uses the common client and validates the pl
     assert.equal(offer.id, 'quietmusic.wyy');
     assert.equal(offer.url, pluginUrl);
     assert.equal(offer.code, 2);
+    assert.equal(offer.notes, '首条\n第 2 条');
     const request = env.requests[0];
     assert.equal(request.url, gateway + 'app/source/plugins');
     assert.equal(request.data.get('platform'), 1106);

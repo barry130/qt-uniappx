@@ -1468,6 +1468,9 @@ export async function buildCandidatePoolWithLanes(
         variant: options.variant != null ? options.variant : null,
         source,
         sources: aggSources,
+        perChart: null,
+        perKeyword: null,
+        perPlaylist: null,
         onProgress: () => {
           if (options.onProgress != null) options.onProgress(1, 1);
         },

@@ -55,7 +55,11 @@ function diskFixture() {
   native.listDir = (dir, cb) => cb(true, JSON.stringify([...files.keys()].filter(p => p.startsWith(dir + '/')).map(p => ({ name:p.slice(dir.length + 1), dir:false }))), '');
   const uni = { $on() {}, $emit() {}, getStorageSync: () => '', setStorageSync() {}, removeStorageSync() {} };
   const signed = new Set(), reports = [], requested = [];
-  const http = { parseJsonToUtso: parseUtso, apiRequest: async (path, data) => { reports.push({ path, data }); } };
+  let catalogData;
+  const http = { parseJsonToUtso: parseUtso, apiRequest: async (path, data) => {
+    if (path === 'app/source/plugins') return parseUtso(JSON.stringify(catalogData));
+    reports.push({ path, data });
+  } };
   const modules = { '@/uni_modules/qt-js-engine': native, '@/services/logger': quiet, '@/services/http': http,
     '@/services/plugin-signature': { verifyOfficialSignature: async text => ({ ok: signed.has(text), message:'not signed' }) } };
   const open = () => load('services/plugin-files.uts', modules, { uni });
@@ -99,10 +103,48 @@ function diskFixture() {
   const change = action => catalog.changePlugin('quietmusic.wyy', action, store.pluginRevision());
   const code = () => store.pluginSlot('wyy')?.active.manifest.versionCode;
   return { files, open, store, reports, requested, text, engine, catalog, routes, install, change, code,
+    setCatalog: body => { catalogData = body; },
     failWrite: p => { failWrite = p; }, failRename: p => { failRename = p; } };
 }
 
 const statePath = '/app/source-plugins/state.json';
+{
+  const d = diskFixture();
+  await d.install(2);
+  await d.install(4);
+  await d.change('pin');
+  const text = d.text(2);
+  const offer = { ...JSON.parse(text.split('\n')[0].slice('/*__QT_PLUGIN__'.length,-2)), notes:['恢复版本'],
+    sha256:createHash('sha256').update(text).digest('hex'), size:Buffer.byteLength(text), url:'https://plugins.test/wyy.qtplugin' };
+  const response = {schema:4,hostApiVersion:2,plugins:[offer],revokedVersions:{'quietmusic.wyy':[4]}};
+  d.setCatalog(response);
+  const [approved] = await d.catalog.discoverPlugins(true);
+  assert.equal(d.store.pluginReady('wyy'), false);
+  assert.equal(d.catalog.pluginUpdates()[0].code, 2);
+  assert.equal(approved.notes, '恢复版本');
+  await assert.rejects(d.change('enable'), /撤销/);
+  await assert.rejects(d.change('rollback'), /撤销/);
+  await assert.rejects(d.catalog.previewPlugin(text, {...approved, official:false}), /官方目录/);
+  const staged = await d.catalog.previewPlugin(text, approved);
+  d.setCatalog({...response,plugins:[{...offer,sha256:'e'.repeat(64)}]});
+  await assert.rejects(d.catalog.installPlugin(staged), /恢复版本已变化/);
+  assert.equal(d.code(),4);
+  d.setCatalog(response);
+  await d.catalog.installPlugin(staged);
+  assert.equal(d.code(),2);
+  assert.equal(d.store.pluginSlot('wyy').pinned,true);
+  assert.equal(d.store.pluginSlot('wyy').previous,null);
+  const restarted = d.open();
+  await restarted.ensureLocalStateRestored();
+  assert.equal(restarted.versionRevoked('quietmusic.wyy', 4), true);
+  assert.equal(restarted.pluginReady('wyy'), true);
+  await assert.rejects(d.install(4),/撤销/);
+  d.setCatalog({...response, plugins:[],revokedVersions:{'quietmusic.wyy':[2,4]}});
+  await d.catalog.discoverPlugins(true);
+  assert.equal(d.store.pluginReady('wyy'),false);
+  assert.equal(d.catalog.pluginUpdates().length,0);
+  pass('revocations suspend only the affected version and require fresh official recovery even on pinned installs');
+}
 {
   const d = diskFixture();
   d.files.set('/app/source-bundle', 'legacy directory');

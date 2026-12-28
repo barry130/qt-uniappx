@@ -22,13 +22,13 @@
                 <text :style="heading">{{ row.name }} · {{ row.version }}</text>
                 <text class="plugin-note" :style="muted">{{ row.summary }}</text>
               </view>
-              <QtSwitch :data-qt-tv-id="'plugin:enable:' + row.id" :disabled="busy" :model-value="row.enabled" @change="operate(row, row.enabled ? 'disable' : 'enable')" />
+              <QtSwitch :data-qt-tv-id="'plugin:enable:' + row.id" :disabled="busy || row.revoked" :model-value="row.enabled && !row.revoked" @change="operate(row, row.enabled ? 'disable' : 'enable')" />
             </view>
             <text v-if="row.issue" class="plugin-note" :style="danger">{{ row.issue }}</text>
             <view class="plugin-flex">
-              <QtButton v-if="row.update != null" class="plugin-action" :label="'更新至 ' + row.update.version" :disabled="busy" size="sm" @click="choose(row.update)" />
+              <QtButton v-if="row.update != null" class="plugin-action" :label="(row.revoked ? '恢复到 ' : '更新至 ') + row.update.version" :disabled="busy" size="sm" @click="choose(row.update)" />
               <QtButton class="plugin-action" label="线路与数据" :disabled="busy" size="sm" variant="secondary" :data-qt-tv-id="'plugin:routes:' + row.id" @click="selected = row.platform" />
-              <QtButton class="plugin-action" label="检测播放" :disabled="busy || !row.enabled" size="sm" variant="outline" @click="testPlugin(row)" />
+              <QtButton class="plugin-action" label="检测播放" :disabled="busy || !row.enabled || row.revoked" size="sm" variant="outline" @click="testPlugin(row)" />
               <QtButton class="plugin-action" :label="row.pinned ? '取消固定' : '固定版本'" :disabled="busy" size="sm" variant="ghost" @click="operate(row, row.pinned ? 'unpin' : 'pin')" />
               <QtButton v-if="row.previous" class="plugin-action" :label="'回退至 ' + row.previous" :disabled="busy" size="sm" variant="ghost" @click="operate(row, 'rollback')" />
               <QtButton class="plugin-action" label="卸载" :disabled="busy" size="sm" variant="ghost" @click="operate(row, 'uninstall')" />
@@ -96,14 +96,14 @@ import { qtTvSongLineStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-m
 import { musicApi } from "@/services/music-api";
 import { engineStatus, engineVersion, lastEngineError } from "@/services/source-engine";
 import { pluginState, pluginSlot, pluginProblem, pluginReady, ensureLocalStateRestored, pluginRevision,
-  PLUGINS_CHANGED_EVENT } from "@/services/plugin-files";
+  PLUGINS_CHANGED_EVENT, pluginRevoked, versionRevoked } from "@/services/plugin-files";
 import { changePlugin, discoverPlugins, downloadPlugin, installPlugin, previewPlugin, platformRoutes } from "@/services/plugin-catalog";
 import type { PluginOffer, PluginPreview } from "@/services/plugin-catalog";
 import { routeObjects, routeList } from "@/services/plugin-routes";
 
 type Installed = {
   id: string; platform: string; name: string; version: string; summary: string; issue: string; previous: string;
-  enabled: boolean; pinned: boolean; update: PluginOffer | null;
+  enabled: boolean; pinned: boolean; revoked: boolean; update: PluginOffer | null;
 };
 type CatalogItem = { offer: PluginOffer; description: string; action: string; disabled: boolean };
 const theme = useThemeStore();
@@ -165,12 +165,16 @@ const installed = computed((): Installed[] => {
     const id = meta.getString("id") ?? "";
     const platform = meta.getString("platform") ?? "";
     const count = routeObjects(meta, "lines").length + routeObjects(platformRoutes(platform), "customLines").length;
-    const update = offers.value.find(item => item.id == id && item.code > (meta.getNumber("versionCode") ?? 0));
+    const revoked = pluginRevoked(id);
+    const old = row.previous;
+    const canRollback = !revoked && old != null && !versionRevoked(id, old.manifest.getNumber("versionCode") ?? 0);
+    const update = offers.value.find(item => item.id == id &&
+      (revoked ? item.official : item.code > (meta.getNumber("versionCode") ?? 0)));
     return { id, platform, name: meta.getString("name") ?? platform, version: meta.getString("versionName") ?? "",
       summary: (meta.getString("format") == "script" ? "官方签名" : "HTTP 声明") + " · " + count.toString() + " 条线路" +
         (row.enabled ? "" : " · 已停用") + (row.pinned ? " · 已固定版本" : ""),
-      enabled: row.enabled, pinned: row.pinned, previous: row.previous?.manifest.getString("versionName") ?? "",
-      issue: pluginProblem(id), update: row.pinned ? null : update ?? null };
+      enabled: row.enabled, pinned: row.pinned, revoked, previous: canRollback ? old?.manifest.getString("versionName") ?? "" : "",
+      issue: pluginProblem(id), update: row.pinned && !revoked ? null : update ?? null };
   });
 });
 const visibleOffers = computed((): CatalogItem[] => {
@@ -178,12 +182,14 @@ const visibleOffers = computed((): CatalogItem[] => {
   return offers.value.map(offer => {
     const slot = pluginSlot(offer.id);
     const code = slot?.active.manifest.getNumber("versionCode") ?? 0;
-    const repair = code == offer.code && !!pluginProblem(offer.id);
-    const action = code == 0 ? "查看并安装" : repair ? "重新安装" : code >= offer.code ? "已安装" :
+    const revoked = pluginRevoked(offer.id);
+    const recovery = revoked && offer.official;
+    const repair = !revoked && code == offer.code && !!pluginProblem(offer.id);
+    const action = revoked ? (recovery ? "查看恢复版本" : "请到官方目录恢复") : code == 0 ? "查看并安装" : repair ? "重新安装" : code >= offer.code ? "已安装" :
       slot?.pinned ? "已固定版本" : "查看更新";
     const description = [offer.notes, Math.ceil(offer.size / 1024).toString() + " KB", describePermissions(offer.permissions)]
       .filter(value => value.length > 0).join(" · ");
-    return { offer, action, description, disabled: !repair && (code >= offer.code || slot?.pinned === true) };
+    return { offer, action, description, disabled: revoked ? !recovery : !repair && (code >= offer.code || slot?.pinned === true) };
   });
 });
 
@@ -291,6 +297,7 @@ async function review(url: string, offer: PluginOffer | null, content: string): 
     const permissions = describePermissions(routeList(meta, "permissions"));
     reviewTitle.value = (meta.getString("name") ?? platform) + " · " + (meta.getString("versionName") ?? "");
     reviewDetails.value = [
+      result.recoveryUrl ? "当前版本已撤销，将恢复为官方指定版本，并沿用之前的启用状态。" : "",
       meta.getString("format") == "script" ? "官方签名已验证" : "声明式 HTTP 插件，仅匿名请求",
       "平台 " + platform + " · " + routeObjects(meta, "lines").length.toString() + " 条线路",
       permissions ? "权限 " + permissions : "", domains.length > 0 ? "域名 " + domains.join("、") : "",

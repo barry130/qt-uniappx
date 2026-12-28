@@ -3,15 +3,16 @@ import { getCurrentVersionCode } from "@/services/app-version";
 import { ensureDataEngine, invokeSource, lastEngineError, validatePluginConfig } from "@/services/source-engine";
 import { collectUnusedPlugins, commitPlugins, copyPluginState, currentPlatform, ensureLocalStateRestored,
   inspectPlugin, MAX_PLUGIN_BYTES, pluginProblem, pluginRevision, pluginSlot, pluginState, PLUGINS_CHANGED_EVENT,
-  readTextFileAt, readVerified, removeFileAt } from "@/services/plugin-files";
+  readTextFileAt, readVerified, removeFileAt, versionRevoked, pluginRevoked } from "@/services/plugin-files";
 import type { CheckedPlugin, PluginState, PluginVersion } from "@/services/plugin-files";
 import { logWarn } from "@/services/logger";
 
 export type PluginOffer = {
   id: string; name: string; platform: string; code: number; version: string;
   size: number; sha256: string; url: string; permissions: string[]; notes: string;
+  format: string; official: boolean;
 };
-export type PluginPreview = { file: CheckedPlugin; revision: number; expires: number };
+export type PluginPreview = { file: CheckedPlugin; revision: number; expires: number; recoveryUrl: string };
 export const PLUGIN_BADGE_EVENT = "qt-plugin-update-badge";
 export const PLUGIN_UPDATES_EVENT = "qt-plugin-updates";
 const CHECK_INTERVAL = 4 * 60 * 60 * 1000;
@@ -69,21 +70,30 @@ export async function downloadPlugin(url: string): Promise<string> {
   return text;
 }
 
-function parseCatalog(data: UTSJSONObject): PluginOffer[] {
+function parseCatalog(data: UTSJSONObject, official: boolean): PluginOffer[] {
   if (data.getNumber("schema") != 4 || data.getNumber("hostApiVersion") != 2) throw new Error("插件目录版本不兼容");
   const list = data.get("plugins") as UTSJSONObject[] | null;
   if (list == null || !Array.isArray(list) || list.length > 128) throw new Error("目录插件数量不合法");
   const result: PluginOffer[] = [];
   for (const row of list) {
     const systems = row.get("systems") as number[] | null;
-    if (systems == null || !systems.includes(currentPlatform())) continue;
+    if (!Array.isArray(systems) || systems == null || !systems.includes(currentPlatform())) continue;
+    const notes = row.get("notes");
+    const permissions = row.get("permissions") as string[] | null;
+    if (permissions == null || !Array.isArray(permissions) || !permissions.includes("network")
+        || permissions.some(item => item != "network" && item != "account")) throw new Error("插件权限无效");
     const offer: PluginOffer = {
       id: row.getString("id") ?? "", name: row.getString("name") ?? "", platform: row.getString("platform") ?? "",
       code: row.getNumber("versionCode") ?? 0, version: row.getString("versionName") ?? "",
       size: row.getNumber("size") ?? 0, sha256: row.getString("sha256") ?? "", url: row.getString("url") ?? "",
-      permissions: (row.get("permissions") as string[] | null) ?? [], notes: row.getString("notes") ?? ""
+      permissions, notes: Array.isArray(notes) ? (notes as string[]).filter(note => typeof note == "string").join("\n") :
+        typeof notes == "string" ? notes as string : "",
+      format: row.getString("format") ?? "", official
     };
-    if (!offer.name || !offer.version || !validLink(offer.url) || !/^[a-f0-9]{64}$/.test(offer.sha256)
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(offer.platform) || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,79}$/.test(offer.id)
+        || !["script", "http"].includes(offer.format) || !Number.isSafeInteger(offer.size)
+        || (official && (offer.format != "script" || offer.id != "quietmusic." + offer.platform))
+        || !offer.name || !offer.version || !validLink(offer.url) || !/^[a-f0-9]{64}$/.test(offer.sha256)
         || !Number.isSafeInteger(offer.code) || offer.code < 1 || offer.size < 1 || offer.size > MAX_PLUGIN_BYTES
         || row.getNumber("apiVersion") != 2 || result.some(x => x.id == offer.id || x.platform == offer.platform)) {
       throw new Error("插件目录条目无效或重复");
@@ -93,23 +103,52 @@ function parseCatalog(data: UTSJSONObject): PluginOffer[] {
   return result;
 }
 
-async function officialCatalog(): Promise<PluginOffer[]> {
+async function fetchOfficial(): Promise<UTSJSONObject> {
   await ensureLocalStateRestored();
   const query = new UTSJSONObject();
   query.set("platform", currentPlatform());
   query.set("hostApiVersion", 2);
   const version = getCurrentVersionCode();
   if (version > 0) query.set("appVersionCode", version);
-  const entries = parseCatalog(await apiRequest("app/source/plugins", query));
-  if (entries.some(row => row.id != "quietmusic." + row.platform)) throw new Error("官方目录含有未授权的平台");
-  catalog = entries;
+  return await apiRequest("app/source/plugins", query);
+}
+
+// Revocations outlive the directory cache, account changes and app restarts.
+async function rememberRevocations(data: UTSJSONObject): Promise<void> {
+  const revoked = data.get("revokedVersions") as UTSJSONObject | null;
+  if (revoked == null) return;
+  const ids = UTSJSONObject.keys(revoked);
+  if (ids.length > 128) throw new Error("撤销记录超限");
+  const next = copyPluginState();
+  let changed = false;
+  for (const id of ids) {
+    const codes = revoked.get(id) as number[] | null;
+    if (!/^quietmusic\.[a-z][a-z0-9_-]{0,31}$/.test(id) || codes == null || !Array.isArray(codes) ||
+        codes.length > 4096 || codes.some(code => !Number.isSafeInteger(code) || code < 1)) throw new Error("撤销记录无效");
+    const saved = (next.revokedVersions.get(id) as number[] | null) ?? [];
+    for (const code of codes) {
+      if (!saved.includes(code)) { saved.push(code); changed = true; }
+    }
+    next.revokedVersions.set(id, saved);
+  }
+  if (!changed) return;
+  await commitPlugins(next, null);
+  uni.$emit(PLUGINS_CHANGED_EVENT, pluginRevision());
+  if (!(await ensureDataEngine())) logWarn("PluginCatalog", "撤销记录已保存，等待引擎重新就绪");
+}
+
+async function officialCatalog(): Promise<PluginOffer[]> {
+  const data = await fetchOfficial();
+  const entries = parseCatalog(data, true);
+  await serialized(async () => { await rememberRevocations(data); });
+  catalog = entries.filter(item => !versionRevoked(item.id, item.code));
   lastCheck = Date.now();
   uni.$emit(PLUGIN_BADGE_EVENT);
-  return entries;
+  return catalog;
 }
 
 export async function discoverPlugins(force: boolean = false, address: string = ""): Promise<PluginOffer[]> {
-  if (address.length > 0) return parseCatalog(parseJsonToUtso(await downloadPlugin(address)));
+  if (address.length > 0) return parseCatalog(parseJsonToUtso(await downloadPlugin(address)), false).filter(item => !versionRevoked(item.id, item.code));
   if (!force && lastCheck > 0 && Date.now() - lastCheck < CHECK_INTERVAL) return catalog;
   if (discovery != null) return await discovery;
   const task = officialCatalog();
@@ -120,8 +159,8 @@ export async function discoverPlugins(force: boolean = false, address: string = 
 export function pluginUpdates(): PluginOffer[] {
   return catalog.filter(item => {
     const row = pluginSlot(item.id);
-    return row != null && !row.pinned && row.active.manifest.getString("platform") == item.platform
-      && (row.active.manifest.getNumber("versionCode") ?? 0) < item.code;
+    return row != null && row.active.manifest.getString("platform") == item.platform
+      && (pluginRevoked(item.id) || (!row.pinned && (row.active.manifest.getNumber("versionCode") ?? 0) < item.code));
   });
 }
 
@@ -145,7 +184,7 @@ export async function defaultFallback(platform: string): Promise<UTSJSONObject[]
   return parseJsonToUtso(raw).get("lines") as UTSJSONObject[];
 }
 
-function checkVersion(file: CheckedPlugin): void {
+function checkVersion(file: CheckedPlugin, recovery: boolean): void {
   const meta = file.version.manifest;
   const id = meta.getString("id") ?? "";
   const platform = meta.getString("platform") ?? "";
@@ -164,7 +203,8 @@ function checkVersion(file: CheckedPlugin): void {
   }
   const code = meta.getNumber("versionCode") ?? 0;
   const old = current.active.manifest.getNumber("versionCode") ?? 0;
-  if (code < old || (code == old && current.active.sha256 != file.version.sha256)) throw new Error("更新版本号必须递增，请使用回退切换旧版");
+  if (pluginRevoked(id) && !recovery) throw new Error("请从官方目录选择恢复版本");
+  if ((code < old && !recovery) || (code == old && current.active.sha256 != file.version.sha256)) throw new Error("更新版本号必须递增，请使用回退切换旧版");
 }
 
 export async function previewPlugin(text: string, offer: PluginOffer | null = null): Promise<PluginPreview> {
@@ -175,12 +215,14 @@ export async function previewPlugin(text: string, offer: PluginOffer | null = nu
   const meta = v.manifest;
   if (offer != null && (v.sha256 != offer.sha256 || v.size != offer.size || meta.getString("id") != offer.id ||
       meta.getNumber("versionCode") != offer.code || meta.getString("platform") != offer.platform ||
-      meta.getString("versionName") != offer.version || JSON.stringify(meta.get("permissions")) != JSON.stringify(offer.permissions))) {
+      meta.getString("format") != offer.format || meta.getString("versionName") != offer.version || JSON.stringify(meta.get("permissions")) != JSON.stringify(offer.permissions))) {
     throw new Error("下载内容与插件目录不一致");
   }
-  checkVersion(file);
+  const recovery = pluginRevoked(meta.getString("id") ?? "");
+  const recoveryUrl = recovery && offer != null && offer.official ? offer.url : "";
+  checkVersion(file, recoveryUrl.length > 0);
   await validatePluginConfig(meta, platformRoutes(meta.getString("platform") ?? ""));
-  return { file, revision, expires: Date.now() + 600000 };
+  return { file, revision, expires: Date.now() + 600000, recoveryUrl };
 }
 
 function report(version: PluginVersion, ok: boolean): void {
@@ -213,9 +255,10 @@ async function publish(next: PluginState, file: CheckedPlugin | null, checkId: s
   } catch (e) {
     if (file != null) report(file.version, false);
     old.revision = pluginRevision();
-    await commitPlugins(old, null);
-    await ensureDataEngine();
-    error = "加载失败，已恢复之前的配置。" + String(e);
+    try { await commitPlugins(old, null); }
+    catch (_) { throw new Error("插件加载失败，恢复配置失败，请在插件中心检查当前版本"); }
+    const restored = await ensureDataEngine();
+    error = (restored ? "加载失败，已恢复之前的配置。" : "已恢复之前的配置，插件引擎暂不可用。") + String(e);
   } finally {
     uni.$emit(PLUGINS_CHANGED_EVENT, pluginRevision());
     uni.$emit(PLUGIN_BADGE_EVENT);
@@ -229,12 +272,32 @@ export function installPlugin(preview: PluginPreview): Promise<void> {
     if (preview.revision != pluginRevision() || Date.now() > preview.expires) throw new Error("插件已变化，请重新预览");
     const file = await inspectPlugin(preview.file.text);
     if (file.version.sha256 != preview.file.version.sha256) throw new Error("安装预览已失效");
-    checkVersion(file);
-    const next = copyPluginState();
     const id = file.version.manifest.getString("id") ?? "";
+    const recovery = pluginRevoked(id);
+    if (recovery) {
+      const official = await fetchOfficial();
+      const entries = parseCatalog(official, true);
+      const revoked = official.get("revokedVersions") as UTSJSONObject | null;
+      const bad = revoked == null ? null : revoked.get(id) as number[] | null;
+      const code = pluginSlot(id)?.active.manifest.getNumber("versionCode") ?? 0;
+      await rememberRevocations(official);
+      if (preview.revision != pluginRevision() || bad == null || !bad.includes(code)
+          || !entries.some(item => item.url == preview.recoveryUrl && item.id == id &&
+            item.code == file.version.manifest.getNumber("versionCode") &&
+            item.sha256 == file.version.sha256 && item.size == file.version.size)) {
+        throw new Error("官方恢复版本已变化，请重新检查更新");
+      }
+    }
+    checkVersion(file, recovery);
+    const next = copyPluginState();
     const slot = pluginSlot(id, next);
     if (slot == null) next.plugins.push({ active: file.version, previous: null, enabled: true, pinned: false });
-    else if (slot.active.sha256 != file.version.sha256) { slot.previous = slot.active; slot.active = file.version; }
+    else if (slot.active.sha256 != file.version.sha256) {
+      if (!recovery) slot.previous = slot.active;
+      else if (slot.previous != null && (slot.previous.sha256 == file.version.sha256 ||
+        versionRevoked(id, slot.previous.manifest.getNumber("versionCode") ?? 0))) slot.previous = null;
+      slot.active = file.version;
+    }
     next.migrated = true;
     await publish(next, file, id);
   });
@@ -250,6 +313,7 @@ export function changePlugin(id: string, action: string, expected: number): Prom
     const next = copyPluginState();
     const slot = pluginSlot(id, next);
     if (next.revision != expected || slot == null) throw new Error("插件已变化，请刷新后重试");
+    if ((action == "enable" || action == "rollback") && pluginRevoked(id)) throw new Error("请从官方目录恢复已撤销的插件");
     if (action == "rollback") {
       const previous = slot.previous;
       if (previous == null || previous.manifest.getString("id") != id ||
