@@ -1,9 +1,9 @@
 <template>
   <view class="pr-wrap">
     <view class="pr-header">
-      <QtButton label="取消" variant="ghost" size="sm" @click="cancel" />
+      <QtButton label="取消" variant="ghost" size="sm" :disabled="saving || syncing" @click="cancel" />
       <text class="pr-heading" :style="heading">{{ name }}</text>
-      <QtButton :label="saving ? '保存中' : '保存'" size="sm" :disabled="saving" @click="save" />
+      <QtButton :label="saving ? '保存中' : '保存'" size="sm" :disabled="saving || syncing" @click="save" />
     </view>
     <scroll-view class="pr-scroll" :class="layout.isTv ? 'qt-tv-scroll' : ''" direction="vertical" data-qt-tv-id="plugin:routes" :show-scrollbar="false">
       <view class="pr-content" :class="layout.isWide ? 'pr-wide' : ''">
@@ -67,6 +67,13 @@
             </view>
           </view>
         </QtCard>
+        <QtCard v-if="supportsSync(manifest)" class="pr-card" title="跨设备设置">
+          <text class="pr-note" :style="muted">仅同步此平台的公开线路顺序、换源和数据偏好。自定义接口、账号及授权保存在本机。</text>
+          <view class="pr-row">
+            <QtButton label="从云端读取" class="pr-gap" variant="outline" size="sm" :disabled="saving || syncing" @click="sync(false)" />
+            <QtButton label="上传设置" class="pr-gap" variant="outline" size="sm" :disabled="saving || syncing" @click="sync(true)" />
+          </view>
+        </QtCard>
         <QtCard class="pr-card pr-bottom" title="当前配置">
           <text class="pr-note" :style="muted">保存后按所选用途和音质查看实际可用顺序，已关闭或缺少登录的线路会自动跳过。</text>
           <QtButton label="查看已生效的线路" variant="outline" size="sm" @click="previewOrder" />
@@ -103,7 +110,7 @@
   </view>
 </template>
 <script setup lang="ts">
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, onMounted, onUnmounted } from "vue";
 import QtCard from "@/uni_modules/qt-ui/components/qt-card/qt-card.uvue";
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
@@ -119,6 +126,8 @@ import { parseJsonToUtso } from "@/services/http";
 import { invokeSource, validatePluginConfig } from "@/services/source-engine";
 import { defaultFallback, platformRoutes, savePlatformRoutes } from "@/services/plugin-catalog";
 import { pluginRevision, pluginSlot } from "@/services/plugin-files";
+import { supportsSync, syncRoutes } from "@/services/plugin-route-sync";
+import type { RouteVersion } from "@/services/plugin-route-sync";
 import type { HttpDraft, LineItem, RuleItem, RouteItem } from "@/services/plugin-routes";
 import { routeFeatures, routeQualities, routePurposes, routeStrategies, routeList, routeObjects, routeLines, prioritized,
   orderLines, withValue, moved, ruleChoices, updateRules, supportsData, httpDraft, removeHttpLine, applyHttpLine } from "@/services/plugin-routes";
@@ -143,6 +152,10 @@ const section = ref("own");
 const purpose = ref("");
 const quality = ref("");
 const saving = ref(false);
+const syncing = ref(false);
+let lastCloud: RouteVersion | null = null;
+let active = true;
+onUnmounted(() => { active = false; });
 const editing = ref(false);
 const checking = ref(false);
 const formError = ref("");
@@ -263,6 +276,28 @@ async function reset(): Promise<void> {
   route.set("noBorrow", custom.map(item => item.getString("id") ?? ""));
   changed();
 }
+async function confirmUpload(): Promise<boolean> {
+  return await qtConfirm({ title: "上传当前草稿？", content: "将覆盖云端的「" +
+    (manifest.getString("name") ?? platform) + "」设置。本机设置仍需保存。", confirmText: "上传" });
+}
+async function sync(upload: boolean): Promise<void> {
+  if (syncing.value || saving.value) return;
+  syncing.value = true;
+  const start = tick.value;
+  const current = (): boolean => active && start == tick.value && !editing.value && props.platform == platform;
+  try {
+    const result = await syncRoutes(platform, version, route, lastCloud, current, upload ? confirmUpload : null);
+    if (result == null || !current()) return;
+    lastCloud = result.version;
+    if (result.preview != null) {
+      route = result.preview;
+      changed();
+    }
+    qtShowToast({ title: upload ? "已上传此平台的设置" : "已读入草稿，保存后生效", icon: "none" });
+  } catch (e) {
+    if (active) qtShowToast({ title: message(e), icon: "none" });
+  } finally { syncing.value = false; }
+}
 async function previewOrder(): Promise<void> {
   const args = new UTSJSONObject();
   args.set("platform", platform);
@@ -278,12 +313,12 @@ async function previewOrder(): Promise<void> {
   await qtConfirm({ title: "已生效的选线顺序", content: description || "此组合没有可用线路", showCancel: false });
 }
 async function cancel(): Promise<void> {
-  if (saving.value) return;
+  if (saving.value || syncing.value) return;
   if (JSON.stringify(route) != original && !await qtConfirm({ title: "放弃未保存的设置？", confirmText: "放弃" })) return;
   emit("close");
 }
 async function save(): Promise<void> {
-  if (saving.value) return;
+  if (saving.value || syncing.value) return;
   saving.value = true;
   try {
     await savePlatformRoutes(platform, route, version);

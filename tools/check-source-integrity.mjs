@@ -110,6 +110,54 @@ function diskFixture() {
 const statePath = '/app/source-plugins/state.json';
 {
   const d = diskFixture();
+  await d.install(1);
+  const version = d.store.pluginRevision();
+  let epoch = 2;
+  const requests = [];
+  const mock = { schema: 1, revision: 4, routes: { wyy: { order: ['wyy-nianxin', 'official:wyy'], fallback: [] } } };
+  const service = load('services/plugin-route-sync.ts', {
+    '@/services/auth': {
+      getUserId: () => '42', getAccessToken: () => 'session',
+      getSessionEpoch: () => epoch, sessionIsCurrent: x => epoch === x,
+    },
+    '@/services/http': { parseJsonToUtso: parseUtso, apiRequest: async (path, data, method, auth) => {
+      assert.equal(path, 'app/user/plugin-routes');
+      assert.equal(auth, true);
+      if (method === 'POST') {
+        requests.push(JSON.parse(JSON.stringify(data)));
+        mock.revision++;
+      } else assert.equal(method, 'GET');
+      return parseUtso(JSON.stringify(mock));
+    } },
+    '@/services/plugin-files': d.store, '@/services/source-engine': d.engine,
+  });
+  const draft = parseUtso(JSON.stringify({
+    order: ['official:wyy','user:home','wyy-nianxin'], disabledData: ['account','charts'],
+    customLines: [{ id: 'user:home', kind:'http', name:'Home', qualities:['320'],
+      request:{ method:'GET', url:'https://music.example.org/my-local-setting?id={id}' } }],
+  }));
+  const sync = (stamp, confirm, current = () => true) =>
+    service.syncRoutes('wyy', version, draft, stamp, current, confirm);
+  const loaded = await sync(null, null);
+  assert.deepEqual(Array.from(loaded.preview.order), ['wyy-nianxin','user:home','official:wyy']);
+  assert.deepEqual(Array.from(loaded.preview.disabledData), ['account']);
+  assert.equal(loaded.preview.customLines[0].name, 'Home');
+  assert.equal(d.store.pluginRevision(), version);
+  assert.equal(draft.order[0], 'official:wyy');
+  assert.equal(await sync(null, async () => false), null);
+  await assert.rejects(sync(null, async () => { epoch++; return true; }), /登录/);
+  let active = true;
+  await assert.rejects(sync(null, async () => { active = false; return true; }, () => active), /设置已变化/);
+  assert.equal(requests.length, 0);
+  const saved = await sync(loaded.version, async () => true);
+  assert.equal(saved.version.revision, 5);
+  assert.deepEqual(requests, [{ schema:1, revision:4, routes:{ wyy:{ order:['official:wyy','wyy-nianxin'], disabledData:['charts'] } } }]);
+  await assert.rejects(sync(loaded.version, async () => true), /已更新/);
+  assert.equal(requests.length, 1);
+  pass('public settings preview preserves local routes, sync guards stale versions, accounts and edited drafts');
+}
+{
+  const d = diskFixture();
   await d.install(2);
   await d.install(4);
   await d.change('pin');

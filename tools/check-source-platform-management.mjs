@@ -798,7 +798,8 @@ await check('network split migration copies legacy tables into both networks, dr
 await check('update prompts use the platform name, exact version and requested permissions', async () => {
   const app = read('App.uvue');
   assert.match(app, /offer\.name/);
-  assert.match(app, /'版本 ' \+ offer\.version/);
+  assert.match(app, /recovery \? '当前版本已撤销。确认安装官方恢复版本 ' : '版本 '\) \+ offer\.version/);
+  assert.match(app, /confirmText: recovery \? '恢复' : '更新'/);
   assert.match(app, /offer\.permissions\.includes\('account'\)/);
   const center = read('pages/source-pack/index.uvue');
   assert.match(center, /更新至 [^\n]+row\.update\.version/);
