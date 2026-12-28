@@ -55,14 +55,14 @@ export function moved(list: string[], from: number, delta: number): string[] {
   return next;
 }
 
-export function routeLines(manifest: UTSJSONObject, rule: UTSJSONObject, local: boolean): LineItem[] {
+export function routeLines(manifest: UTSJSONObject, rule: UTSJSONObject, local: boolean, allSystems: boolean = false): LineItem[] {
   const rows = routeObjects(manifest, "lines").concat(routeObjects(rule, "customLines"));
   const platform = manifest.getString("platform") ?? "";
   const items: LineItem[] = [];
   for (const line of rows) {
     const id = line.getString("id") ?? "";
     const systems = line.get("systems") as number[] | null;
-    if (systems != null && !systems.includes(currentPlatform())) continue;
+    if (!allSystems && systems != null && !systems.includes(currentPlatform())) continue;
     items.push({ id, name: line.getString("name") ?? id, qualities: routeList(line, "qualities"),
       platform, local, borrow: line.get("borrow") !== false, download: line.get("download") !== false,
       requiresLogin: line.get("requiresLogin") === true, custom: id.startsWith("user:") && routeObjects(rule, "customLines").some(item => item.getString("id") == id) });
@@ -93,6 +93,19 @@ export function orderLines(route: UTSJSONObject, ids: string[], purpose: string,
   const settings = routeGroup(route, name);
   settings.set(purpose && quality ? purpose + ":" + quality : purpose || quality, ids);
   route.set(name, settings);
+}
+
+// Move only the two visible lines, retaining other systems' positions for cloud sync.
+export function moveVisibleLine(manifest: UTSJSONObject, route: UTSJSONObject, purpose: string, quality: string,
+  fromId: string, toId: string): void {
+  const all = prioritized(routeLines(manifest, route, true, true), route, purpose, quality);
+  const ids = all.map(item => item.id);
+  const from = ids.indexOf(fromId);
+  const to = ids.indexOf(toId);
+  if (from < 0 || to < 0 || from == to) return;
+  ids[from] = toId;
+  ids[to] = fromId;
+  orderLines(route, ids, purpose, quality);
 }
 
 export function lineKey(line: UTSJSONObject): string {
