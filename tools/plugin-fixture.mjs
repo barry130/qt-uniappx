@@ -14,6 +14,7 @@ export function pluginFixture(snapshot = () => ({ versionCode: 1 }), restore = a
     pluginRevision, pluginFingerprint: () => JSON.stringify(snapshot()),
     PLUGINS_CHANGED_EVENT: 'qt-source-plugins-changed', PLUGIN_MISSING_EVENT: 'qt-source-plugin-missing',
     pluginHostSource: () => '// Native test double accepts loadBundle without evaluating it.',
+    pluginCompatSource: () => '', pluginLocked: () => false,
     currentPlatform: () => 1101,
     pluginNeedsMigration: () => false, pendingLegacyPlatforms: () => [], hasLegacyCustom: () => false,
     pluginProblem: () => '',

@@ -37,10 +37,12 @@ export function loadService(path, platform, globals = {}, extras = []) {
 
 export async function pluginModule(files, system, target = 'APP-ANDROID') {
   const { pluginHostSource } = loadService('services/plugin-host.uts', target);
+  const { pluginCompatSource } = loadService('services/plugin-compat.uts', target);
   const entries = new Map(files.map(file => [file.version.manifest.get('id'), file]));
   const plugins = files.map(file => ({ active:file.version, enabled:true }));
   const scope = loadService('services/source-engine.uts', target, {
-    pluginHostSource, currentPlatform: () => system, setPluginProblem() {}, logWarn() {},
+    pluginHostSource, pluginCompatSource, pluginLocked: version => version.encrypted && !entries.get(version.manifest.get('id'))?.opened,
+    currentPlatform: () => system, setPluginProblem() {}, logWarn() {},
     pluginState: () => ({ plugins, routes:{} }),
     readVerified: async version => entries.get(version.manifest.get('id')),
     uni: { $on() {} }, PLUGINS_CHANGED_EVENT: 'changed', SOURCE_POLICY_CHANGED_EVENT: 'policy',

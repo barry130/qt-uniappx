@@ -16,7 +16,7 @@
             <QtButton class="plugin-action" label="选择文件" variant="outline" size="sm" :disabled="busy" data-qt-tv-id="source-pack:install-file" @click="openFile" />
             <QtButton class="plugin-action" label="自定义目录" variant="outline" size="sm" :disabled="busy" data-qt-tv-id="plugin:catalog" @click="openAddress(true)" />
           </view>
-          <text class="plugin-note" :style="muted">支持官方签名的 .qtplugin 文件和声明式 HTTP 插件 .json。只听本地音乐可跳过。</text>
+          <text class="plugin-note" :style="muted">支持 .qtplugin、HTTP .json、LX 和 MusicFree .js。加密插件需要作者提供的解锁码。</text>
           <QtButton label="账号与平台管理" variant="ghost" size="sm" @click="openAccounts" />
         </QtCard>
         <QtCard class="plugin-card" title="已安装" :description="engineText">
@@ -27,13 +27,14 @@
                 <text :style="heading">{{ row.name }} · {{ row.version }}</text>
                 <text class="plugin-note" :style="muted">{{ row.summary }}</text>
               </view>
-              <QtSwitch :data-qt-tv-id="'plugin:enable:' + row.id" :disabled="busy || row.revoked" :model-value="row.enabled && !row.revoked" @change="operate(row, row.enabled ? 'disable' : 'enable')" />
+              <QtSwitch :data-qt-tv-id="'plugin:enable:' + row.id" :disabled="busy || row.revoked" :model-value="row.enabled && !row.revoked && !row.locked" @change="row.locked ? requestUnlock(row) : operate(row, row.enabled ? 'disable' : 'enable')" />
             </view>
             <text v-if="row.issue" class="plugin-note" :style="danger">{{ row.issue }}</text>
             <view class="plugin-flex">
               <QtButton v-if="row.update != null" class="plugin-action" :label="(row.revoked ? '恢复到 ' : '更新至 ') + row.update.version" :disabled="busy" size="sm" @click="choose(row.update)" />
-              <QtButton class="plugin-action" label="线路与数据" :disabled="busy" size="sm" variant="secondary" :data-qt-tv-id="'plugin:routes:' + row.id" @click="selected = row.platform" />
-              <QtButton class="plugin-action" label="检测播放" :disabled="busy || !row.enabled || row.revoked" size="sm" variant="outline" @click="testPlugin(row)" />
+              <QtButton v-if="row.encrypted && !row.revoked" class="plugin-action" :label="row.locked ? '解锁并启用' : '锁定'" :disabled="busy" size="sm" variant="secondary" :data-qt-tv-id="'plugin:unlock:' + row.id" @click="row.locked ? requestUnlock(row) : operate(row, 'lock')" />
+              <QtButton v-if="!row.lx && !row.locked" class="plugin-action" label="线路与数据" :disabled="busy" size="sm" variant="secondary" :data-qt-tv-id="'plugin:routes:' + row.id" @click="selected = row.platform" />
+              <QtButton v-if="!row.lx && !row.locked" class="plugin-action" label="检测播放" :disabled="busy || !row.enabled || row.revoked" size="sm" variant="outline" @click="testPlugin(row)" />
               <QtButton class="plugin-action" :label="row.pinned ? '取消固定' : '固定版本'" :disabled="busy" size="sm" variant="ghost" @click="operate(row, row.pinned ? 'unpin' : 'pin')" />
               <QtButton v-if="row.previous" class="plugin-action" :label="'回退至 ' + row.previous" :disabled="busy" size="sm" variant="ghost" @click="operate(row, 'rollback')" />
               <QtButton class="plugin-action" label="卸载" :disabled="busy" size="sm" variant="ghost" @click="operate(row, 'uninstall')" />
@@ -63,6 +64,16 @@
           <QtButton class="plugin-action" label="粘贴" size="sm" variant="ghost" data-qt-tv-id="source-pack:paste" @click="paste" />
           <QtButton class="plugin-action" label="取消" size="sm" variant="ghost" @click="closeAddress" />
           <QtButton class="plugin-action" :label="directory ? '查看目录' : '下载并校验'" size="sm" @click="submitAddress" />
+        </view>
+      </template>
+    </QtSheet>
+    <QtSheet v-model:visible="keyOpen" :title="keyTitle" subtitle="请输入作者提供的解锁码。仅本次运行有效，重启后需重新解锁。" @close="clearKey">
+      <input class="plugin-url" :style="urlStyle" :password="true" :value="unlockCode" @input="onCodeInput" :disabled="busy" placeholder="qt1_…" :maxlength="64" :focus="keyOpen && !layout.isTv" data-qt-tv-id="plugin:key" />
+      <text v-if="keyError" class="plugin-note" :style="danger">{{ keyError }}</text>
+      <template #footer>
+        <view class="plugin-flex">
+          <QtButton class="plugin-action" label="取消" variant="ghost" :disabled="busy" @click="clearKey" />
+          <QtButton class="plugin-action" :label="busy ? '正在校验…' : '解锁'" :disabled="busy || !unlockCode.trim()" @click="submitKey" />
         </view>
       </template>
     </QtSheet>
@@ -100,15 +111,16 @@ import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
 import { qtTvSongLineStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-metrics";
 import { musicApi } from "@/services/music-api";
 import { engineStatus, engineVersion, lastEngineError } from "@/services/source-engine";
-import { pluginState, pluginSlot, pluginProblem, pluginReady, ensureLocalStateRestored, pluginRevision,
+import { pluginState, pluginSlot, pluginProblem, pluginReady, pluginLocked, sealedPlugin, ensureLocalStateRestored, pluginRevision,
   PLUGINS_CHANGED_EVENT, pluginRevoked, versionRevoked } from "@/services/plugin-files";
-import { changePlugin, discoverPlugins, downloadPlugin, installPlugin, migrateLegacyPlugins, previewPlugin, platformRoutes, stopLegacyMigration } from "@/services/plugin-catalog";
+import { changePlugin, discoverPlugins, downloadPlugin, installPlugin, migrateLegacyPlugins, previewPlugin, platformRoutes, stopLegacyMigration, unlockPlugin } from "@/services/plugin-catalog";
 import type { PluginOffer, PluginPreview } from "@/services/plugin-catalog";
-import { routeObjects, routeList } from "@/services/plugin-routes";
+import { routeLines, routeObjects, routeList } from "@/services/plugin-routes";
 
 type Installed = {
   id: string; platform: string; name: string; version: string; summary: string; issue: string; previous: string;
   enabled: boolean; pinned: boolean; revoked: boolean; update: PluginOffer | null;
+  encrypted: boolean; locked: boolean; lx: boolean;
 };
 type CatalogItem = { offer: PluginOffer; description: string; action: string; disabled: boolean };
 const theme = useThemeStore();
@@ -126,6 +138,16 @@ const directory = ref(false);
 const addressOpen = ref(false);
 const address = ref("");
 const addressError = ref("");
+const keyOpen = ref(false);
+const keyTitle = ref("");
+const unlockCode = ref("");
+const keyError = ref("");
+let lockedFile = "";
+let lockedOffer: PluginOffer | null = null;
+let lockedId = "";
+let lockedRevision = -1;
+let previewCode = "";
+let previewTimer = 0;
 const reviewOpen = ref(false);
 const reviewTitle = ref("");
 const reviewDetails = ref("");
@@ -165,20 +187,43 @@ function describePermissions(values: string[]): string {
 function clean(error: any): string {
   return String(error).replace(/^Error:\s*/, "").replace(/https?:\/\/\S+/gi, "[地址]").slice(0, 160);
 }
+function pluginKind(format: string): string {
+  if (format == "script") return "官方签名";
+  if (format == "lx") return "LX 播放线路";
+  if (format == "musicfree") return "MusicFree";
+  return "HTTP 声明";
+}
+function lineTargets(meta: UTSJSONObject): string {
+  const names = routeObjects(meta, "lines").map(line => line.getString("targetPlatform") ?? "");
+  return names.map(id => {
+    const name = pluginSlot(id)?.active.manifest.getString("name") ?? "";
+    if (name) return name;
+    if (id == "wyy") return "网易云音乐";
+    if (id == "qq") return "QQ 音乐";
+    if (id == "kw") return "酷我音乐";
+    if (id == "kg") return "酷狗音乐";
+    return id == "migu" ? "咪咕音乐" : id;
+  }).join("、");
+}
 const installed = computed((): Installed[] => {
   void tick.value;
   return pluginState().plugins.map(row => {
     const meta = row.active.manifest;
     const id = meta.getString("id") ?? "";
     const platform = meta.getString("platform") ?? "";
-    const count = routeObjects(meta, "lines").length + routeObjects(platformRoutes(platform), "customLines").length;
+    const format = meta.getString("format") ?? "";
+    const locked = pluginLocked(row.active);
+    const lx = format == "lx";
+    const detail = locked ? "已锁定" : lx ? "在对应平台的“线路与数据”中排序（" + lineTargets(meta) + "）" :
+      routeLines(meta, platformRoutes(platform), true).length.toString() + " 条线路";
     const revoked = pluginRevoked(id);
     const old = row.previous;
     const canRollback = !revoked && old != null && !versionRevoked(id, old.manifest.getNumber("versionCode") ?? 0);
     const update = offers.value.find(item => item.id == id &&
       (revoked ? item.official : item.code > (meta.getNumber("versionCode") ?? 0)));
     return { id, platform, name: meta.getString("name") ?? platform, version: meta.getString("versionName") ?? "",
-      summary: (meta.getString("format") == "script" ? "官方签名" : "HTTP 声明") + " · " + count.toString() + " 条线路" +
+      encrypted: row.active.encrypted, locked, lx,
+      summary: pluginKind(format) + " · " + detail + (row.active.encrypted && !locked ? " · 已解锁" : "") +
         (row.enabled ? "" : " · 已停用") + (row.pinned ? " · 已固定版本" : ""),
       enabled: row.enabled, pinned: row.pinned, revoked, previous: canRollback ? old?.manifest.getString("versionName") ?? "" : "",
       issue: pluginProblem(id), update: row.pinned && !revoked ? null : update ?? null };
@@ -191,7 +236,8 @@ const visibleOffers = computed((): CatalogItem[] => {
     const code = slot?.active.manifest.getNumber("versionCode") ?? 0;
     const revoked = pluginRevoked(offer.id);
     const recovery = revoked && offer.official;
-    const repair = !revoked && code == offer.code && !!pluginProblem(offer.id);
+    const changed = (offer.format == "lx" || offer.format == "musicfree") && slot?.active.sha256 != offer.sha256;
+    const repair = !revoked && code == offer.code && (!!pluginProblem(offer.id) || changed);
     const action = revoked ? (recovery ? "查看恢复版本" : "请到官方目录恢复") : code == 0 ? "查看并安装" : repair ? "重新安装" : code >= offer.code ? "已安装" :
       slot?.pinned ? "已固定版本" : "查看更新";
     const description = [offer.notes, Math.ceil(offer.size / 1024).toString() + " KB", describePermissions(offer.permissions)]
@@ -225,7 +271,8 @@ onUnload(() => {
   alive = false;
   sequence++;
   pasteToken++;
-  preview = null;
+  clearKey();
+  clearPreview();
   uni.$off(PLUGINS_CHANGED_EVENT, refreshState);
 });
 
@@ -278,7 +325,44 @@ function submitAddress(): void {
     void refreshCatalog(true);
   } else void review(url, null, "");
 }
-function clearPreview(): void { preview = null; reviewOpen.value = false; }
+function clearKey(): void {
+  keyOpen.value = false;
+  unlockCode.value = "";
+  keyError.value = "";
+  lockedOffer = null;
+  lockedFile = "";
+  lockedId = "";
+  lockedRevision = -1;
+}
+function onCodeInput(event: InputEvent): void { unlockCode.value = event.detail.value; keyError.value = ""; }
+function requestUnlock(row: Installed): void {
+  if (busy.value) return;
+  clearKey();
+  lockedId = row.id;
+  lockedRevision = pluginRevision();
+  keyTitle.value = "解锁 " + row.name;
+  keyOpen.value = true;
+}
+async function submitKey(): Promise<void> {
+  const code = unlockCode.value.trim();
+  if (busy.value || !code) return;
+  unlockCode.value = "";
+  if (lockedFile) { await review("", lockedOffer, lockedFile, code); return; }
+  busy.value = true;
+  try {
+    await unlockPlugin(lockedId, code, lockedRevision);
+    clearKey();
+    toast("插件已解锁");
+  } catch (e) { keyError.value = clean(e); }
+  finally { busy.value = false; refreshState(); }
+}
+function clearPreview(): void {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = 0;
+  preview = null;
+  previewCode = "";
+  reviewOpen.value = false;
+}
 function choose(offer: PluginOffer | null): void { if (offer != null) void review(offer.url, offer, ""); }
 async function openFile(): Promise<void> {
   if (busy.value) return;
@@ -287,49 +371,69 @@ async function openFile(): Promise<void> {
   try {
     const file = await pickJsFile();
     if (!file.ok) { if (file.message) toast(file.message); return; }
-    if (file.name && !/\.(qtplugin|json)$/i.test(file.name)) throw new Error("请选择 .qtplugin 或 .json 文件");
+    if (file.name && !/\.(qtplugin|json|js)$/i.test(file.name)) throw new Error("请选择 .qtplugin、.json 或 .js 文件");
     content = file.content;
   } catch (e) { toast(clean(e)); }
   finally { busy.value = false; }
   if (alive && content.length > 0) await review("", null, content);
 }
-async function review(url: string, offer: PluginOffer | null, content: string): Promise<void> {
+async function review(url: string, offer: PluginOffer | null, content: string, code: string = ""): Promise<void> {
   if (busy.value) return;
   busy.value = true;
   const loading = beginLoading("正在校验插件…", false);
   try {
     const file = content || await downloadPlugin(url);
-    const result = await previewPlugin(file, offer);
     if (!alive) return;
+    if (sealedPlugin(file) && !code) {
+      clearKey();
+      lockedFile = file;
+      lockedOffer = offer;
+      keyTitle.value = "解锁加密插件";
+      keyOpen.value = true;
+      return;
+    }
+    const result = await previewPlugin(file, offer, code);
+    if (!alive || (code && !keyOpen.value)) return;
+    clearKey();
     const version = result.file.version;
     const meta = version.manifest;
     const platform = meta.getString("platform") ?? "";
     const slot = pluginSlot(platform);
+    const format = meta.getString("format") ?? "";
     const domains = routeList(meta, "domains");
     const permissions = describePermissions(routeList(meta, "permissions"));
     reviewTitle.value = (meta.getString("name") ?? platform) + " · " + (meta.getString("versionName") ?? "");
     reviewDetails.value = [
       result.recoveryUrl ? "当前版本已撤销，将恢复为官方指定版本，并沿用之前的启用状态。" : "",
-      meta.getString("format") == "script" ? "官方签名已验证" : "声明式 HTTP 插件，仅匿名请求",
-      "平台 " + platform + " · " + routeObjects(meta, "lines").length.toString() + " 条线路",
+      format == "script" ? "官方签名已验证" : pluginKind(format) + " · 第三方插件，仅匿名请求",
+      version.encrypted ? "加密保存，重启后需要重新解锁" : "",
+      format == "lx" ? "请先安装对应平台，在“线路与数据”中调整优先级。支持 " + lineTargets(meta) :
+        "平台 " + platform + " · " + routeObjects(meta, "lines").length.toString() + " 条线路",
+      format == "lx" || format == "musicfree" ? "脚本在隔离环境运行，可向公网请求数据。请确认信任作者。" : "",
       permissions ? "权限 " + permissions : "", domains.length > 0 ? "域名 " + domains.join("、") : "",
       offer?.notes ?? "", slot != null && slot.pinned ? "已固定版本，本次手动安装后仍然固定。" : "",
       slot != null && !slot.enabled ? "此平台已停用，安装后可手动启用。" : ""
     ].filter(line => !!line).join("\n");
     reviewHash.value = "SHA-256  " + version.sha256;
     preview = result;
+    previewCode = code;
+    previewTimer = setTimeout(() => { clearPreview(); toast("预览已过期，请重新选择插件"); }, 600000);
     reviewOpen.value = true;
-  } catch (e) { toast(clean(e)); }
+  } catch (e) {
+    if (code && keyOpen.value) keyError.value = clean(e);
+    else toast(clean(e));
+  }
   finally { finishLoading(loading); busy.value = false; }
 }
 async function confirmInstall(): Promise<void> {
   const target = preview;
+  const code = previewCode;
   if (target == null || busy.value) return;
   busy.value = true;
   clearPreview();
   const loading = beginLoading("正在安装并检查插件…", false);
   try {
-    await installPlugin(target);
+    await installPlugin(target, code);
     toast("插件安装完成");
   } catch (e) { toast(clean(e)); }
   finally { finishLoading(loading); busy.value = false; refreshState(); }

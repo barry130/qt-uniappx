@@ -1,6 +1,6 @@
 /** Actual-source regressions for platform plugin commit/rollback, source-account CAS and
  * login navigation. All storage, network and native boundaries are in memory. */
-import { createHash } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -80,7 +80,7 @@ function diskFixture() {
   Object.assign(native, {
     isRunning: () => context != null, isHealthy: () => context != null,
     start: (_, cb) => {
-      context = vm.createContext({ setTimeout, clearTimeout, __qtHost:{ request:async url => {
+      context = vm.createContext({ setTimeout, clearTimeout, TextEncoder, TextDecoder, atob, btoa, performance, crypto:globalThis.crypto, __qtHost:{ request:async url => {
         requested.push(url); throw Error('no external requests in this test');
       } } });
       cb({ engine:'webview-v8', hostApiVersion:2, version:'test', probe:'2' }, null);
@@ -92,6 +92,7 @@ function diskFixture() {
   });
   modules['@/services/plugin-files'] = store;
   modules['@/services/plugin-host'] = load('services/plugin-host.uts', {});
+  modules['@/services/plugin-compat'] = load('services/plugin-compat.uts', {});
   modules['@/services/app-version'] = { getCurrentVersionCode:() => 312 };
   const engine = load('services/source-engine.uts', modules, { uni });
   modules['@/services/source-engine'] = engine;
@@ -405,6 +406,12 @@ function legacyOffer(d, platform, code = 1, fault = false) {
   assert.equal(route.noBorrow[0], id);
   r.orderLines(route, ['b','a',id], 'download', '320');
   const lines = r.routeLines(manifest, route, true);
+  const legacy = parseUtso(JSON.stringify({ platform:'wyy', auth:{ officialQualities:[{id:'standard',name:'标准'},{id:'exhigh',name:'极高'}] },
+    lines:[{ id:'official:wyy', requiresLogin:true, qualities:['standard','exhigh','128','320'] }] }));
+  const native = r.routeLines(legacy, route, true)[0];
+  assert.equal(native.qualities.join(','), 'standard,exhigh');
+  assert.equal(native.qualityLabels.join(' · '), '标准 · 极高');
+  assert.equal(legacy.lines[0].qualities.length, 4);
   assert.equal(r.prioritized(lines, route, 'download', '320')[0].id, 'b');
   assert.equal(r.prioritized(lines, route, 'play', '320')[0].id, 'a');
   const expected = d.store.pluginRevision();
@@ -438,6 +445,123 @@ function legacyOffer(d, platform, code = 1, fault = false) {
   assert.equal(JSON.stringify(d.reports).includes('music.example.org'), false);
   assert.equal(d.requested.length, 0);
   pass('actual mobile route editor, purpose-specific priority, anonymous HTTP and replay against the shipped host');
+}
+function seal(source) {
+  const key = randomBytes(32);
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.from('QuietMusic/qtplugin/A256GCM/v1'));
+  const file = Buffer.concat([nonce, cipher.update(source), cipher.final(), cipher.getAuthTag()]);
+  return { text:'QTENC1.' + file.toString('base64url'), code:'qt1_' + key.toString('base64url') };
+}
+{
+  const d = diskFixture();
+  const lx = [
+    '/** @name 线路示例 */',
+    'const {on,send,EVENT_NAMES} = globalThis.lx;',
+    'on(EVENT_NAMES.request, () => "https://media.example.org/test");',
+    'send(EVENT_NAMES.inited,{status:true,sources:{wy:{actions:["musicUrl"],qualitys:["320k"]}}});',
+  ].join('\n');
+  const preview = await d.catalog.previewPlugin(lx);
+  const meta = preview.file.version.manifest;
+  assert.equal(meta.format, 'lx');
+  await d.catalog.installPlugin(preview);
+  assert.equal(d.store.pluginReady(), false);
+  await d.install(1);
+  const sources = async () => JSON.parse(await d.engine.invokeSource('sourceRegistry', '[]')).sources;
+  assert.equal((await sources()).length, 1);
+  const m = d.store.pluginSlot('wyy').active.manifest;
+  const route = d.catalog.platformRoutes('wyy');
+  const lines = () => d.routes.routeLines(m, route, true);
+  const lineId = meta.lines[0].id;
+  assert.equal(lines().at(-1).id, lineId);
+  d.routes.orderLines(route, [lineId, 'a'], 'play', '320');
+  await d.catalog.savePlatformRoutes('wyy', route, d.store.pluginRevision());
+  const plan = async () => JSON.parse(await d.engine.invokeSource('routePreview',
+    JSON.stringify([{platform:'wyy', purpose:'play', quality:'320'}]))).lines;
+  assert.equal((await plan())[0].lineId, lineId);
+  await d.catalog.changePlugin(meta.id, 'disable', d.store.pluginRevision());
+  assert.equal(lines().some(line => line.id === lineId), false);
+  assert.equal((await plan())[0].lineId, 'a');
+  await d.catalog.changePlugin(meta.id, 'enable', d.store.pluginRevision());
+  assert.equal((await plan())[0].lineId, lineId);
+  pass('LX extends only its declared platform and follows route priority across disable and enable');
+}
+{
+  const d = diskFixture();
+  const script = '/*' + 'x'.repeat(24573) + '🎬*/\n' + [
+    'if (typeof window !== "undefined" || typeof __qtHost !== "undefined") throw new Error("host exposed");',
+    'module.exports = {platform:"独立演示",version:"1.0.1",author:"示例",',
+    'search(q){return {isEnd:true,data:[{id:"demo",title:q,artist:"样例",duration:25,extra:"custom-item"}]}},',
+    'getLyric(song){return {rawLrc:song.extra}},',
+    'getMediaSource(){return {url:"https://media.example.org/hidden-template"}}};',
+  ].join('\n');
+  const {text, code} = seal(script);
+  await assert.rejects(d.catalog.previewPlugin(text), /解锁/);
+  await assert.rejects(d.catalog.previewPlugin(text, null, seal('x').code), /解锁码/);
+  const preview = await d.catalog.previewPlugin(text, null, code);
+  assert.equal(preview.file.opened, '');
+  const meta = preview.file.version.manifest;
+  assert.equal(meta.format, 'musicfree');
+  const id = meta.id, source = meta.platform;
+  await d.catalog.installPlugin(preview, code);
+  const invoke = async (name, args) => JSON.parse(await d.engine.invokeSource(name, JSON.stringify([{source, ...args}])));
+  const track = (await invoke('search', {keyword:'搜索示例'})).list[0];
+  assert.equal(track.name, '搜索示例');
+  assert.equal((await invoke('lyric', {song:track})).lyric, 'custom-item');
+  const active = () => d.store.pluginSlot(id).active;
+  const change = action => d.catalog.changePlugin(id, action, d.store.pluginRevision());
+  const unlock = value => d.catalog.unlockPlugin(id, value, d.store.pluginRevision());
+  const file = '/app/source-plugins/' + active().sha256 + '.qtplugin';
+  assert.equal(d.files.get(file), text);
+  for (const value of d.files.values()) {
+    assert.ok(!value.includes(code));
+    assert.ok(!value.includes('hidden-template'));
+  }
+  const restarted = d.open();
+  await restarted.ensureLocalStateRestored();
+  assert.equal(restarted.pluginLocked(restarted.pluginSlot(id).active), true);
+  assert.equal(restarted.pluginReady(source), false);
+  await change('lock');
+  assert.equal(d.store.pluginReady(source), false);
+  assert.equal(JSON.parse(await d.engine.invokeSource('sourceRegistry', '[]')).sources.length, 0);
+  await assert.rejects(unlock('incorrect'), /解锁/);
+  assert.equal(d.store.pluginLocked(active()), true);
+  await unlock(code);
+  assert.equal(d.store.pluginReady(source), true);
+  await change('disable');
+  assert.equal(d.store.pluginLocked(active()), true);
+  await unlock(code);
+  assert.equal(d.store.pluginReady(source), true);
+  await d.catalog.installPlugin(await d.catalog.previewPlugin(script.replace('1.0.1', '1.0.2')));
+  await change('rollback');
+  assert.equal(d.store.pluginLocked(active()), true);
+  await unlock(code);
+  assert.equal((await invoke('search', {keyword:'回退'})).list[0].name, '回退');
+  await change('lock');
+  d.files.set(file, text + 'x');
+  await assert.rejects(unlock(code), /校验/);
+  assert.equal(d.requested.length, 0);
+  assert.equal(d.reports.length, 0);
+  pass('MusicFree isolated search, lyrics, split UTF-16 IPC, protected install, relock, restart, rollback and tamper rejection');
+}
+{
+  const d = diskFixture();
+  const manifest = { apiVersion:2, platform:'demo', id:'demo.test', name:'示例', format:'http', versionCode:1,
+    versionName:'1', systems:[1101], permissions:['network'], domains:['api.example.org'],
+    lines:[{id:'demo',name:'示例',qualities:['128'],request:{url:'https://api.example.org/private-template/{id}'}}] };
+  const {text, code} = seal(JSON.stringify(manifest));
+  await d.catalog.installPlugin(await d.catalog.previewPlugin(text, null, code), code);
+  assert.equal(d.store.pluginSlot('demo').active.manifest.lines.length, 1);
+  assert.ok(!d.files.get(statePath).includes('private-template'));
+  await d.catalog.changePlugin(manifest.id, 'lock', d.store.pluginRevision());
+  assert.equal(d.store.pluginSlot('demo').active.manifest.lines, undefined);
+  await d.catalog.unlockPlugin(manifest.id, code, d.store.pluginRevision());
+  assert.equal(d.store.pluginSlot('demo').active.manifest.lines.length, 1);
+  assert.ok(!d.files.get(statePath).includes('private-template'));
+  const fake = seal(d.text(1) + 'changed');
+  await assert.rejects(d.catalog.previewPlugin(fake.text, null, fake.code), /not signed/);
+  pass('protected HTTP templates stay out of state and encrypted official plugins still require a valid signature');
 }
 function authFixture() {
   const storage = new Map(), pending = [];

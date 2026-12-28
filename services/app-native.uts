@@ -388,49 +388,46 @@ export function applyLegacyInsets(): boolean {
  *  两级单位混用正是 2026-10-31 真机上 TabBar 跑到屏幕中部的直接原因：
  *  三键导航真实高度 158 设备像素，被当成 158 逻辑像素写进样式 = 592 设备像素，
  *  内容区 3168 → 2576，绝对定位的悬浮胶囊被顶到窗口中部。
- *  读不到就按 1:1 处理（宁可少让位，不要多算一个密度）。 */
-function devicePxToLogicalRatio(): number {
+ *  首帧窗口密度可能还不可读，优先用当前窗口密度，再尝试设备密度。 */
+function devicePxToLogicalRatio(): number | null {
   try {
     const ratio = uni.getWindowInfo().pixelRatio;
-    if (ratio != null && ratio > 0) return ratio;
+    if (Number.isFinite(ratio) && ratio > 0) return ratio;
   } catch (_) {
-    // 静默：读不到比例时走 1:1，不让换算失败把避让值算大
+    // 静默：Activity 尚未挂载时仍可查询设备密度。
   }
-  return 1;
+  try {
+    const ratio = uni.getDeviceInfo().devicePixelRatio;
+    return ratio != null && Number.isFinite(ratio) && ratio > 0 ? ratio : null;
+  } catch (_) {
+    return null;
+  }
 }
 
-/** 设备像素换算成逻辑像素，保留两位小数并保留正负号编码（正=需让位 / 负=系统已让位）。 */
-function devicePxToLogical(devicePx: number): number {
+/** 保留两位小数与原生读数的符号。密度未知时等待下一次刷新，避免把设备像素直接写入布局。 */
+function devicePxToLogical(devicePx: number): number | null {
   if (devicePx == 0) return 0;
-  const logical = Math.abs(devicePx) / devicePxToLogicalRatio();
+  const ratio = devicePxToLogicalRatio();
+  if (ratio == null) return null;
+  const logical = Math.abs(devicePx) / ratio;
   const rounded = Math.round(logical * 100) / 100;
   return devicePx > 0 ? rounded : -rounded;
 }
 
 /**
- * 异步读取底部系统导航避让高度（**逻辑像素**，原生侧设备像素已在此折算）。
- * 两个平台 uni.getWindowInfo().safeAreaInsets.bottom 都不报真值（2026-10-31
- * 真机反馈：安卓机悬浮 TabBar 压在三键导航上；鸿蒙同款），只有原生窗口信息
- * 可信。语义统一为「窗口自己让过位了吗」：
- *   - 鸿蒙读 window.getWindowAvoidArea，非沉浸式窗口下避让区自动回 0；
- *   - 安卓比对 DecorView 与内容根的 padding / 高度差，只在真 edge-to-edge
- *     时回导航栏高度（避免正常机型重复叠一次，见 app-android readBottomNavInset）；
- *   - iOS 由 safeAreaInsets 原生承担，不回调（见下）。
- * 结果回调给 App.uvue 写入 layout.safeBottomPx（applyQtNativeSafeBottom）。
- * 注意：**读不到结论时不要回调**（异常、iOS 等没有原生读数的平台）——调用方
- * 把「没回调」当作未知，继续用 uni 的 safeAreaInsets 兜底；回调一个 0 会被当成
- * 「系统已经让过位」的确定结论，反而把 iOS 的安全区让位关掉。
+ * 安卓和鸿蒙返回设备像素，换算后由 App.uvue 交给共享布局。
+ * 安卓保留完整栏高和原生内容根的避让标记，由布局扣除运行时窗口已让出的高度。
+ * 鸿蒙返回窗口合并避让区，iOS 直接使用 safeAreaInsets。
+ * 未知读数跳过本次更新，保留上次有效值或启动时的系统安全区。
  */
 export function readBottomNavInset(onResult: (px: number, navigationKeys: number) => void): void {
   // #ifdef APP-ANDROID || APP-HARMONY
   try {
     readBottomNavInsetNative((devicePx: number, navigationKeys: number) => {
-      // Android 新 Activity 尚未布局/inset 未分发时回 (0,-1)，这是未知而非无导航栏。
-      // 不能抹掉上一页已确认的避让，否则下一次有效回调又会把底栏抬起。
-      // #ifdef APP-ANDROID
+      // 两端都用 (0,-1) 表示尚未取得窗口读数。有效的零高度可直接生效。
       if (devicePx == 0 && navigationKeys < 0) return;
-      // #endif
       const logicalPx = devicePxToLogical(devicePx);
+      if (logicalPx == null) return;
       let keys = navigationKeys;
       // Harmony exposes a combined avoid area: retain the previous position for
       // button-height areas; small gesture indicators can use the lower gap.
@@ -447,11 +444,11 @@ export function readBottomNavInset(onResult: (px: number, navigationKeys: number
 }
 
 /**
- * 打开系统文件选择器选一个 .qtplugin 或 .json 文件，读回全文（音源插件「本地文件安装」用）。
+ * 打开系统文件选择器选一个 .qtplugin、.json 或 .js 文件，读回全文（音源插件「本地文件安装」用）。
  * Android 走 ACTION_OPEN_DOCUMENT + contentResolver（content URI 只有一次读
  * 权限，所以原生侧直接把内容读出来回传）；鸿蒙走 DocumentViewPicker 选文件 +
  * 临时 URI 读全文（2026-10-25 补齐，此前恒「不支持」导致鸿蒙装不了本地音源插件）；
- * iOS 使用 UIDocumentPicker，读取用户选择的 UTF-8 .qtplugin 或 .json 文件。
+ * iOS 使用 UIDocumentPicker，读取用户选择的 UTF-8 .qtplugin、.json 或 .js 文件。
  */
 export function pickJsFile(): Promise<PickFileResult> {
   // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS

@@ -754,8 +754,8 @@ fileprivate final class QtIOSDocumentPicker: NSObject, UIDocumentPickerDelegate,
                              "message": failed > 0 ? String(failed) + " 个文件未能导入" : ""])
                 return
             }
-            guard ["qtplugin", "json"].contains(first.pathExtension.lowercased()) else {
-                self.finish(["ok": false, "message": "请选择 .qtplugin 或 .json 插件文件"])
+            guard ["qtplugin", "json", "js"].contains(first.pathExtension.lowercased()) else {
+                self.finish(["ok": false, "message": "请选择 .qtplugin、.json 或 .js 插件文件"])
                 return
             }
             let accessing = first.startAccessingSecurityScopedResource()
