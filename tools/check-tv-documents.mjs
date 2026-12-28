@@ -301,7 +301,7 @@ cases['install-public-busy-success'] = async () => {
     await microtasksUntil(b, () => settled.length > 0, 'original transactional install completes service promise');
     assert.deepEqual(settled, ['installed']); assert.equal(b.byClass('qpis-content').length, 0); assert.equal(background, 0);
     const calls = b.nativeBoundary.calls;
-    assert.equal(calls.filter(call => call.name === 'signature').length, 2, 'verify download and verify published file on load');
+    assert.equal(calls.filter(call => call.name === 'signature').length, 3, 'verify at preview, before commit and at load');
     assert.equal(calls.filter(call => call.name === 'loadBundle' && call.code.includes('/*__QT_PLUGIN__')).length, 1);
     assert.deepEqual(calls.find(call => call.name === 'pluginCheck')?.args[0], { platform:'wyy' });
     const files = b.load('services/plugin-files.uts');
@@ -341,7 +341,7 @@ cases['install-public-failures-rollback'] = async () => {
       const calls = b.nativeBoundary.calls, signatures = calls.filter(call => call.name === 'signature');
       const loads = calls.filter(call => call.name === 'loadBundle' && call.code.includes('/*__QT_PLUGIN__'));
       assert.match(b.toastCalls.at(-1).title, /安装失败/);
-      assert.equal(signatures.length, ['download','unsigned'].includes(scenario) ? 0 : scenario === 'smoke' ? 2 : 1);
+      assert.equal(signatures.length, ['download','unsigned'].includes(scenario) ? 0 : scenario === 'smoke' ? 3 : scenario === 'write' ? 2 : 1);
       assert.equal(b.nativeBoundary.files.has('/owned-documents/download.tmp'), false, 'temporary payload cleaned up');
       if (scenario !== 'smoke') {
         assert.equal(loads.length, 0, scenario + ' blocks execution');

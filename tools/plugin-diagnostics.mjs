@@ -38,7 +38,7 @@ async function verifiedFiles(input, system) {
     parseJsonToUtso, setTimeout, clearTimeout, verifyPackSignature,
   });
   const { inspectPlugin, MAX_PLUGIN_BYTES } = loadService('services/plugin-files.uts', target, {
-    parseJsonToUtso, verifyOfficialSignature,
+    parseJsonToUtso, verifyOfficialSignature, nativeDataDir:() => '/diagnostics',
     pluginDigest(text, reply) {
       const hash = createHash('sha256').update(text).digest('hex');
       reply({ ok:true, value:hash + ':' + Buffer.byteLength(text) });
