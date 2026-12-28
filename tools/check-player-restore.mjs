@@ -215,7 +215,7 @@ await check('install retries only the failed current track once, never a prefetc
     native.isDlnaActive = () => false;
     native.resolveFail = noop;
     Object.assign(scenario.context, {
-      activePack: () => installed ? {} : null, activeMetaPack: () => ({}),
+      pluginReady: () => installed, PLUGIN_MISSING_EVENT: 'qt-source-plugin-missing',
       localFirstEnabled: () => false, sourcePolicyRevision: () => 1, preferredSource: () => null, preferredIdentity: () => "", pluginRevision: () => 1,
     });
     const player = new scenario.PlayerStore(); player.restore();
@@ -227,7 +227,7 @@ await check('install retries only the failed current track once, never a prefetc
     const revision = player.playbackRevision();
     receive(action == 'prefetch' ? 'qq:next-track' : 'qq:saved-track', 'load');
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(player.waitingForPlayPack(), action != 'prefetch');
+    assert.equal(player.waitingForPlugin(), action != 'prefetch');
     if (action != 'prefetch') {
       player.handlePlaybackError();
       assert.equal(player.playing, false);
@@ -236,8 +236,8 @@ await check('install retries only the failed current track once, never a prefetc
     if (action == 'pause') player.pause();
     if (action == 'switch') player.current = player.queue[1];
     installed = action != 'cancel';
-    player.retryAfterPackInstall(revision);
-    player.retryAfterPackInstall(revision);
+    player.retryAfterPluginInstall(revision);
+    player.retryAfterPluginInstall(revision);
     assert.deepEqual(calls, action == 'install' ? [['saved-track', 37.5]] : [], action);
     assert.equal(player.queue.length, 3);
   }

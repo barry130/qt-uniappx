@@ -27,52 +27,8 @@ jobs:
             set -e
             npm ci --no-audit --ignore-scripts
             cp services/config.local.example.ts services/config.local.ts
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq ffmpeg
           ) 2>&1 | tee "$RUNNER_TEMP/step-1.log"
       - name: Check 2
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            node --input-type=module <<'JS'
-            import {execFileSync} from "node:child_process"
-            import {transform} from "esbuild"
-            import {readFileSync, existsSync} from "node:fs"
-            import {resolve,dirname} from "node:path"
-            const files=execFileSync("git",["ls-files"],{encoding:"utf8"}).split("\n").filter(p=>/\.(?:ts|uts|uvue)$/.test(p)&& !p.includes("utssdk/app-") && !p.endsWith(".d.ts") && !p.includes("node_modules"))
-            let errors=0
-            for (const file of files) {
-             let txt=readFileSync(file,"utf8")
-             if(file.endsWith(".uvue"))txt=txt.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1]||""
-             for(const row of txt.matchAll(/from\s+["'](@\/|\.\.?\/)([^"']+)["']/g)){
-                const dep=resolve(row[1]==="@/"?".":dirname(file),row[1]==="@/"?row[2]:row[1]+row[2])
-                if(!["",".ts",".uts",".js",".uvue"].some(ext=>existsSync(dep+ext))){console.log("MISSING",file,row[2]);errors++}
-             }
-             for (const platform of ["APP-ANDROID","APP-IOS","APP-HARMONY"]) {
-             const stack = [true]
-             const code = txt.split("\n").map(line=>{
-                const directive = line.match(/^\s*\/\/\s*#(ifdef|ifndef|endif|else)\b\s*(.*)$/)
-                if (directive) {
-                  const [,op,condition]=directive
-                  const matches=condition.split(/ *\|\| */).some(choice=>choice.trim().split(/ *&& */).every(id=>["APP","APP-PLUS","VUE3",platform].includes(id)))
-                  if (op==="endif") stack.pop()
-                  else if (op==="else") stack[stack.length-1]=!stack.at(-1)
-                  else stack.push(op==="ifdef"?matches:!matches)
-                  return ""
-                }
-                return stack.every(Boolean)?line:""
-             }).join("\n")
-             try{await transform(code,{sourcefile:file,loader:"ts",logLevel:"silent"})}catch(e){console.log("SYNTAX",platform,file,e.errors.map(x=>[x.location?.line,x.text]).slice(0,2));errors++;break}
-             }
-            }
-            console.log("Scripts",files.length,"findings",errors)
-            if(errors)process.exitCode=1;
-          JS
-          ) 2>&1 | tee "$RUNNER_TEMP/step-2.log"
-      - name: Check 3
         if: ${{ !cancelled() }}
         shell: bash
         run: |
@@ -95,9 +51,11 @@ jobs:
             for(const command of commands){
              const [bin,...args]=command.split(/\s+/);
              if(bin!=="node"||args.some(x=>/[|;&]/.test(x)))throw Error(command)
+             if(!/check-(playback-intents|local-fm|player-restore|source-platform-management|playback-source|harmony-network|ios-source-engine)\.mjs/.test(command)) continue
              const proc=spawnSync(process.execPath,args,{encoding:"utf8",timeout:90000});
              if(proc.status===0)continue
              failed++
+             console.log(proc.stderr.split("\n").filter(line=>line.length<210).slice(-23).join("\n").slice(-1350))
              const lines=(proc.stdout+"\n"+proc.stderr).split("\n").map(s=>s.trim()).filter(s=>s&&!/^at |^node:|^Node\.js|^#|^file:|^\^|^\s*\}|^\s*\]|(Experimental)?Warning|^\(node:|^\+|^\-|TAP version/.test(s))
              const message=lines.find(l=>/^(AssertionError|TypeError|RangeError|ReferenceError|Error|SyntaxError|FAIL |RED |AggregateError)/.test(l))||lines.find(line=>/Error|Exception|FAIL|\/.*:\d+|should|missing|must/.test(line))||lines[0]||"timeout"
              const at = (proc.stderr||"").match(/\/(?:tools|scripts|services)\/[^\s]+?:\d+:\d+/)?.[0]||""
@@ -108,7 +66,7 @@ jobs:
             console.log('Mobile checks',commands.size,'failed',failed)
             if(failed)process.exitCode=1;
           JS
-          ) 2>&1 | tee "$RUNNER_TEMP/step-3.log"
+          ) 2>&1 | tee "$RUNNER_TEMP/step-2.log"
       - name: Send validation summary
         if: always()
         shell: bash

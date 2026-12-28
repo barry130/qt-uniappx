@@ -95,12 +95,16 @@ await check("actual source and quality belong to the playing URL, including a pr
   assert.equal(host.api.playbackInfoOf(current, "eco", oldUrl).size, 800000);
   assert.equal(host.api.playbackInfoOf(current, "eco", "https://audio.invalid/preflight").quality, "full");
 });
-await check("old packages retain the resolved quality after a preference change and emit metadata without size", async () => {
+await check("the plugin's resolved quality survives preference changes and missing size", async () => {
   const host = serviceHost(), current = song("a"), target = song("b", "package_b");
   await host.api.sourceRegistry();
   host.preferences.set("package_a:a", target); host.qualityTable.set("package_b", "eco");
-  host.reply(() => ({ url: "https://audio.invalid/old-package", actualQuality: "", size: 0, line: null, stalled: false }));
+  host.reply(() => ({ url: "https://audio.invalid/chosen", actualQuality: "", resolvedQuality: "eco", size: 0,
+    line: { platform: target.platform, lineId: "one", targetSong: target, kind: "cross" }, stalled: false }));
   const url = await host.api.playUrl(current, "full");
+  assert.equal(host.engineCalls[0][0].id, current.id);
+  assert.equal(host.engineCalls[0][2], "play");
+  assert.equal(host.engineCalls[0][3].platform, target.platform);
   host.qualityTable.set("package_b", "full");
   assert.equal(host.api.playbackInfoOf(current, "full", url).quality, "eco", "settings must not relabel audio already resolved");
   assert.ok(host.uni.events.some(([name]) => name === host.MusicApi.PLAY_SOURCE_EVENT));

@@ -63,12 +63,12 @@ await check('quality result after a new selection never writes quality or starts
   let revision = 1;
   let qualityRequests = 0;
   const a = song('a'), b = song('b', 'qq');
-  const player = { current: a, queue: [a, b], playbackRevision: () => revision, effQualityOf: () => '320', resolvedUrlOf: () => '',
+  const player = { current: a, queue: [a, b], playbackRevision: () => revision, playbackChoice: () => null, effQualityOf: () => '320', resolvedUrlOf: () => '',
     setSourceQuality: (...args) => events.push(args), play: (...args) => events.push(args) };
   const code = between(page, 'let qualityRequestSeq', '\nfunction onDiscTap()');
   const { switchQuality, onPlaybackQualityPicked } = load(code, ['switchQuality', 'onPlaybackQualityPicked'], {
     player, nextTick, sourceRegistry: { sourceQualities: () => [{ id: 'flac', name: 'flac' }], has: () => true },
-    musicApi: { playUrl: () => { qualityRequests++; return d.promise; }, playConfigEpoch: () => 1, playSourceOf: value => value,
+    musicApi: { resolveForPurpose: () => { qualityRequests++; return d.promise; }, playConfigEpoch: () => 1, playSourceOf: value => value,
       playbackInfoOf: value => ({ source: value, quality: '320', size: 0 }) },
     playbackInfo: { get value() { return { source: player.current }; } },
     playbackRequestedQuality: { value: '320' },
@@ -78,7 +78,7 @@ await check('quality result after a new selection never writes quality or starts
   switchQuality(); await nextTick(); onPlaybackQualityPicked('flac');
   assert.equal(qualityRequests, 1);
   player.current = b; revision++;
-  d.resolve('https://audio.invalid/a.flac'); await drain(); assert.equal(events.length, 0); assert.equal(a.url, undefined);
+  d.resolve({ url:'https://audio.invalid/a.flac' }); await drain(); assert.equal(events.length, 0); assert.equal(a.url, undefined);
 });
 await check('failure advances in single-repeat mode and does not seek/resume the failed item', () => {
   const events = [], { PlayerStore } = load(playerClass, ['PlayerStore'], { useDislikesStore: () => ({ hasRules: () => false }), audioPlayer: { resume: () => events.push('resume') } });
