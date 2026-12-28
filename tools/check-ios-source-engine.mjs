@@ -373,7 +373,7 @@ await check('ESM 语法错误在顶层执行前拒绝，旧数据入口可用', 
 });
 
 const plugin = (versionCode) => serviceJSON.parse(JSON.stringify({
-  format: 'http', apiVersion: 2, platform: 'demo', id: 'demo.radio', name: '示例电台🎵',
+  format: 'http', apiVersion: 2, platform: 'demo', id: 'demo.radio', name: '示例电台🎵' + versionCode,
   versionCode, versionName: String(versionCode), systems: [1102], domains: ['music.example.org'],
   permissions: ['network'], lines: [], data: { search: { url: 'https://music.example.org/search?q={keyword}', path: 'results' } },
 }));
@@ -396,7 +396,7 @@ await check('插件宿主换代后只保留当前版本，非法模块无法替�
     assert.equal(registry.ok, true, registry.error);
     const sources = JSON.parse(registry.value).sources;
     assert.equal(sources.length, 1);
-    assert.equal(sources[0].versionCode, code);
+    assert.equal(sources[0].name, '示例电台🎵' + code);
   }
   const [invalid] = await env.request('loadBundle', 'export const invalid = ;');
   assert.equal(invalid.ok, false);

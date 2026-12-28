@@ -148,7 +148,7 @@ await check('lyrics prefer embedded over cached online words, suppress mixed tra
   const ensure=between(src,'  private async ensureLyric(', '  /** ensureLyric 的实际取词步骤');
   const lyricKey=between(src,'  private lyricKeyOf(', '  // ==================== 引擎调用');
   const preferred=between(src,'function enabledPreferredSource(', '/**');
-  const ctx=vm.createContext({pluginRevision:()=>1,readSongEmbedded:async()=>embedded,readLyricDisk:()=>'',writeLyricDisk:noop,qtDiag:noop,LYRIC_EMPTY_TTL_MS:60000,preferredSource:()=>null,...sourcePolicyFixture(context.uni)});
+  const ctx=vm.createContext({explicitDataOrder:()=>false,pluginRevision:()=>1,readSongEmbedded:async()=>embedded,readLyricDisk:()=>'',writeLyricDisk:noop,qtDiag:noop,LYRIC_EMPTY_TTL_MS:60000,preferredSource:()=>null,...sourcePolicyFixture(context.uni)});
   vm.runInContext(compile(preferred+'\nclass Music {\n'+methods+cacheMethods+ensure+lyricKey+'\n}\nglobalThis.Music=Music;'),ctx);
   const api=Object.assign(new ctx.Music(),{activeLyricTargets:new Map(),lyricCache:new Json(),lyricAsked:new Map(),lyricInflight:new Map(),pickedLyricOf:()=>null,fetchLyricFor:async function(_s,k){fetches++;this.lyricCache.set(k,'online');}});
   const key=api.lyricKeyOf(song('a'));

@@ -1,6 +1,7 @@
 // Agreed seams: complete compiled aggregate parse/save/read APIs and MusicApi
 // aggregate methods. Only device storage and native/HTTP/package I/O are owned.
 // Offline checks do not claim real accounts, network, bundles or native builds.
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { read, load, host } from './check-source-auth-session.mjs';
@@ -36,8 +37,8 @@ function musicRuntime({ legacy = false, installed = true, initial = '', result =
   const merge = actual('services/aggregate-merge.ts', ['mergeAggregateSongs'], {});
   const { MusicApi } = actual('services/music-api.ts', ['MusicApi'], {
     uni: b.uni, ...b.api, ...merge, invokeSource,
-    ensureLocalStateRestored: async () => { state.restoreCalls++; },
-    activeMetaPack: () => { state.packageReads++; return installed ? { id: 'owned-meta', kind: 'meta', versionCode: 1 } : null; },
+    ...pluginFixture(() => { state.packageReads++; return installed ? { versionCode: 1 } : null; },
+      async () => { state.restoreCalls++; }),
     apiRequest: forbiddenHttp, resolveUrl: value => value,
     qtDiag: () => {}, logErrV: () => {}, logWarn: () => {}, isLoggedIn: () => false,
   });

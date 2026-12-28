@@ -100,7 +100,7 @@ await check("the plugin's resolved quality survives preference changes and missi
   await host.api.sourceRegistry();
   host.preferences.set("package_a:a", target); host.qualityTable.set("package_b", "eco");
   host.reply(() => ({ url: "https://audio.invalid/chosen", actualQuality: "", resolvedQuality: "eco", size: 0,
-    line: { platform: target.platform, lineId: "one", targetSong: target, kind: "cross" }, stalled: false }));
+    line: { name: "测试", id: "cross:package_b", platform: target.platform, lineId: "one", targetSong: target, kind: "cross" }, stalled: false }));
   const url = await host.api.playUrl(current, "full");
   assert.equal(host.engineCalls[0][0].id, current.id);
   assert.equal(host.engineCalls[0][2], "play");

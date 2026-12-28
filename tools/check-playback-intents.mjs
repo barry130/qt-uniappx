@@ -68,14 +68,15 @@ await check('quality result after a new selection never writes quality or starts
   const code = between(page, 'let qualityRequestSeq', '\nfunction onDiscTap()');
   const { switchQuality, onPlaybackQualityPicked } = load(code, ['switchQuality', 'onPlaybackQualityPicked'], {
     player, nextTick, sourceRegistry: { sourceQualities: () => [{ id: 'flac', name: 'flac' }], has: () => true },
-    musicApi: { resolveForPurpose: () => { qualityRequests++; return d.promise; }, playConfigEpoch: () => 1, playSourceOf: value => value,
+    playbackLines: { value: [] }, playbackSelectedLine: { value: '' },
+    musicApi: { routeOptions: async () => [], playbackLineId: () => '', resolveForPurpose: () => { qualityRequests++; return d.promise; }, playConfigEpoch: () => 1, playSourceOf: value => value,
       playbackInfoOf: value => ({ source: value, quality: '320', size: 0 }) },
     playbackInfo: { get value() { return { source: player.current }; } },
     playbackRequestedQuality: { value: '320' },
     pageAlive: true, pageVisible: { value: true }, playingLocalFile: { value: false }, playingPodcast: { value: false },
     playbackSourceSection: { value: '' }, playbackSourceOpen: { value: false }, beginLoading: () => 1, finishLoading: noop,
   });
-  switchQuality(); await nextTick(); onPlaybackQualityPicked('flac');
+  switchQuality(); await drain(); onPlaybackQualityPicked('flac');
   assert.equal(qualityRequests, 1);
   player.current = b; revision++;
   d.resolve({ url:'https://audio.invalid/a.flac' }); await drain(); assert.equal(events.length, 0); assert.equal(a.url, undefined);
