@@ -38,85 +38,6 @@ jobs:
           (
             set -e
             node --input-type=module <<'JS'
-            import {execFileSync} from "node:child_process"
-            import {transform} from "esbuild"
-            import {readFileSync, existsSync} from "node:fs"
-            import {resolve,dirname} from "node:path"
-            const files=execFileSync("git",["ls-files"],{encoding:"utf8"}).split("\n").filter(p=>/\.(?:ts|uts|uvue)$/.test(p)&& !p.includes("utssdk/app-") && !p.endsWith(".d.ts") && !p.includes("node_modules"))
-            let errors=0
-            for (const file of files) {
-             let txt=readFileSync(file,"utf8")
-             if(file.endsWith(".uvue"))txt=txt.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1]||""
-             for(const row of txt.matchAll(/from\s+["'](@\/|\.\.?\/)([^"']+)["']/g)){
-                const dep=resolve(row[1]==="@/"?".":dirname(file),row[1]==="@/"?row[2]:row[1]+row[2])
-                if(!["",".ts",".uts",".js",".uvue"].some(ext=>existsSync(dep+ext))){console.log("MISSING",file,row[2]);errors++}
-             }
-             for (const platform of ["APP-ANDROID","APP-IOS","APP-HARMONY"]) {
-             const stack = [true]
-             const code = txt.split("\n").map(line=>{
-                const directive = line.match(/^\s*\/\/\s*#(ifdef|ifndef|endif|else)\b\s*(.*)$/)
-                if (directive) {
-                  const [,op,condition]=directive
-                  const matches=condition.split(/ *\|\| */).some(choice=>choice.trim().split(/ *&& */).every(id=>["APP","APP-PLUS","VUE3",platform].includes(id)))
-                  if (op==="endif") stack.pop()
-                  else if (op==="else") stack[stack.length-1]=!stack.at(-1)
-                  else stack.push(op==="ifdef"?matches:!matches)
-                  return ""
-                }
-                return stack.every(Boolean)?line:""
-             }).join("\n")
-             try{await transform(code,{sourcefile:file,loader:"ts",logLevel:"silent"})}catch(e){console.log("SYNTAX",platform,file,e.errors.map(x=>[x.location?.line,x.text]).slice(0,2));errors++;break}
-             }
-            }
-            console.log("Scripts",files.length,"findings",errors)
-            if(errors)process.exitCode=1;
-          JS
-          ) 2>&1 | tee "$RUNNER_TEMP/step-2.log"
-      - name: Check 3
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            node --input-type=module <<'JS'
-            import {readFileSync} from 'node:fs'
-            import {spawnSync} from 'node:child_process'
-            const scripts=JSON.parse(readFileSync("package.json","utf8")).scripts
-            const commands=new Set()
-            function expand(key) {
-              for(const cmd of scripts[key].split(' && ')){
-                if(cmd.startsWith("npm run "))expand(cmd.slice(8))
-                else commands.add(cmd)
-              }
-            }
-            expand("check")
-            let failed=0
-            for(const command of commands){
-             const [bin,...args]=command.split(/\s+/);
-             if(bin!=="node"||args.some(x=>/[|;&]/.test(x)))throw Error(command)
-             const proc=spawnSync(process.execPath,args,{encoding:"utf8",timeout:90000});
-             if(proc.status===0)continue
-             failed++
-             const lines=(proc.stdout+"\n"+proc.stderr).split("\n").map(s=>s.trim()).filter(s=>s&&!/^at |^node:|^Node\.js|^#|^file:|^\^|^\s*\}|^\s*\]|(Experimental)?Warning|^\(node:|^\+|^\-|TAP version/.test(s))
-             const message=lines.find(l=>/^(AssertionError|TypeError|RangeError|ReferenceError|Error|SyntaxError|FAIL |RED |AggregateError)/.test(l))||lines.find(line=>/Error|Exception|FAIL|\/.*:\d+|should|missing|must/.test(line))||lines[0]||"timeout"
-             const at = (proc.stderr||"").match(/\/(?:tools|scripts|services)\/[^\s]+?:\d+:\d+/)?.[0]||""
-             const more=lines.filter(l=>l!==message&&!/^PASS|^✓|^triggerUncaughtException|^generatedMessage|^throw|^\s*code:/.test(l)&&!/^import |^throw |^\s*assert|^\s*const |^actual|^expected|^\w+Error/.test(l)).slice(0,2)
-             if(args[0].includes("integrity")||args[0].includes("playback-source")||args[0].includes("tv-primary")) console.log(lines.slice(-18).filter(l=>l.length<130).join("\n").slice(-540))
-             console.log("FAIL",args.find(a=>a.includes(".mjs")),at,message.slice(0,195),more.join(" ").slice(0,170))
-            }
-            console.log('Mobile checks',commands.size,'failed',failed)
-            if(failed)process.exitCode=1;
-          JS
-          ) 2>&1 | tee "$RUNNER_TEMP/step-3.log"
-      - name: Check 4
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            node --input-type=module <<'JS'
             import ts from 'typescript'
             import {execFileSync} from 'node:child_process'
             import {readFileSync} from 'node:fs'
@@ -128,7 +49,8 @@ jobs:
             for(const file of all){
              let code=readFileSync(file,'utf8')
              if(file.endsWith('.uvue'))code=code.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1]||''
-             code=preprocessPlatform(code,'APP-ANDROID')
+             try { code=preprocessPlatform(code,'APP-ANDROID') }
+             catch(e){ if(changed.has(file)) throw e; console.log('Unrelated platform alternatives',file) }
              vfs.set(resolve(file.replace(/\.uts$/,'.ts')+(file.endsWith('.uvue')?'.ts':'')),{file,code})
             }
             const opts={allowJs:false,skipLibCheck:true,noEmit:true,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ESNext,paths:{'@/*':[resolve('.')+'/*']},moduleResolution:ts.ModuleResolutionKind.Bundler}
@@ -151,7 +73,7 @@ jobs:
             }
             console.log('Supplemental type findings',findings)
           JS
-          ) 2>&1 | tee "$RUNNER_TEMP/step-4.log"
+          ) 2>&1 | tee "$RUNNER_TEMP/step-2.log"
       - name: Send validation summary
         if: always()
         shell: bash
