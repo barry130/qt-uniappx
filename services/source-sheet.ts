@@ -11,7 +11,7 @@ import { useSourceRegistryStore } from "@/stores/source-registry";
 
 export const SOURCE_SHEET_TITLE_SWITCH = "切换音源";
 export const SOURCE_SHEET_TITLE_DEFAULT = "默认音源";
-const NO_PACK_TIP = "请先在 设置→音源包管理 安装数据包";
+const NO_PLUGIN_TIP = "请先在 设置→插件中心 安装平台插件";
 
 /** Ask only: individual callers retain their existing post-selection behavior. */
 export function showSourceSheet(title?: string): Promise<string> {
@@ -19,7 +19,7 @@ export function showSourceSheet(title?: string): Promise<string> {
   const store = useSourceStore();
   const list = registry.sourceIds();
   if (list.length == 0) {
-    qtShowToast({ title: NO_PACK_TIP, icon: "none" });
+    qtShowToast({ title: NO_PLUGIN_TIP, icon: "none" });
     return Promise.resolve("");
   }
   const names: string[] = [];

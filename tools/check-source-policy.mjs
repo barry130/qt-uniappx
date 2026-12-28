@@ -1,5 +1,6 @@
 // Real preference, engine service and Android resolver code; storage/native I/O
 // are owned adapters. This does not replace HBuilderX compilation or device QA.
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -124,7 +125,7 @@ function engine(legacy = false) {
       state.context = vm.createContext({ __qtHost: {
         request: async url => { state.requests.push(url); return { statusCode: 200, body: {} }; },
       } });
-      cb({ engine: "webview-v8", version: "fixture", hostApiVersion: 1, probe: "2" }, null);
+      cb({ engine: "webview-v8", version: "fixture", hostApiVersion: 2, probe: "2" }, null);
     },
     stop(cb) { state.running = false; cb({ ok: true, error: "" }); },
     isRunning: () => state.running, isHealthy: () => state.running,
@@ -136,11 +137,9 @@ function engine(legacy = false) {
       state.context.__qtEntries = state.legacy ? {} : { setSourcePolicy() {} };
       cb({ ok: true, error: "" });
     },
-    loadPlayBundle(_text, cb) { cb({ ok:true, error:"" }); },
     invoke(name, args, _timeout, cb) {
       state.calls.push({ name, args: JSON.parse(args) });
-      if (name === "bundleInfo") return finish(cb, { name: "meta-bundle", hostApiVersion: 1, sourcePolicyVersion: state.legacy ? 0 : 1 });
-      if (name === "installPlayPack") return finish(cb, { ok:true });
+      if (name === "pluginInfo") return finish(cb, { name: "meta-bundle", hostApiVersion: 2, sourcePolicyVersion: state.legacy ? 0 : 1 });
       if (name === "charts") {
         const request = () => state.context.__qtHost.request("https://fixture.invalid/charts").then(
           () => finish(cb, { list:[] }), error => cb({ ok:false, error:error.message, value:"" }));
@@ -163,38 +162,30 @@ function engine(legacy = false) {
       throw Error("unexpected entry: " + name);
     },
   };
-  const header = module("services/source-pack-header.uts", {}, prefs.uni);
   const imports = {
     "@/services/source-policy": prefs.api,
-    "@/services/source-pack-header": header,
+    "@/services/plugin-host": pluginFixture(),
+    "@/services/http": { parseJsonToUtso: utsJSON.parse },
     "@/uni_modules/qt-js-engine": native,
     "@/services/logger": Object.fromEntries(["logErr", "logErrV", "logInfo", "logWarn", "logWarnV"].map(key => [key, () => {}])),
-    "@/services/source-bundle-fs": {
-      activePack: () => state.play ?? null, activeMetaPack: () => ({ id: "meta-fixture", kind: "meta", versionCode: 1, updatedAt: 1 }),
-      ensureLocalStateRestored: async () => {},
-      readPackArtifact: async (id, file) => file === 'chain.json' ? '' : '/*__QT_PACK__{"kind":"meta","id":"meta-fixture","versionCode":1}*/\n//fixture',
-      ARTIFACT_CHAIN: "chain.json", ARTIFACT_PLAY: "play-bundle.js", ARTIFACT_META: "meta-bundle.js", PACK_KIND_META: "meta",
-    },
+    "@/services/plugin-files": pluginFixture(),
   };
   return { ...prefs, state, svc: module("services/source-engine.uts", imports, prefs.uni), finish };
 }
-await check("home read interrupted by play-pack policy reapplication retries once only for unchanged settings", async () => {
+await check("home read interrupted by temporary dispatch suspension retries once only for unchanged settings", async () => {
   for (const changed of [false, true]) {
     const { api, svc, state, finish } = engine();
     await svc.ensureDataEngine();
     state.deferCharts = true;
     const result = svc.invokeSource('charts', '[{"source":"kw"}]');
     await drain();
-    state.play = { id:'play-fixture', versionCode:1, updatedAt:1 };
-    state.holdPolicy = true;
-    const ready = svc.ensurePlayPackLoaded();
-    await drain(); await drain();
-    assert.equal(typeof state.held, 'function');
-    await state.resumeCharts(); await drain();
+    // Suspend the real HTTP boundary without replacing the installed plugin.
+    state.context.__qtSourcePolicySuspended = true;
+    const blocked = state.resumeCharts();
     assert.equal(state.requests.length, 0);
     if (changed) api.saveSourcePolicy({ version:1, enabled:[], order:[] });
-    finish(state.held, { ok:true, playSupported:true });
-    assert.equal(await ready, true);
+    state.context.__qtSourcePolicySuspended = false;
+    await blocked;
     if (changed) await assert.rejects(result);
     else await result;
     assert.equal(state.requests.length, changed ? 0 : 1);
@@ -205,7 +196,7 @@ await check("engine applies saved preferences before auth replay and blocks disa
   const { api, svc, state } = engine();
   api.saveSourcePolicy({ version: 1, enabled: ["kw"], order: ["kw"] });
   let authSawPolicy = false;
-  svc.setMetaAuthHook(() => { authSawPolicy = state.calls.some(call => call.name === "setSourcePolicy"); });
+  svc.setMetaAuthHook(async () => { authSawPolicy = state.calls.some(call => call.name === "setSourcePolicy"); });
   assert.equal(await svc.ensureDataEngine(), true);
   assert.equal(authSawPolicy, true);
   await assert.rejects(svc.invokeSource("search", '[{"source":"wyy"}]'), /已关闭/);
@@ -217,19 +208,13 @@ await check("engine applies saved preferences before auth replay and blocks disa
   assert.equal(catalog.sources.length, 2);
   assert.equal(state.requests.length, 1);
 });
-await check("legacy metadata defaults to all platforms enabled; custom preferences never block its native HTTP path", async () => {
+await check("reject a legacy host without dispatching any HTTP request or resetting preferences", async () => {
   const { api, svc, state } = engine(true);
-  await svc.invokeSource("search", '[{"source":"wyy"}]');
-  assert.equal(state.requests.length, 1);
   api.saveSourcePolicy({ version: 1, enabled: ["wyy"], order: ["wyy"] });
-  // 包不支持平台总开关：即使存了自定义偏好也按「默认全部开启」放行，不再抛升级错误。
-  await svc.invokeSource("search", '[{"source":"wyy"}]');
-  await svc.invokeSource("search", '[{"source":"kw"}]');
-  await state.context.__qtHost.request("https://fixture.invalid/late");
-  assert.equal(state.requests.length, 4);
-  assert.equal(api.sourceEnabled("wyy"), true);
-  assert.equal(api.sourceEnabled("kw"), true);
-  assert.equal(JSON.parse(await svc.invokeSource("sourceRegistry", "[]")).sources.length, 2);
+  assert.equal(await svc.ensureDataEngine(), false);
+  await assert.rejects(svc.invokeSource("search", '[{"source":"kw"}]'), /协议不兼容/);
+  assert.equal(state.requests.length, 0);
+  assert.equal(api.sourceEnabled("kw"), false);
 });
 await check("old policy acknowledgement after same-package engine reload cannot overwrite new capability state", async () => {
   const { api, svc, state, finish } = engine();

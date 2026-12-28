@@ -1,6 +1,7 @@
 // Agreed seam: run the complete UVue page script and real source-auth service.
 // Only engine, native filesystem/storage, time and Vue host boundaries are synthetic.
 // This does not compile Vapor or authenticate against any real third-party account.
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -100,7 +101,7 @@ export function qrFixture({ holdInjection = false } = {}) {
     const d = deferred(); requests.push({ name, args: JSON.parse(args)[0], ...d }); return d.promise;
   };
   const service = load(read('services/source-auth.ts'), serviceNames, {
-    uni: b.uni, invokeSource, setMetaAuthHook: noop,
+    uni: b.uni, invokeSource, setMetaAuthHook: noop, ...pluginFixture(),
   });
   const player = { savedPlaylists: [] };
   const sync = load(read('services/source-playlist-sync.ts'), syncNames, { ...service, usePlayerStore: () => player });

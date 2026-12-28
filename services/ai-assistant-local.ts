@@ -115,7 +115,7 @@ const INPUT_HISTORY_MAX = 6;
 const MIN_NAME_MATCH_LEN = 2;
 
 /** 候选为空时的固定文案：说清「为什么没有歌」和「下一步能做什么」 */
-const EMPTY_CANDIDATE_REPLY = "这次没搜到合适的歌，换个歌手、风格或场景再说一遍，或先装音源包试试。";
+const EMPTY_CANDIDATE_REPLY = "这次没搜到合适的歌，换个歌手、风格或场景再说一遍，或先装平台插件试试。";
 
 /** 候选都在但一首都没选出来时（全是重复/都被过滤）的文案：同样要给下一步动作 */
 const NO_PICK_REPLY = "这次没挑出能放的歌，换个说法或换个歌手名再试一次。";

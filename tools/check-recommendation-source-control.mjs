@@ -36,7 +36,7 @@ export function controlFixture({ kind = 'daily' } = {}) {
     readSourceAuthTogglesFor: () => ({ useMeta: env.state.useMeta, usePlay: env.state.usePlay }),
     canShowServerRecommend: () => false,
     canUseServerRecommend: () => false,
-    SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed', SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: 'qt-source-policy-changed', SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
+    SOURCE_AUTH_CHANGED_EVENT: 'qt-source-auth-changed', PLUGINS_CHANGED_EVENT: 'qt-source-plugins-changed', SOURCE_POLICY_CHANGED_EVENT: 'qt-source-policy-changed', SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
     qtActionSheetState: sheet.qtActionSheetState, qtActionSheetCancel: sheet.qtActionSheetCancel,
     qtShowActionSheet: options => { shown.push(plain(options)); return sheet.qtShowActionSheet(options); },
     qtShowToast: options => toasts.push(options),
@@ -62,7 +62,7 @@ async function dailyPageFixture() {
     'load', 'generate', 'result', 'loading', 'errorText', 'progressText', 'songs', 'disposeRecommendationPage',
   ], {
     ...host.timers, ...core.choice, ...core.service, ...core.auth, ref, computed, watch: noop, uni: core.uni,
-    SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed', SOURCE_POLICY_CHANGED_EVENT: core.policy.SOURCE_POLICY_CHANGED_EVENT, SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
+    PLUGINS_CHANGED_EVENT: 'qt-source-plugins-changed', SOURCE_POLICY_CHANGED_EVENT: core.policy.SOURCE_POLICY_CHANGED_EVENT, SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed',
     onMounted: fn => hooks.mounted.push(fn), onBeforeUnmount: fn => hooks.dispose.push(fn), onUnmounted: fn => hooks.dispose.push(fn), onUnload: fn => hooks.dispose.push(fn),
     usePlayerStore: () => ({ history: [], likedSongs: [], localPlaylists: [], savedPlaylists: [], pickerPlaylists: () => [], play: noop, playSingle: noop }),
     useThemeStore: () => ({ skin: {} }), useQtLayout: () => layout, qtContentWidth: () => 360,

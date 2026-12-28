@@ -125,7 +125,7 @@ function registryHost(host = serviceHost()) {
   const state = { order: ["new_service", "package_b", "package_a"], catalogs: [], fetch: () => Promise.reject(Error("old package")) };
   const context = { ...host.context, musicApi: host.api, reactive: Vue.reactive,
     ensureDataEngine: async () => true, sourceMetaRevision: () => "fixture-meta", sourceMetaCurrent: revision => revision === "fixture-meta",
-    SOURCE_PACKS_CHANGED_EVENT: "pack-change", SOURCE_POLICY_CHANGED_EVENT: "policy-change", SOURCE_AUTH_CHANGED_EVENT: "auth-change",
+    PLUGINS_CHANGED_EVENT: "pack-change", SOURCE_POLICY_CHANGED_EVENT: "policy-change", SOURCE_AUTH_CHANGED_EVENT: "auth-change",
     orderedSourceIds: ids => state.order.filter(id => ids.includes(id) && host.enabled.has(id)),
     reconcileSourcePolicyCatalog: ids => { state.catalogs.push(Array.from(ids)); return false; },
     clearQualityProfiles: () => host.profiles.clear(),

@@ -1,0 +1,311 @@
+<template>
+  <view class="pr-wrap">
+    <view class="pr-header">
+      <QtButton label="取消" variant="ghost" size="sm" @click="cancel" />
+      <text class="pr-heading" :style="heading">{{ name }}</text>
+      <QtButton :label="saving ? '保存中' : '保存'" size="sm" :disabled="saving" @click="save" />
+    </view>
+    <scroll-view class="pr-scroll" :class="layout.isTv ? 'qt-tv-scroll' : ''" direction="vertical" data-qt-tv-id="plugin:routes" :show-scrollbar="false">
+      <view class="pr-content" :class="layout.isWide ? 'pr-wide' : ''">
+        <view class="pr-row">
+          <QtOption v-for="item in sections" :key="item.id" class="pr-gap" kind="chip" :selected="section == item.id" :label="item.name" :data-qt-tv-id="'plugin:section:' + item.id" @select="section = item.id" />
+        </view>
+        <view v-if="section == 'own'">
+          <QtCard class="pr-card" title="播放线路顺序" description="从上到下尝试。用途与音质同时匹配的顺序优先，其次是音质、用途、默认顺序。启停和授权对所有用途生效。">
+            <view class="pr-row">
+              <QtOption v-for="item in routePurposes" :key="'p' + item.id" class="pr-gap" kind="chip" :label="item.name" :selected="purpose == item.id" @select="purpose = item.id" />
+            </view>
+            <view class="pr-row">
+              <QtOption v-for="item in qualities" :key="'q' + item" class="pr-gap" kind="chip" :label="item || '全部音质'" :selected="quality == item" @select="quality = item" />
+            </view>
+            <QtButton label="清除此组合的排序" size="sm" variant="ghost" @click="resetOrder" />
+          </QtCard>
+          <QtCard v-for="(line, index) in lines" :key="line.id" class="pr-card" :title="line.name" :description="line.qualities.join(' · ') + (line.requiresLogin ? ' · 需登录' : '')">
+            <view class="pr-row">
+              <QtButton class="pr-gap" label="上移" size="sm" variant="outline" :disabled="index == 0" @click="moveLine(index, -1)" />
+              <QtButton class="pr-gap" label="下移" size="sm" variant="outline" :disabled="index == lines.length - 1" @click="moveLine(index, 1)" />
+              <QtButton v-if="line.custom" class="pr-gap" label="编辑" size="sm" variant="ghost" @click="editLine(line.id)" />
+              <QtButton v-if="line.custom" class="pr-gap" label="删除" size="sm" variant="ghost" @click="removeLine(line.id)" />
+            </view>
+            <view v-for="setting in lineSettings(line)" :key="setting.id" class="pr-toggle">
+              <text class="pr-flex" :style="body">{{ setting.name }}</text>
+              <QtSwitch :data-qt-tv-id="'plugin:' + line.id + ':' + setting.id" :model-value="!contains(setting.id, line.id)" @change="toggle(setting.id, line.id)" />
+            </view>
+          </QtCard>
+          <QtButton label="添加 HTTP 线路" variant="secondary" @click="editLine('')" />
+        </view>
+        <view v-if="section == 'fallback'">
+          <QtCard class="pr-card" title="选线策略">
+            <QtOption v-for="item in routeStrategies" :key="item.id" :label="item.name" :selected="strategy == item.id" kind="row" @select="chooseStrategy(item.id)" />
+          </QtCard>
+          <QtCard v-if="platform != 'bili'" class="pr-card" title="同录音匹配" description="允许其他平台搜索本平台的同一录音。播放借用还需要该线路开启借用权限。">
+            <view class="pr-toggle">
+              <text class="pr-flex" :style="body">允许其他平台匹配</text>
+              <QtSwitch :model-value="matchEnabled" @change="toggleMatch" />
+            </view>
+          </QtCard>
+        </view>
+        <view v-if="section == 'data'">
+          <QtCard class="pr-card" title="数据功能" description="控制此插件可提供的数据。关闭账号服务会停止注入当前平台的登录信息。">
+            <view v-for="feature in features" :key="feature.id" class="pr-toggle">
+              <text class="pr-flex" :style="body">{{ feature.name }}</text>
+              <QtSwitch :model-value="!contains('disabledData', feature.id)" @change="toggle('disabledData', feature.id)" />
+            </view>
+            <view class="pr-toggle">
+              <text class="pr-flex" :style="body">参与聚合搜索和推荐</text>
+              <QtSwitch :model-value="aggregate" @change="toggleAggregate" />
+            </view>
+          </QtCard>
+        </view>
+        <QtCard v-for="group in ruleGroups" :key="group.kind" class="pr-card" :title="group.label" :description="group.hint">
+          <text v-if="group.rows.length == 0" :style="muted">请先安装提供相应功能的插件。</text>
+          <view v-for="(row, i) in group.rows" :key="row.id" class="pr-entry">
+            <QtOption :label="row.name" :description="row.issue" :disabled="!row.selected && row.issue.length > 0" :selected="row.selected" :data-qt-tv-id="'plugin:' + group.kind + ':' + row.id" @select="selectRule(group.kind, row)" />
+            <view v-if="row.selected" class="pr-row">
+              <QtButton class="pr-gap" label="上移" size="sm" variant="outline" :disabled="i == 0" @click="moveRule(group.kind, i, -1)" />
+              <QtButton class="pr-gap" label="下移" size="sm" variant="outline" :disabled="i + 1 >= group.count" @click="moveRule(group.kind, i, 1)" />
+            </view>
+          </view>
+        </QtCard>
+        <QtCard class="pr-card pr-bottom" title="当前配置">
+          <text class="pr-note" :style="muted">保存后按所选用途和音质查看实际可用顺序，已关闭或缺少登录的线路会自动跳过。</text>
+          <QtButton label="查看已生效的线路" variant="outline" size="sm" @click="previewOrder" />
+          <QtButton label="恢复默认设置，保留自定义线路" size="sm" variant="ghost" @click="reset" />
+        </QtCard>
+      </view>
+    </scroll-view>
+    <QtSheet v-model:visible="editing" :title="draft.id ? '编辑 HTTP 线路' : '添加 HTTP 线路'" subtitle="使用匿名 HTTPS 接口。仅发送模板列出的歌曲字段，自定义线路仅保存在此设备。" scroll-id="plugin:http">
+      <text class="pr-note" :style="body">线路名称</text>
+      <input class="pr-field" :style="inputStyle" :value="draft.name" :maxlength="128" placeholder="例如 我的高音质线路" data-qt-tv-id="plugin:http:name" @input="inputName" />
+      <view class="pr-row">
+        <QtOption v-for="method in methods" :key="method" class="pr-gap" kind="chip" :label="method" :selected="draft.method == method" @select="draft.method = method" />
+      </view>
+      <text class="pr-note" :style="body">接口地址</text>
+      <input class="pr-field" :style="inputStyle" :value="draft.url" :maxlength="4096" :placeholder="sampleUrl" data-qt-tv-id="plugin:http:url" @input="inputUrl" />
+      <text class="pr-note" :style="muted">{{ variables }}</text>
+      <view v-if="draft.method == 'POST'">
+        <text class="pr-note" :style="body">请求参数（JSON 对象，可选）</text>
+        <input class="pr-field" :style="inputStyle" :value="draft.body" :maxlength="4096" :placeholder="sampleBody" data-qt-tv-id="plugin:http:body" @input="inputBody" />
+      </view>
+      <text class="pr-note" :style="body">播放地址字段（响应为纯地址时留空）</text>
+      <input class="pr-field" :style="inputStyle" :value="draft.path" :maxlength="200" placeholder="data.url" data-qt-tv-id="plugin:http:path" @input="inputPath" />
+      <text class="pr-note" :style="body">支持的音质</text>
+      <view class="pr-row">
+        <QtOption v-for="key in routeQualities" :key="key" class="pr-gap" kind="chip" :label="key" :selected="draft.qualities.includes(key)" @select="toggleQuality(key)" />
+      </view>
+      <text class="pr-note" :style="body">音质映射（JSON 对象，可选）</text>
+      <input class="pr-field" :style="inputStyle" :value="draft.qualityMap" :maxlength="2048" :placeholder="sampleMap" data-qt-tv-id="plugin:http:map" @input="inputMap" />
+      <text v-if="formError" class="pr-note" :style="'color:' + theme.skin.danger + ';' + qtFontDual(24, 13) + qtTvSongLineStyle(13)">{{ formError }}</text>
+      <template #footer>
+        <QtButton label="确认线路" :disabled="checking" @click="applyLine" />
+      </template>
+    </QtSheet>
+  </view>
+</template>
+<script setup lang="ts">
+import { ref, computed, onMounted } from "vue";
+import QtCard from "@/uni_modules/qt-ui/components/qt-card/qt-card.uvue";
+import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
+import QtOption from "@/uni_modules/qt-ui/components/qt-option/qt-option.uvue";
+import QtSwitch from "@/uni_modules/qt-ui/components/qt-switch/qt-switch.uvue";
+import QtSheet from "@/uni_modules/qt-ui/components/qt-sheet/qt-sheet.uvue";
+import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
+import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
+import { qtFontDual } from "@/uni_modules/qt-ui/stores/font-scale";
+import { qtTvSongLineStyle } from "@/uni_modules/qt-ui/composables/qt-song-row-metrics";
+import { qtConfirm } from "@/services/confirm";
+import { qtShowToast } from "@/services/toast";
+import { parseJsonToUtso } from "@/services/http";
+import { invokeSource, validatePluginConfig } from "@/services/source-engine";
+import { defaultFallback, platformRoutes, savePlatformRoutes } from "@/services/plugin-catalog";
+import { pluginRevision, pluginSlot } from "@/services/plugin-files";
+import type { HttpDraft, LineItem, RuleItem, RouteItem } from "@/services/plugin-routes";
+import { routeFeatures, routeQualities, routePurposes, routeStrategies, routeList, routeObjects, routeLines, prioritized,
+  orderLines, withValue, moved, ruleChoices, updateRules, supportsData, httpDraft, removeHttpLine, applyHttpLine } from "@/services/plugin-routes";
+
+const props = defineProps<{ platform: string }>();
+const emit = defineEmits<{ close: []; saved: [] }>();
+const theme = useThemeStore();
+const layout = useQtLayout();
+const heading = computed((): string => "color:" + theme.skin.text + ";" + qtFontDual(29, 16) + qtTvSongLineStyle(16));
+const body = computed((): string => "color:" + theme.skin.text + ";" + qtFontDual(26, 14) + qtTvSongLineStyle(14));
+const muted = computed((): string => "color:" + theme.skin.textMuted + ";" + qtFontDual(24, 13) + qtTvSongLineStyle(13));
+const inputStyle = computed((): string => "background-color:" + theme.skin.surfaceInset + ";color:" + theme.skin.text + ";" +
+  qtFontDual(26, 14) + (layout.isTv ? "height:56px;" : ""));
+const platform = props.platform;
+const manifest = pluginSlot(platform)?.active.manifest ?? new UTSJSONObject();
+const name = (manifest.getString("name") ?? platform) + " · 插件设置";
+const version = pluginRevision();
+const sections: RouteItem[] = [{ id: "own", name: "本平台线路" }, { id: "fallback", name: "借用与换源" }, { id: "data", name: "数据源" }];
+const features = routeFeatures.filter(item => supportsData(manifest, item.id));
+const defaults = ref<UTSJSONObject[]>([]);
+const section = ref("own");
+const purpose = ref("");
+const quality = ref("");
+const saving = ref(false);
+const editing = ref(false);
+const checking = ref(false);
+const formError = ref("");
+const draft = ref<HttpDraft>(httpDraft(null));
+const methods = ["GET", "POST"];
+const sampleUrl = "https://music.example.org/play?id={id}&q={quality}";
+const sampleBody = '{"song":"{id}","level":"{quality}"}';
+const sampleMap = '{"320":"high","flac":"lossless"}';
+const variables = "可用字段 {platform} {id} {musicId} {name} {singer} {album} {interval} {isrc} {version} {quality}";
+let route = platformRoutes(platform);
+const original = JSON.stringify(route);
+const tick = ref(0);
+function changed(): void { tick.value++; }
+function contains(field: string, id: string): boolean { void tick.value; return routeList(route, field).includes(id); }
+const strategy = computed((): string => { void tick.value; return route.getString("strategy") ?? "original"; });
+const aggregate = computed((): boolean => { void tick.value; return route.get("hideAggregate") !== true; });
+const matchEnabled = computed((): boolean => { void tick.value; return route.get("allowMatch") !== false; });
+const lines = computed((): LineItem[] => {
+  void tick.value;
+  return prioritized(routeLines(manifest, route, true), route, purpose.value, quality.value);
+});
+const qualities = computed((): string[] => {
+  const all = [""].concat(routeQualities);
+  for (const item of lines.value) for (const id of item.qualities) if (!all.includes(id)) all.push(id);
+  return all;
+});
+type RuleGroup = { kind: string; label: string; hint: string; rows: RuleItem[]; count: number };
+function group(kind: string, label: string, hint: string): RuleGroup {
+  const rows = ruleChoices(platform, route, kind, defaults.value);
+  return { kind, label, hint, rows, count: rows.filter(row => row.selected).length };
+}
+const ruleGroups = computed((): RuleGroup[] => {
+  void tick.value;
+  if (section.value == "data") {
+    return [group("lyric", "歌词来源", "依次查找同录音的歌词。取消全部选项可停止自动获取。"),
+      group("cover", "封面来源", "按顺序补全封面。手动选择和本地文件优先。")];
+  }
+  const result: RuleGroup[] = [];
+  if (section.value == "fallback") {
+    if (platform != "bili") result.push(group("fallback", "允许借用的线路", "只借用已选的线路。关闭全部选项后只尝试本平台。"));
+    if (strategy.value == "custom") result.push(group("customOrder", "混合优先级", "只尝试下方已选线路，按顺序逐条解析。"));
+  }
+  return result;
+});
+onMounted(async () => {
+  try { defaults.value = await defaultFallback(platform); }
+  catch (_) { qtShowToast({ title: "默认借用列表暂时无法读取", icon: "none" }); }
+});
+function lineSettings(line: LineItem): RouteItem[] {
+  const options: RouteItem[] = [{ id: "disabled", name: "启用线路" }];
+  if (platform != "bili" && line.borrow) options.push({ id: "noBorrow", name: "允许其他平台借用" });
+  if (line.download) options.push({ id: "noDownload", name: "允许下载" });
+  return options;
+}
+function toggle(field: string, id: string): void {
+  route.set(field, withValue(routeList(route, field), id, !contains(field, id)));
+  changed();
+}
+function toggleMatch(value: boolean): void { route.set("allowMatch", value); changed(); }
+function toggleAggregate(value: boolean): void { route.set("hideAggregate", !value); changed(); }
+function chooseStrategy(value: string): void { route.set("strategy", value); changed(); }
+function moveLine(i: number, delta: number): void {
+  orderLines(route, moved(lines.value.map(item => item.id), i, delta), purpose.value, quality.value);
+  changed();
+}
+function resetOrder(): void { orderLines(route, [], purpose.value, quality.value); changed(); }
+function selected(kind: string): string[] {
+  return ruleChoices(platform, route, kind, defaults.value).filter(row => row.selected).map(row => row.id);
+}
+function selectRule(kind: string, row: RuleItem): void {
+  updateRules(route, platform, kind, withValue(selected(kind), row.id, !row.selected));
+  changed();
+}
+function moveRule(kind: string, index: number, delta: number): void {
+  updateRules(route, platform, kind, moved(selected(kind), index, delta));
+  changed();
+}
+function editLine(id: string): void {
+  draft.value = httpDraft(routeObjects(route, "customLines").find(row => row.getString("id") == id) ?? null);
+  formError.value = "";
+  editing.value = true;
+}
+function inputName(event: InputEvent): void { draft.value.name = event.detail.value; }
+function inputUrl(event: InputEvent): void { draft.value.url = event.detail.value; }
+function inputBody(event: InputEvent): void { draft.value.body = event.detail.value; }
+function inputMap(event: InputEvent): void { draft.value.qualityMap = event.detail.value; }
+function inputPath(event: InputEvent): void { draft.value.path = event.detail.value; }
+function toggleQuality(key: string): void {
+  draft.value.qualities = withValue(draft.value.qualities, key, !draft.value.qualities.includes(key));
+}
+async function removeLine(id: string): Promise<void> {
+  if (!await qtConfirm({ title: "移除此线路？", content: "保存设置后生效。", confirmText: "移除" })) return;
+  removeHttpLine(route, platform, id);
+  changed();
+}
+function message(e: any): string { return String(e).replace(/^Error:\s*/, "").replace(/https?:\/\/\S+/gi, "[地址]").slice(0, 140); }
+async function applyLine(): Promise<void> {
+  if (checking.value) return;
+  checking.value = true;
+  const snapshot = JSON.stringify(route);
+  const input = JSON.stringify(draft.value);
+  try {
+    const next = parseJsonToUtso(snapshot);
+    applyHttpLine(next, draft.value);
+    await validatePluginConfig(manifest, next);
+    if (!editing.value || JSON.stringify(route) != snapshot || input != JSON.stringify(draft.value)) return;
+    route = next;
+    changed();
+    editing.value = false;
+  } catch (e) { formError.value = message(e); }
+  finally { checking.value = false; }
+}
+async function reset(): Promise<void> {
+  if (!await qtConfirm({ title: "恢复默认顺序和数据设置？", content: "自定义线路会保留，并默认关闭向其他平台借用。保存后生效。" })) return;
+  const custom = routeObjects(route, "customLines");
+  route = new UTSJSONObject();
+  route.set("customLines", custom);
+  route.set("noBorrow", custom.map(item => item.getString("id") ?? ""));
+  changed();
+}
+async function previewOrder(): Promise<void> {
+  const args = new UTSJSONObject();
+  args.set("platform", platform);
+  args.set("quality", quality.value || "320");
+  args.set("purpose", purpose.value || "play");
+  let description = "";
+  try {
+    const raw = await invokeSource("routePreview", JSON.stringify([args]));
+    const tasks = routeObjects(parseJsonToUtso(raw), "lines");
+    description = tasks.map(item => (item.getString("platform") ?? "") + " · " + (item.getString("lineId") ?? "") +
+      " · " + (item.getString("quality") ?? "")).join("\n");
+  } catch (_) { description = "请确认当前平台已启用。"; }
+  await qtConfirm({ title: "已生效的选线顺序", content: description || "此组合没有可用线路", showCancel: false });
+}
+async function cancel(): Promise<void> {
+  if (saving.value) return;
+  if (JSON.stringify(route) != original && !await qtConfirm({ title: "放弃未保存的设置？", confirmText: "放弃" })) return;
+  emit("close");
+}
+async function save(): Promise<void> {
+  if (saving.value) return;
+  saving.value = true;
+  try {
+    await savePlatformRoutes(platform, route, version);
+    emit("saved");
+  } catch (e) { qtShowToast({ title: message(e), icon: "none" }); }
+  finally { saving.value = false; }
+}
+</script>
+<style>
+.pr-wrap { flex: 1; min-height: 0; }
+.pr-scroll { flex: 1; min-height: 0; }
+.pr-content { padding: 16rpx 24rpx 120rpx; }
+.pr-wide { padding: 8px 24px 72px; }
+.pr-header { flex-direction: row; align-items: center; padding: 12rpx 20rpx; }
+.pr-heading { flex: 1; text-align: center; font-weight: 600; }
+.pr-row { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.pr-gap { margin-right: 12rpx; margin-bottom: 12rpx; }
+.pr-card { margin-bottom: 24rpx; }
+.pr-entry { margin-bottom: 8rpx; }
+.pr-toggle { flex-direction: row; align-items: center; min-height: 88rpx; padding: 10rpx 0; }
+.pr-flex { flex: 1; margin-right: 20rpx; }
+.pr-bottom { margin-top: 20rpx; }
+.pr-field { height: 90rpx; min-height: 42px; border-radius: 12rpx; padding: 0 20rpx; margin-bottom: 14rpx; }
+.pr-note { margin-top: 10rpx; margin-bottom: 14rpx; }
+</style>

@@ -43,7 +43,7 @@ function fixture({ holdInjection = false, nativeSupported } = {}) {
   const registryApi = load(read('stores/source-registry.ts'), ['useSourceRegistryStore'], {
     ...b.vue, uni: b.uni, reactive: (value) => value, ...source, ...quality, ...network, ...service, musicApi,
     ensureDataEngine: async () => true, sourceMetaRevision: () => 'fixture-meta', sourceMetaCurrent: revision => revision === 'fixture-meta',
-    SOURCE_PACKS_CHANGED_EVENT: 'fixture-source-packs-changed',
+    PLUGINS_CHANGED_EVENT: 'fixture-source-packs-changed',
     usePlayerStore: () => ({ quality: '320' }), useDownloadsStore: () => ({ downloadQuality: '320' }),
   });
   const helpers = load(read('services/source-web-login.ts'), names('services/source-web-login.ts'));

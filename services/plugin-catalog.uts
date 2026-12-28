@@ -201,8 +201,15 @@ async function publish(next: PluginState, file: CheckedPlugin | null, checkId: s
   let error = "";
   try {
     if (!(await ensureDataEngine())) throw new Error(lastEngineError());
-    if (checkId && pluginProblem(checkId)) throw new Error(pluginProblem(checkId));
-    if (file != null) report(file.version, true);
+    const target = checkId.length > 0 ? pluginSlot(checkId, next) : null;
+    if (target != null && target.enabled) {
+      if (pluginProblem(checkId).length > 0) throw new Error(pluginProblem(checkId));
+      const args = new UTSJSONObject();
+      args.set("platform", target.active.manifest.getString("platform"));
+      const verified = parseJsonToUtso(await invokeSource("pluginCheck", JSON.stringify([args]), 5000));
+      if (verified.get("ok") != true) throw new Error("插件自检失败");
+      if (verified.get("deferred") != true) report(target.active, true);
+    }
   } catch (e) {
     if (file != null) report(file.version, false);
     old.revision = pluginRevision();
@@ -255,7 +262,7 @@ export function changePlugin(id: string, action: string, expected: number): Prom
     else if (action == "pin" || action == "unpin") slot.pinned = action == "pin";
     else if (action == "uninstall") next.plugins = next.plugins.filter(item => item.active.manifest.getString("id") != id);
     else throw new Error("未知插件操作");
-    await publish(next, null, slot.enabled && action != "uninstall" ? id : "");
+    await publish(next, null, slot.enabled && (action == "enable" || action == "rollback") ? id : "");
   });
 }
 

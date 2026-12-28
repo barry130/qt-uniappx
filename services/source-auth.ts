@@ -1,17 +1,17 @@
 /**
- * 音源账号登录（v9 数据包契约）：凭据的持久真源（uni storage）+「数据/播放
- * 两面是否使用登录态」**按源独立**的开关 + 向数据包引擎的懒注入 + 登录动作
+ * 音源账号登录（v9 平台插件契约）：凭据的持久真源（uni storage）+「数据/播放
+ * 两面是否使用登录态」**按源独立**的开关 + 向平台插件引擎的懒注入 + 登录动作
  * 门面 + 凭据轮换/后台保活。与 qt-pc/src/lib/source-auth.ts + source-scripts
  * 的 auth 门面同语义（v2 迁移：per-source 开关、extras 副键、refreshAll-
  * SourceAccounts 三件套一并对齐）。
  *
- * 职责边界（与数据包内 auth-store 分工）：
+ * 职责边界（与平台插件内 auth-store 分工）：
  * - 这里是**持久层**：Cookie 与用户信息只存本机 uni storage（不进任何网络
- *   上报），卸载重装数据包、重启应用都不丢；数据包内只有引擎内存工作副本，
+ *   上报），卸载重装平台插件、重启应用都不丢；平台插件内只有引擎内存工作副本，
  *   引擎每次（重）装 meta（冷启动预热/换包/引擎重建，全部经 loadMetaIntoEngine）
  *   都从零开始，所以注入必须跟着「meta 装载成功」重放（setMetaAuthHook 钩子）。
  * - 「是否使用登录态」体现在**灌不灌**：某源的某面开关关闭 = 只 clear 该源
- *   该面的凭据（数据包收到的是「这个源的这类请求一律匿名」），别的源不受
+ *   该面的凭据（平台插件收到的是「这个源的这类请求一律匿名」），别的源不受
  *   牵连——关一个源的播放登录态不再连带收回其他源的官方档位。
  *
  * 开关解析链（生效值 = readSourceAuthTogglesFor）：
@@ -31,6 +31,7 @@
 import { parseJsonToUtso } from "./http";
 import { invokeSource, setMetaAuthHook } from "./source-engine";
 import { sourceEnabled, sourcePolicyRevision } from "./source-policy";
+import { pluginAllowsAccount, pluginRevision } from "./plugin-files";
 
 // ---------- 键与事件 ----------
 
@@ -75,7 +76,7 @@ const moduleLoadAtMs = Date.now();
 /** 登录态生效面：meta = 数据接口（搜索/歌单/歌词），play = 取链（在线播放） */
 export type SourceAuthScope = "meta" | "play";
 
-/** 已登录用户信息（数据包 authUser/authQrPoll 下发的 user 字段，宿主只做展示） */
+/** 已登录用户信息（平台插件 authUser/authQrPoll 下发的 user 字段，宿主只做展示） */
 export type SourceAuthUser = {
   id: string;
   nickname: string;
@@ -144,13 +145,13 @@ export async function authDailyCheckIn(source: string, cookie: string, current: 
   const result = await authInvoke("authDailyCheckIn", args, current);
   const status = result.get("status");
   const message = result.get("message");
-  if ((status != "claimed" && status != "unavailable") || typeof message != "string") throw new Error("签到返回格式异常，请更新音源包后重试");
+  if ((status != "claimed" && status != "unavailable") || typeof message != "string") throw new Error("签到返回格式异常，请更新平台插件后重试");
   return { status: status.toString(), message: message };
 }
 
 // ---------- 小工具 ----------
 
-/** 源 id 形状校验：数据包下发的源 id 都是短标识（wyy/bili 这类），脏数据直接丢 */
+/** 源 id 形状校验：平台插件下发的源 id 都是短标识（wyy/bili 这类），脏数据直接丢 */
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 
 /** 上限：留余量防止脏数据把存储撑爆 */
@@ -178,7 +179,20 @@ function invalidateMetaAuthorization(source: string): void {
 export function sourceAuthRevision(source: string): number {
   return accountRevisions.get(source) ?? 0;
 }
+// Only a definitive authUser response invalidates a session. Keep stored accounts for re-login.
+const expiredSources = new Set<string>();
+export function sourceAccountExpired(source: string): boolean { return expiredSources.has(source); }
+export function canUseSourceAccount(source: string): boolean {
+  return sourceEnabled(source) && pluginAllowsAccount(source) && !sourceAccountExpired(source);
+}
+export async function markSourceAccountExpired(source: string, account: SourceAuthAccount, revision: number): Promise<void> {
+  if (!sourceAuthAccountMatches(source, account, revision)) return;
+  invalidateSourceAuth(source);
+  expiredSources.add(source);
+  await applySourceAuthForSource(source);
+}
 function invalidateSourceAuth(source: string): void {
+  expiredSources.delete(source);
   accountRevisions.set(source, sourceAuthRevision(source) + 1);
   metaAccountSnapshots.delete(source);
   metaAppliedAuth.delete(source);
@@ -202,7 +216,7 @@ export function readSourceMetaAuthIdentity(source: string): SourceMetaAuthIdenti
   for (let i = 0; i < entries.length; i++) {
     if (entries[i].source == source) { account = entries[i].account; break; }
   }
-  if (account == null) return null;
+  if (account == null || sourceAccountExpired(source)) return null;
   let snapshot = metaAccountSnapshots.get(source);
   if (snapshot == null || !sourceAuthAccountMatches(source, snapshot.account, snapshot.revision)) {
     accountSessionSequence++;
@@ -258,7 +272,7 @@ function nowIso(): string {
   return d.toISOString();
 }
 
-/** 数据包下发的 user 对象 → 展示模型；nickname 缺失按「不是有效用户」返回 null */
+/** 平台插件下发的 user 对象 → 展示模型；nickname 缺失按「不是有效用户」返回 null */
 function normalizeUser(raw: UTSJSONObject | null): SourceAuthUser | null {
   if (raw == null) return null;
   const nickname = raw.get("nickname");
@@ -550,7 +564,7 @@ export function sourcePlayLoginActive(source: string): boolean {
 
 /**
  * 该源登录账号的会员档（v11：官方档位按账号等级展示——VIP 展示到 VIP 级
- * 档位，SVIP 展示到 SVIP 级）。判定读账号记录里数据包 authUser/authQrPoll
+ * 档位，SVIP 展示到 SVIP 级）。判定读账号记录里平台插件 authUser/authQrPoll
  * 下发的 vipLabel（wyy：黑胶VIP/黑胶SVIP）。
  * 返回 null = 档位未知（没登录/记录里没有会员信息）——调用方按「不过滤」
  * 处理（多展示不隐藏，官方接口拿不到的档会降档/试听回落，功能不坏）。
@@ -568,17 +582,17 @@ export function sourceVipTierOf(source: string): string | null {
   return null;
 }
 
-// ---------- 引擎门面（v9 数据包入口） ----------
+// ---------- 引擎门面（v9 平台插件入口） ----------
 
-/** 数据包缺入口（旧包）与「引擎未就绪」「接口执行失败」区分开：只有前者换成「该更新包了」 */
+/** 平台插件缺入口（旧包）与「引擎未就绪」「接口执行失败」区分开：只有前者换成「该更新包了」 */
 function isMissingEntryError(message: string): boolean {
   return message.indexOf("缺少") >= 0 || message.indexOf("入口不存在") >= 0;
 }
 
 function packOutdatedV9(entry: string): Error {
-  if (entry == "authDailyCheckIn") return new Error("数据包版本过旧：缺少 authDailyCheckIn 入口，需要 META_REVISION 22 及以上，请到音源包管理更新后重试");
+  if (entry == "authDailyCheckIn") return new Error("平台插件版本过旧：缺少 authDailyCheckIn 入口，请到插件中心更新后重试");
   return new Error(
-    "数据包版本过旧：缺少 " + entry + " 入口（需要 2026.10.24.1 / META_REVISION 9 及以上的数据包），请到「设置 → 音源包管理」更新后重试",
+    "平台插件版本过旧：缺少 " + entry + " 入口，请到「设置 → 插件中心」更新后重试",
   );
 }
 
@@ -602,7 +616,7 @@ export async function authQrCreate(source: string): Promise<SourceQrSession> {
   const key = r.get("key");
   const image = r.get("image");
   if (key == null || key.toString().length == 0 || image == null || image.toString().indexOf("data:image/png;base64,") != 0) {
-    throw new Error("数据包返回的二维码会话不合法");
+    throw new Error("平台插件返回的二维码会话不合法");
   }
   const expires = r.get("expiresInSec");
   const expiresNum = expires == null ? 180 : parseInt(expires.toString());
@@ -663,7 +677,7 @@ export async function authSendSms(source: string, phone: string): Promise<Source
   const r = await authInvoke("authSendSms", args);
   const key = r.get("key");
   if (key == null || key.toString().length == 0) {
-    throw new Error("数据包未返回短信挑战，请稍后重试");
+    throw new Error("平台插件未返回短信挑战，请稍后重试");
   }
   const msg = r.get("message");
   return { key: key.toString(), message: msg == null ? "" : msg.toString() };
@@ -676,7 +690,7 @@ function parseLoginResult(r: UTSJSONObject): SourceAuthLogin {
   const refreshToken = credential != null ? credential.get("refresh_token") : null;
   const user = normalizeUser(r.get("user") as UTSJSONObject | null);
   if (cookie == null || cookie.toString().length == 0 || user == null) {
-    throw new Error("登录失败：数据包应答缺凭据");
+    throw new Error("登录失败：平台插件应答缺凭据");
   }
   return { cookie: cookie.toString(), user: user, refreshToken: refreshToken == null ? "" : refreshToken.toString() };
 }
@@ -719,6 +733,7 @@ export async function authCheckUser(
   }
   const r = await authInvoke("authUser", args);
   const ok = r.get("ok");
+  if (ok !== true && ok !== false && ok !== "true" && ok !== "false") throw new Error("账号校验结果不完整");
   const user = normalizeUser(r.get("user") as UTSJSONObject | null);
   const credential = r.get("credential") as UTSJSONObject | null;
   const credentialCookie = credential != null ? credential.get("cookie") : null;
@@ -732,8 +747,8 @@ export async function authCheckUser(
 }
 
 /**
- * 灌入/清除登录态（数据包引擎的内存工作副本）。持久真源在 uni storage，
- * 这里只是把「当前该不该用」投给数据包。
+ * 灌入/清除登录态（平台插件引擎的内存工作副本）。持久真源在 uni storage，
+ * 这里只是把「当前该不该用」投给平台插件。
  */
 export async function authSetCredential(scope: SourceAuthScope, source: string, cookie: string): Promise<void> {
   const args = new UTSJSONObject();
@@ -863,13 +878,17 @@ export function ensureSourceMetaAuthInjected(identity: SourceMetaAuthIdentity, e
 }
 
 async function applyLatestSourceAuth(source: string): Promise<void> {
+  if (!sourceEnabled(source) || !pluginAllowsAccount(source)) {
+    metaAppliedAuth.delete(source);
+    return;
+  }
   const revision = sourceAuthRevision(source);
   const entries = readSourceAuthEntries();
   let account: SourceAuthAccount | null = null;
   for (let i = 0; i < entries.length; i++) {
     if (entries[i].source == source) { account = entries[i].account; break; }
   }
-  if (account == null) {
+  if (account == null || sourceAccountExpired(source)) {
     metaAppliedAuth.delete(source);
     await authClearCredential("meta", source);
     if (sourceAuthRevision(source) != revision) return;
@@ -888,22 +907,20 @@ async function applyLatestSourceAuth(source: string): Promise<void> {
 }
 
 /**
- * 全量重灌（引擎（重）装数据包后的对账动作）：逐源按开关对账。静默失败：
+ * 全量重灌（引擎（重）装平台插件后的对账动作）：逐源按开关对账。静默失败：
  * 注入失败不该打断启动/换包流程，下一次触发时机（装载成功钩子）会再试。
  * 重灌完成后广播登录态变化：注册表据此重查包侧 getSourceQualities 判定
  * 官方清单——不广播的话，导入新包/引擎重建后音质档案会停留在重灌前那次
  * 「无凭据 → platform」的结果上（PC 2026-10-25 QQ 下拉不切官方档的根因）。
  */
 export async function ensureSourceAuthInjected(): Promise<void> {
-  try {
-    const entries = readSourceAuthEntries();
-    for (let i = 0; i < entries.length; i++) {
-      await applySourceAuthForSource(entries[i].source);
-    }
-    uni.$emit(SOURCE_AUTH_CHANGED_EVENT);
-  } catch (_) {
-    // 静默：引擎未就绪/旧包缺入口，交给装载成功钩子的下一次重放
+  const entries = readSourceAuthEntries();
+  for (const entry of entries) {
+    if (!canUseSourceAccount(entry.source)) continue;
+    try { await applySourceAuthForSource(entry.source); }
+    catch (_) { /* 下一个插件有独立的登录态，继续对账。 */ }
   }
+  uni.$emit(SOURCE_AUTH_CHANGED_EVENT);
 }
 
 // ---------- 后台保活（凭据轮换） ----------
@@ -941,16 +958,20 @@ async function doRefreshAllSourceAccounts(reason: string): Promise<KeepaliveStat
   let checked = 0;
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
-    if (!sourceEnabled(entry.source)) continue;
+    if (!canUseSourceAccount(entry.source)) continue;
+    const plugins = pluginRevision();
     const policyToken = sourcePolicyRevision();
     const revision = revisions[i];
     if (!sourceAuthAccountMatches(entry.source, entry.account, revision)) continue;
     try {
       checked++;
       const r = await authCheckUser(entry.source, entry.account.cookie, entry.account.extrasJson);
-      if (policyToken != sourcePolicyRevision() || !sourceEnabled(entry.source)) continue;
-      // 失效跳过不删 / 未轮换跳过不写
-      if (!r.ok || r.credential.length == 0) continue;
+      if (policyToken != sourcePolicyRevision() || plugins != pluginRevision() || !canUseSourceAccount(entry.source)) continue;
+      if (!r.ok) {
+        await markSourceAccountExpired(entry.source, entry.account, revision);
+        continue;
+      }
+      if (r.credential.length == 0) continue;
       const user = r.user != null ? r.user : entry.account.user;
       const extrasJson = mergeCredentialExtras(entry.account.extrasJson, r.refreshToken);
       if (await rotateSourceAuthAccount(entry.source, entry.account, revision, r.credential, user, extrasJson)) rotated += 1;
@@ -1006,9 +1027,9 @@ export type SourceAccountPlaylist = {
 /** v18 入口的缺包提示：accountPlaylists 需要 2026.10.26.3 / META_REVISION 14 及以上的包 */
 function packOutdatedV18(entry: string): Error {
   return new Error(
-    "数据包版本过旧：缺少 " +
+    "平台插件版本过旧：缺少 " +
       entry +
-      " 入口（需要 2026.10.26.3 / META_REVISION 14 及以上的数据包），请到「设置 → 音源包管理」更新后重试",
+      " 入口，请到「设置 → 插件中心」更新后重试",
   );
 }
 
@@ -1057,10 +1078,10 @@ export async function accountPlaylists(source: string): Promise<SourceAccountPla
 // 引擎每次（重）装 meta（冷启动预热/换包/引擎重建）后重灌登录态。模块级
 // 注册（与 stores/source-registry.ts 的模块级监听同一套路）：只要本文件被
 // import（App.uvue 启动即引用），钩子先于任何装载就位。
-setMetaAuthHook((): void => {
+setMetaAuthHook(async (): Promise<void> => {
   metaInstanceRevision++;
   metaAppliedAuth.clear();
-  void ensureSourceAuthInjected();
+  await ensureSourceAuthInjected();
 });
 
 // 模块初始化即做口径迁移（先于任何读取）

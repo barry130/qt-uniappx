@@ -26,6 +26,9 @@ jobs:
           (
             set -e
             npm ci --no-audit --ignore-scripts
+            cp services/config.local.example.ts services/config.local.ts
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
           ) 2>&1 | tee "$RUNNER_TEMP/step-1.log"
       - name: Check 2
         if: ${{ !cancelled() }}
@@ -48,7 +51,22 @@ jobs:
                 const dep=resolve(row[1]==="@/"?".":dirname(file),row[1]==="@/"?row[2]:row[1]+row[2])
                 if(!["",".ts",".uts",".js",".uvue"].some(ext=>existsSync(dep+ext))){console.log("MISSING",file,row[2]);errors++}
              }
-             try{await transform(txt,{sourcefile:file,loader:"ts",logLevel:"silent"})}catch(e){console.log("SYNTAX",file,e.errors.map(x=>[x.location?.line,x.text]).slice(0,2));errors++}
+             for (const platform of ["APP-ANDROID","APP-IOS","APP-HARMONY"]) {
+             const stack = [true]
+             const code = txt.split("\n").map(line=>{
+                const directive = line.match(/^\s*\/\/\s*#(ifdef|ifndef|endif|else)\b\s*(.*)$/)
+                if (directive) {
+                  const [,op,condition]=directive
+                  const matches=condition.split(/ *\|\| */).some(choice=>choice.trim().split(/ *&& */).every(id=>["APP","APP-PLUS","VUE3",platform].includes(id)))
+                  if (op==="endif") stack.pop()
+                  else if (op==="else") stack[stack.length-1]=!stack.at(-1)
+                  else stack.push(op==="ifdef"?matches:!matches)
+                  return ""
+                }
+                return stack.every(Boolean)?line:""
+             }).join("\n")
+             try{await transform(code,{sourcefile:file,loader:"ts",logLevel:"silent"})}catch(e){console.log("SYNTAX",platform,file,e.errors.map(x=>[x.location?.line,x.text]).slice(0,2));errors++;break}
+             }
             }
             console.log("Scripts",files.length,"findings",errors)
             if(errors)process.exitCode=1;
@@ -81,9 +99,10 @@ jobs:
              if(proc.status===0)continue
              failed++
              const lines=(proc.stdout+"\n"+proc.stderr).split("\n").map(s=>s.trim()).filter(s=>s&&!/^at |^node:|^Node\.js|^#|^file:|^\^|^\s*\}|^\s*\]|(Experimental)?Warning|^\(node:|^\+|^\-|TAP version/.test(s))
-             const message=lines.find(line=>/Error|Exception|FAIL|\/.*:\d+|should|missing|must/.test(line))||lines[0]||"timeout"
-             const more=lines.filter(l=>l!==message&&!/^import |^throw |^\s*assert|^\s*const |^actual|^expected|^\w+Error/.test(l)).slice(0,2)
-             console.log("FAIL",args.find(a=>a.includes(".mjs")),message.slice(0,135),more.join(" ").slice(0,74))
+             const message=lines.find(l=>/^(AssertionError|TypeError|RangeError|ReferenceError|Error|SyntaxError|FAIL |RED |AggregateError)/.test(l))||lines.find(line=>/Error|Exception|FAIL|\/.*:\d+|should|missing|must/.test(line))||lines[0]||"timeout"
+             const at = (proc.stderr||"").match(/\/(?:tools|scripts|services)\/[^\s]+?:\d+:\d+/)?.[0]||""
+             const more=lines.filter(l=>l!==message&&!/^PASS|^✓|^triggerUncaughtException|^generatedMessage|^throw|^\s*code:/.test(l)&&!/^import |^throw |^\s*assert|^\s*const |^actual|^expected|^\w+Error/.test(l)).slice(0,2)
+             console.log("FAIL",args.find(a=>a.includes(".mjs")),at,message.slice(0,195),more.join(" ").slice(0,170))
             }
             console.log('Mobile checks',commands.size,'failed',failed)
             if(failed)process.exitCode=1;

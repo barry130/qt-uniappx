@@ -287,6 +287,17 @@ export function pluginSlot(key: string, data: PluginState = state): PluginSlot |
   return null;
 }
 
+export function pluginAllowsAccount(platform: string): boolean {
+  const slot = pluginSlot(platform);
+  if (slot == null || !pluginReady(platform)) return false;
+  const manifest = slot.active.manifest;
+  const grants = manifest.get("permissions") as string[] | null;
+  const route = state.routes.get(platform) as UTSJSONObject | null;
+  const disabled = route == null ? null : route.get("disabledData") as string[] | null;
+  return manifest.getString("format") == "script" && manifest.get("auth") != null &&
+    grants != null && grants.includes("account") && (disabled == null || !disabled.includes("account"));
+}
+
 export function pluginReady(platform: string = ""): boolean {
   for (const row of state.plugins) {
     if (row.enabled && (platform.length == 0 || row.active.manifest.getString("platform") == platform)
@@ -354,7 +365,8 @@ export async function inspectPlugin(text: string): Promise<CheckedPlugin> {
   if (manifest.getNumber("apiVersion") != 2 || systems == null || !systems.includes(currentPlatform())) {
     throw new Error("当前系统或插件 API 版本不兼容");
   }
-  if (!/^[a-z][a-z0-9_-]{0,31}$/.test(platform) || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,79}$/.test(id) ||
+  if (["local", "podcast", "broadcast", "all", "aggregate", "download", "file"].includes(platform) ||
+      !/^[a-z][a-z0-9_-]{0,31}$/.test(platform) || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,79}$/.test(id) ||
       (script ? manifest.getString("format") != "script" || id != "quietmusic." + platform : manifest.getString("format") != "http")) {
     throw new Error("仅官方签名的插件可以执行脚本");
   }

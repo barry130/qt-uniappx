@@ -47,17 +47,17 @@ function errorCode(error: any): string {
   else if (error != null && typeof error.message == "string") message = error.message;
   const match = /^(?:Error:\s*)?ACCOUNT_RECOMMENDATIONS_([A-Z_]+)(?::|$)/.exec(message);
   if (match != null && ERROR_CODES.indexOf(match[1]) >= 0) return match[1];
-  if (message.indexOf("入口不存在") >= 0 || message.indexOf("缺少") >= 0 || message.indexOf("数据包版本过旧") >= 0) return "UNSUPPORTED";
+  if (message.indexOf("入口不存在") >= 0 || message.indexOf("缺少") >= 0 || message.indexOf("平台插件版本过旧") >= 0) return "UNSUPPORTED";
   return "UPSTREAM";
 }
 /** Display only this whitelist; package/native exception suffixes may contain URLs or credentials. */
 export function accountRecommendationErrorMessage(error: any): string {
   const code = errorCode(error);
-  if (code == "UNSUPPORTED") return "该音源暂不支持此账号推荐能力，请更新数据包或使用应用算法";
+  if (code == "UNSUPPORTED") return "该音源暂不支持此账号推荐能力，请更新平台插件或使用应用算法";
   if (code == "AUTH_REQUIRED") return "账号推荐需要先登录并授权数据请求使用登录态";
   if (code == "AUTH_EXPIRED") return "账号登录态已失效，请重新登录";
   if (code == "ACCOUNT_MISMATCH") return "平台校验身份与所选账号不一致";
-  if (code == "AUTH_CHANGED") return "推荐请求期间账号授权或数据包已变化，请重试";
+  if (code == "AUTH_CHANGED") return "推荐请求期间账号授权或平台插件已变化，请重试";
   if (code == "NETWORK") return "账号推荐网络请求失败，请稍后重试";
   if (code == "RATE_LIMIT") return "账号推荐平台限制请求频率，请稍后重试";
   if (code == "MALFORMED_RESPONSE") return "账号推荐平台应答结构无效";
@@ -110,7 +110,7 @@ export function prepareAccountRecommendationContext(sourceId: string, kind: Reco
       if (!SOURCE_ID.test(sourceId) || (kind != "daily" && kind != "fm")) throw failure("INVALID_ARGS");
       // 用户 2026-11-14：账号日推/私人 FM 对齐桌面四源口径，不再单独禁用 KG FM——
       // 能力只认注册表 accountRecommendations 的显式声明（supportsAccountRecommendation 仍 fail-closed）；
-      // KG FM 由音源包内只读 login 批次供给，无 play/hash/playtime 反馈。
+      // KG FM 由平台插件内只读 login 批次供给，无 play/hash/playtime 反馈。
       if (!sourceEnabled(sourceId)) throw failure("SOURCE_DISABLED");
       const identity = readSourceMetaAuthIdentity(sourceId);
       if (identity == null || !sourceMetaAuthCurrent(identity)) throw failure("AUTH_REQUIRED");

@@ -3,6 +3,7 @@
 // lifecycle/storage/events and unrelated UI/player adapters are owned fixtures.
 // Uses real Vue computed caching; no copied policy logic or fake disposal hooks.
 // Offline checks do not prove HBuilderX/Vapor compilation or real-account QA.
+import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import * as Vue from 'vue';
@@ -98,18 +99,12 @@ async function fixture({ initialPolicy = null, installed = true, legacy = false,
     catalog: [source('wyy', '网易云'), source('qq', 'QQ音乐'), source('kw', '酷我')],
     aggregateReply: { batches: [] }, ensureCalls: 0 };
   const finish = (callback, value) => callback({ ok: true, value: JSON.stringify(value), error: '' });
-  const metaPack = { id: 'meta-fixture', kind: 'meta', versionCode: 1, updatedAt: 1000 };
-  const packages = {
-    activePack: () => null, activeMetaPack: () => state.installed ? metaPack : null,
-    ensureLocalStateRestored: async () => { state.ensureCalls++; },
-    readPackArtifact: async () => '/*__QT_PACK__{"kind":"meta","id":"meta-fixture","name":"Owned metadata","versionCode":1,"versionName":"1"}*/\n// owned native package adapter',
-    ARTIFACT_CHAIN: 'chain.json', ARTIFACT_PLAY: 'play-bundle.js', ARTIFACT_META: 'meta-bundle.js', PACK_KIND_META: 'meta',
-    packs: () => state.installed ? [metaPack] : [], localState: () => ({ activeId: '', activeMetaId: state.installed ? metaPack.id : '' }),
-  };
+  const packages = pluginFixture(() => state.installed ? { versionCode: 1 } : null,
+    async () => { state.ensureCalls++; });
   const native = {
     start(_options, callback) {
       state.running = true; state.context = vm.createContext({ __qtHost: { request: forbidden } });
-      callback({ engine: 'webview-v8', version: 'owned-fixture', hostApiVersion: 1, probe: '2' }, null);
+      callback({ engine: 'webview-v8', version: 'owned-fixture', hostApiVersion: 2, probe: '2' }, null);
     },
     stop(callback) { state.running = false; callback({ ok: true, error: '' }); },
     isRunning: () => state.running, isHealthy: () => state.running,
@@ -121,16 +116,15 @@ async function fixture({ initialPolicy = null, installed = true, legacy = false,
       state.context.__qtEntries = state.legacy ? {} : { setSourcePolicy: quiet };
       callback({ ok: true, error: '' });
     },
-    loadPlayBundle: forbidden,
     invoke(name, args, _timeout, callback) {
       const parsed = JSON.parse(args); state.calls.push({ name, args: parsed });
-      if (name === 'bundleInfo') return finish(callback, { name: 'meta-bundle', hostApiVersion: 1, sourcePolicyVersion: state.legacy ? 0 : 1 });
+      if (name === 'pluginInfo') return finish(callback, { name: 'meta-bundle', hostApiVersion: 2, sourcePolicyVersion: state.legacy ? 0 : 1 });
       if (name === 'setSourcePolicy') {
         if (state.policyMode === 'hold') { state.held.push(callback); return; }
         if (state.policyMode === 'reject') return callback({ ok: false, value: '', error: 'owned policy transport failed' });
         return finish(callback, { ok: state.policyMode !== 'bad-ack', playSupported: state.playSupported });
       }
-      if (name === 'sourceRegistry') return finish(callback, { sources: state.catalog, qualities, sourcePolicyVersion: state.legacy ? 0 : 1 });
+      if (name === 'sourceRegistry') return finish(callback, { sources: state.installed ? state.catalog : [], qualities, sourcePolicyVersion: state.legacy ? 0 : 1 });
       if (name === 'getSourceQualities') return finish(callback, { mode: 'platform', qualities: [], aliases: {} });
       if (name === 'authUser') return finish(callback, { ok: true, user });
       if (name === 'setAuth' || name === 'clearAuth') return finish(callback, { ok: true });
@@ -141,8 +135,7 @@ async function fixture({ initialPolicy = null, installed = true, legacy = false,
   const scope = { ...b.vue, uni: b.uni, ...packages, ...native,
     logErr: quiet, logErrV: quiet, logInfo: quiet, logWarn: quiet, logWarnV: quiet };
   const utsJSON = { parse: parseJsonToUtso, stringify: JSON.stringify };
-  const header = actual('services/source-pack-header.uts', { ...scope, JSON: utsJSON });
-  const engine = actual('services/source-engine.uts', { ...scope, ...header, JSON: utsJSON });
+  const engine = actual('services/source-engine.uts', { ...scope, JSON: utsJSON });
   const auth = actual('services/source-auth.ts', { ...scope, ...engine });
   const network = actual('services/network-kind.ts', scope);
   const quality = actual('services/source-quality.ts', { ...scope, ...engine, ...auth, ...network });
@@ -159,7 +152,7 @@ async function fixture({ initialPolicy = null, installed = true, legacy = false,
   const selection = Vue.reactive({ current: 'wyy', setSource(value) { this.current = value; } });
   const registryModule = actual('stores/source-registry.ts', { ...scope, ...engine, ...auth, ...quality, ...network,
     musicApi: music.musicApi, reactive: Vue.reactive, useSourceStore: () => selection,
-    usePlayerStore: () => player, useDownloadsStore: () => downloads, SOURCE_PACKS_CHANGED_EVENT: 'qt-source-packs-changed',
+    usePlayerStore: () => player, useDownloadsStore: () => downloads, PLUGINS_CHANGED_EVENT: 'qt-source-plugins-changed',
   });
   const registry = registryModule.useSourceRegistryStore();
   await registry.ensure(); await drain();
@@ -234,7 +227,7 @@ await check('one ordered card list replaces the rejected three independent secti
   assert.equal(descendants(view).some(node => node.props?.title === '音乐源' || node.props?.title === '聚合搜索音源'), false);
   const pack = read('pages/source-pack/index.uvue');
   assert.doesNotMatch(pack, /musicSourceRows|agRows|toggleMusicSource|moveMusicSource|agToggle|agUseAll|source-policy|aggregate-sources|\.policy-|\.ag-wrap/);
-  assert.match(pack, /音源包管理/);
+  assert.match(pack, /QtPluginRoutes/);
 });
 await check('public drop reorders the same account cards and saves one complete policy without changing credentials or quality', async () => {
   const b = await fixture();
@@ -558,21 +551,20 @@ await check('internally caught engine failure refreshes cached status, preserves
 });
 await check('negative package acknowledgement remains visible and package-upgrade routing is not renamed', async () => {
   const b = await fixture(); b.state.policyMode = 'bad-ack'; await b.page.changeMusicSource('qq', 0);
-  assert.match(b.page.policyMessage.value, /音源包未接受音乐源设置/);
+  assert.match(b.page.policyMessage.value, /插件宿主未接受音乐源设置/);
   assert.equal(b.policy.sourceEnabled('qq'), false);
   b.state.policyMode = 'accept'; b.state.playSupported = false; await b.page.changeMusicSource('kw', -1);
-  assert.match(b.page.policyMessage.value, /音源包管理更新播放包/);
-  assert.match(b.policy.SOURCE_POLICY_UPGRADE_MESSAGE, /音源包管理/);
+  assert.match(b.page.policyMessage.value, /插件中心检查插件状态/);
+  assert.match(b.policy.SOURCE_POLICY_UPGRADE_MESSAGE, /插件中心/);
 });
-await check('missing metadata keeps install hint; legacy metadata defaults all platforms on', async () => {
+await check('an empty catalog clears stale rows and legacy engines cannot bypass preferences', async () => {
   const missing = await fixture({ installed: false });
-  assert.equal(missing.registry.ready, false); assert.deepEqual(ids(missing.page.musicSourceRows.value), []);
-  assert.match(missing.page.authEmptyText.value, /音源包管理.*数据包/);
-  assert.match(missing.page.policyMessage.value, /安装数据包/);
+  assert.equal(missing.registry.ready, true);
+  assert.deepEqual(ids(missing.page.musicSourceRows.value), []);
+  assert.match(missing.page.authEmptyText.value, /插件中心.*平台插件/);
   const legacy = await fixture({ legacy: true });
-  assert.match(legacy.page.policyMessage.value, /已默认全部平台开启/);
-  await legacy.page.changeMusicSource('qq', 0);
-  assert.equal(legacy.policy.sourceEnabled('qq'), true);
+  assert.equal(legacy.registry.ready, false);
+  assert.match(legacy.page.policyMessage.value, /协议不兼容/);
   assert.equal(legacy.policyCalls().length, 0);
 });
 await check('aggregate default/empty selection is all enabled sources and uses full platform labels', async () => {
@@ -803,16 +795,13 @@ await check('network split migration copies legacy tables into both networks, dr
   assert.equal(JSON.parse(b.storage.get('qt-source-download-qualities-wifi')).kw, '320');
   assert.equal(JSON.parse(b.storage.get('qt-source-download-qualities-cellular')).kw, '320');
 });
-await check('update offer label keeps one v prefix per version', async () => {
-  const bundleFs = read('services/source-bundle-fs.uts');
-  const kindMeta = bundleFs.match(/export const PACK_KIND_META = "([^"]+)"/)[1];
-  const kindPlay = bundleFs.match(/export const PACK_KIND_PLAY = "([^"]+)"/)[1];
-  const svc = read('services/source-update.uts');
-  const fn = svc.match(/export function offerLabel\(o: PackUpdateOffer\): string \{[\s\S]*?\n\}/)[0];
-  const api = load('const PACK_KIND_META = "' + kindMeta + '";\n' + fn, ['offerLabel'], {});
-  const offer = { kind: kindPlay, targetId: 'qt-audio', currentCode: 2026111101, newCode: 2026111401, newName: '2026.11.14.1', notes: '', channel: '', url: '' };
-  assert.equal(api.offerLabel(offer), '播放包有新版本：v2026111101 → v2026111401（2026.11.14.1）');
-  assert.equal(api.offerLabel({ ...offer, kind: kindMeta, currentCode: 0 }), '数据包有新版本：未安装 → v2026111401（2026.11.14.1）');
+await check('update prompts use the platform name, exact version and requested permissions', async () => {
+  const app = read('App.uvue');
+  assert.match(app, /offer\.name/);
+  assert.match(app, /'版本 ' \+ offer\.version/);
+  assert.match(app, /offer\.permissions\.includes\('account'\)/);
+  const center = read('pages/source-pack/index.uvue');
+  assert.match(center, /更新至 [^\n]+row\.update\.version/);
 });
 console.log(`Source-platform management: ${passed} passed (actual page/template/components/services/registry/MusicApi; owned offline boundaries).`);
 if (process.env.SOURCE_PLATFORM_CASE == null) {

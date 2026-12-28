@@ -81,7 +81,7 @@ function fixture(options = {}) {
     },
     "services/http.ts": { parseJsonToUtso: text => toUTS(JSON.parse(text)) },
     "services/source-auth.ts": { SOURCE_AUTH_CHANGED_EVENT: "qt-source-auth-changed" },
-    "services/source-update.ts": { SOURCE_PACKS_CHANGED_EVENT: "qt-source-packs-changed" },
+    "services/plugin-files.ts": { PLUGINS_CHANGED_EVENT: "qt-source-plugins-changed" },
     "services/song-style.ts": { SONG_STYLE_ENABLED_CHANGED_EVENT: "qt-song-style-enabled-changed" },
     "services/music-api.ts": { musicApi: new Proxy({}, { get: (_target, key) => forbidden("musicApi." + String(key)) }) },
     "services/aggregate-sources.ts": boundary(["readAggregateSources"]),
@@ -241,7 +241,7 @@ await check("logout/meta-off/package/policy events purge invalid cache, but play
   for (const [event, change] of [
     ["qt-source-auth-changed", f => { f.state.current = false; }],
     ["qt-source-auth-changed", f => { f.state.metaEnabled = false; f.state.context.metaAuthRevision++; }],
-    ["qt-source-packs-changed", f => { f.state.context.metaRevision = "meta-B"; }],
+    ["qt-source-plugins-changed", f => { f.state.context.metaRevision = "meta-B"; }],
     ["qt-source-policy-changed", f => { f.state.context.policyRevision++; }],
   ]) {
     const f = fixture(); await f.api.generateDailyRecommend({ force: true }); change(f); f.uni.$emit(event);

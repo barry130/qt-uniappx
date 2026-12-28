@@ -15,7 +15,7 @@ const appRadioBoundary={readRecommendationChoice:()=>({origin:'app',sourceId:''}
   canShowServerRecommend:()=>false,canUseServerRecommend:()=>false,currentRecommendAccountId:()=>'',enabledServerRecommendPlatforms:()=>[],
   fetchServerFmBatch:()=>{throw new Error('app FM must not fetch server FM');},setActivePlayAttribution:noop,
   accountRecommendationContextCurrent:()=>true,RECOMMENDATION_SOURCE_CHANGED_EVENT:'qt-recommendation-source-changed',
-  SOURCE_AUTH_CHANGED_EVENT:'qt-source-auth-changed',SOURCE_PACKS_CHANGED_EVENT:'qt-source-packs-changed',SOURCE_POLICY_CHANGED_EVENT:'qt-source-policy-changed',SONG_STYLE_ENABLED_CHANGED_EVENT:'qt-song-style-enabled-changed'};
+  SOURCE_AUTH_CHANGED_EVENT:'qt-source-auth-changed',PLUGINS_CHANGED_EVENT:'qt-source-plugins-changed',SOURCE_POLICY_CHANGED_EVENT:'qt-source-policy-changed',SONG_STYLE_ENABLED_CHANGED_EVENT:'qt-song-style-enabled-changed'};
 const song=(id,platform='wyy',url='')=>({id,platform,url,name:'Song '+id,singer:'Artist',album:'',picUrl:'',duration:200});
 class Json {get(k){return this[k]??null;}set(k,v){this[k]=v;}static keys(o){return Object.keys(o);}}
 const storage=new Map();let files=new Set(),downloads=[],library=[],network='4g';const calls=[];

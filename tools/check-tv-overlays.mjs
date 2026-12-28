@@ -136,7 +136,7 @@ cases['recommendation-source-overlay'] = async () => {
       'services/server-recommend': { canShowServerRecommend: () => allowServer.value, canUseServerRecommend: () => allowServer.value },
       'services/song-style': { SONG_STYLE_ENABLED_CHANGED_EVENT: 'qt-song-style-enabled-changed' },
       'services/source-auth': { readSourceAuthEntries: () => [], readSourceAuthTogglesFor: () => ({ useMeta: true }), SOURCE_AUTH_CHANGED_EVENT: 'qt-check-auth-change' },
-      'services/source-update': { SOURCE_PACKS_CHANGED_EVENT: 'qt-check-packs-change' },
+      'services/source-update': { PLUGINS_CHANGED_EVENT: 'qt-check-packs-change' },
       'services/source-policy': { SOURCE_POLICY_CHANGED_EVENT: 'qt-check-policy-change' },
     } });
     const sheetCount = boundary.load('uni_modules/qt-ui/stores/sheet-visibility.ts').qtSheetOverlayCount();

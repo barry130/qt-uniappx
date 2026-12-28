@@ -1275,7 +1275,7 @@ export async function buildCandidatePool(
           }
         });
 
-  // ② 按歌手名跨源搜（全部音源，负责「广」）。qt-pc 把扇出交给数据包的 searchManyBatches；
+  // ② 按歌手名跨源搜（全部音源，负责「广」）。qt-pc 把扇出交给平台插件的 searchManyBatches；
   //    uniappx 没有那个门面，逐歌手调 searchMerged（聚合合并），并发由 mapLimit 限制。
   const aggSources = readAggregateSources();
   const bySearch: Song[][] = await mapLimit(
@@ -2867,7 +2867,7 @@ async function generateDailyForPolicy(options: GenerateOptions, policyToken: num
       items: [],
       notice: coldStart
         ? "音源没有返回内容：点上面的风格标签试试，或稍后重试。"
-        : "音源搜索没有结果，检查一下音源包是否正常。",
+        : "音源搜索没有结果，检查一下平台插件是否正常。",
       profileText: null,
       model: null,
       styleLanes: [],
