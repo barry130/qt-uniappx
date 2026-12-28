@@ -99,7 +99,8 @@ function platformFixture(enabled = true) {
     qtFontDual: () => '', qtTvTokens: () => ({ qrPx: 280, controlPx: 56 }),
     applyEngineSourcePolicy: async () => { applies.push('apply'); if (engine.hold) await new Promise(resolve => engine.releases.push(resolve)); if (engine.fail) throw new Error('owned engine ack failed'); },
     useQtSelectionReveal: () => ({ anchor: Vue.ref(''), itemId: index => 'item-' + index }),
-    authQrCreate: auth.authQrCreate, authQrPoll: auth.authQrPoll, sourceAuthRevision: auth.sourceAuthRevision, saveImageToGallery: blocked,
+    authQrCreate: auth.authQrCreate, authQrPoll: auth.authQrPoll, sourceAuthRevision: auth.sourceAuthRevision,
+    sourceAccountExpired: auth.sourceAccountExpired, pluginRevision: () => 1, saveImageToGallery: blocked,
     WEB_LOGIN_DONE_EVENT: 'web-done', AGGREGATE_SOURCES_CHANGED_EVENT: 'aggregate',
   });
   return { ...b, ...compiled, tv, entries, registry, applies, engine, qrCalls };
@@ -300,7 +301,7 @@ async function fullPlayerFixture({ width = 1280, height = 720, savedMode = 'tv',
     queryPermissionStates:() => [], readEmbeddedTags:() => null,
     readTextFile:(path, reply) => { sdkCalls.push({ name:'readTextFile', path }); reply(false, '', 'fixture file absent'); },
     exists:(_path, reply) => reply(true, '0', ''), listFiles:(_path, reply) => reply(true, '[]', ''),
-    start:(_options, reply) => reply(null, 'fixture has no installed data pack'), isRunning:() => false, isHealthy:() => false,
+    start:(_options, reply) => reply(null, 'fixture has no installed plugin'), isRunning:() => false, isHealthy:() => false,
   }, { get(target, name) { return target[name] ?? ((...args) => { sdkCalls.push({ name:String(name), args }); }); } });
   const b = await tvListHostFixture({ width, height, savedMode, realFrame:true,
     initialStorage:{ 'qt-player-state':JSON.stringify({ queue:[JSON.stringify(song)], current:JSON.stringify(song), currentIndex:0,

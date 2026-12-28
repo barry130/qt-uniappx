@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import * as Vue from 'vue';
 import { tvListHostFixture } from './check-tv-list-hosts.mjs';
+import { pluginDigest, pluginFiles } from './tv-plugin-fixture.mjs';
 
 const noop = () => {};
 const cases = {};
@@ -86,7 +87,7 @@ async function formFixture({ width = 1280, height = 720, savedMode = 'tv', initi
     const names = [['getString','string'],['getNumber','number'],['getBoolean','boolean']];
     const old = names.map(([name]) => [name, Object.getOwnPropertyDescriptor(proto, name)]);
     for (const [name, type] of names) Object.defineProperty(proto, name, { configurable:true, value(key) { const value = this.get(key); return typeof value === type ? value : null; } });
-    const realms = [['services/source-pack-header.uts','parsePackHeader'],['services/source-engine.uts','sourceEngineEpoch']].map(([path, name]) => {
+    const realms = [['services/plugin-files.uts','pluginRevision'],['services/source-engine.uts','sourceEngineEpoch']].map(([path, name]) => {
       const exported = b.load(path)[name];
       const json = exported.constructor('return JSON')(), parse = json.parse; json.parse = text => http.parseJsonToUtso(text); return { json, parse };
     });
@@ -133,19 +134,15 @@ async function formFixture({ width = 1280, height = 720, savedMode = 'tv', initi
     restoredCompilerBindings, routeEvents:() => [...b.routes, ...routes], id:id => idOf(b, id), inputs:() => walk(b.root).filter(node => node.tag === 'input' || node.tag === 'textarea') };
 }
 
-function installedMetaBoundary(answer = null) {
-  // Native engine/FS callback transport only; original boot/header/registry,
-  // policy/parser/detail/source-auth/store orchestration remains production.
-  const calls = [], files = new Map(), id = 'meta-forms-fixture'; let running = false;
-  const pack = { id, kind:'meta', name:'表单契约数据包', versionCode:1, versionName:'1.0', updateUrl:'', installedAt:1, updatedAt:1, skipCodes:[] };
-  files.set('/owned-fixture/source-bundle/state.json', JSON.stringify({ schema:3, packs:[pack], activeId:'', activeMetaId:id, lastCheckAt:0 }));
-  files.set('/owned-fixture/source-bundle/install/' + id + '/meta-bundle.js', '/*__QT_PACK__' + JSON.stringify(pack) + '*/\nexport default {};');
+function installedPluginsBoundary(answer = null) {
+  const calls = [], files = pluginFiles('/owned-fixture', ['wyy','qq']);
+  let running = false;
   const sources = [
     { id:'wyy', name:'契约网易云', short:'网', color:'#248A58', features:{ playlists:true }, auth:{ methods:['cookie'], domains:['owned-web.invalid'], webLogin:{ url:'https://owned-web.invalid/login', cookieMarkers:['MUSIC_U'], captureUrls:['https://owned-web.invalid/'], note:'原包登录说明' } } },
     { id:'qq', name:'契约QQ音乐', short:'Q', color:'#248A58', features:{ playlists:true }, auth:{ methods:['cookie'], domains:['y.qq.com'], webLogin:{ url:'https://y.qq.com/n/ryqq/profile/login', cookieMarkers:['qm_keyst'], captureUrls:['https://y.qq.com/'], note:'原QQ登录说明' } } },
   ];
   const defaults = name => {
-    if (name === 'bundleInfo') return { name:'meta-bundle', hostApiVersion:1, metaRevision:1, sourcePolicyVersion:1 };
+    if (name === 'pluginInfo') return { hostApiVersion:2, sourcePolicyVersion:1 };
     if (name === 'setSourcePolicy') return { ok:true, playSupported:true };
     if (name === 'sourceRegistry') return { sourcePolicyVersion:1, sources, qualities:[{ id:'320', name:'标准' }] };
     if (name === 'getSourceQualities') return { source:'wyy', mode:'platform', qualities:[{ id:'320', name:'标准' }] };
@@ -156,8 +153,10 @@ function installedMetaBoundary(answer = null) {
     return { ok:true };
   };
   const sdk = {
+    pluginDigest,
+    verifyPackSignature(_text, _sig, _key, reply) { reply({ ok:true, value:'ok', error:'' }); },
     dataDir:() => '/owned-fixture', isRunning:() => running, isHealthy:() => true,
-    start(options, reply) { calls.push({ name:'start', options }); running = true; reply({ engine:'Native callback fixture', version:'1', hostApiVersion:1, probe:'2' }, null); },
+    start(options, reply) { calls.push({ name:'start', options }); running = true; reply({ engine:'Native callback fixture', version:'1', hostApiVersion:2, probe:'2' }, null); },
     stop(reply) { running = false; calls.push({ name:'stop' }); reply({ ok:true, error:'' }); },
     readTextFile(path, reply) { calls.push({ name:'readTextFile', path }); files.has(path) ? reply(true, files.get(path), '') : reply(false, '', 'fixture file absent'); },
     exists:(path, reply) => reply(true, files.has(path) ? '1' : '0', ''),
@@ -648,7 +647,7 @@ cases['playlist-import-fields'] = async () => {
 };
 
 cases['playlist-import-actions'] = async () => {
-  const meta = installedMetaBoundary(), b = await formFixture({ width:480, height:360, compilerUts:true, engineOverrides:meta.sdk });
+  const meta = installedPluginsBoundary(), b = await formFixture({ width:480, height:360, compilerUts:true, engineOverrides:meta.sdk });
   try {
     await b.mount('pages/playlist-import/index.uvue'); await b.load('stores/source-registry.ts').useSourceRegistryStore().ensure(); await b.flush();
     assert.equal(b.load('stores/source-registry.ts').useSourceRegistryStore().ready, true, 'real installed state/header/engine response activates registry before UI assertions');
@@ -681,7 +680,7 @@ cases['playlist-import-actions'] = async () => {
 };
 
 cases['playlist-target-menu'] = async () => {
-  const meta = installedMetaBoundary(), b = await formFixture({ width:480, height:240, compilerUts:true, engineOverrides:meta.sdk });
+  const meta = installedPluginsBoundary(), b = await formFixture({ width:480, height:240, compilerUts:true, engineOverrides:meta.sdk });
   try {
     const player = b.load('stores/player.ts').usePlayerStore(); player.restore();
     const first = player.createLocalPlaylist('已有原目标'), last = player.createLocalPlaylist('很长的原有歌单名称用于末尾选项');
@@ -708,7 +707,7 @@ cases['playlist-target-menu'] = async () => {
 
 cases['playlist-busy-lock'] = async () => {
   let heldParse, heldDetail;
-  const meta = installedMetaBoundary((name, _args, reply) => { if (name === 'parseSheet') { heldParse = reply; return 'HELD'; } if (name === 'playlistDetail') { heldDetail = reply; return 'HELD'; } });
+  const meta = installedPluginsBoundary((name, _args, reply) => { if (name === 'parseSheet') { heldParse = reply; return 'HELD'; } if (name === 'playlistDetail') { heldDetail = reply; return 'HELD'; } });
   const b = await formFixture({ width:480, height:240, compilerUts:true, engineOverrides:meta.sdk });
   try {
     await b.mount('pages/playlist-import/index.uvue'); await b.load('stores/source-registry.ts').useSourceRegistryStore().ensure(); await b.flush();
@@ -732,7 +731,7 @@ cases['playlist-busy-lock'] = async () => {
 
 cases['playlist-original-business'] = async () => {
   for (const scenario of ['follow','duplicate','empty','epoch','target-deleted','existing-follow']) {
-    const meta = installedMetaBoundary(name => scenario === 'empty' && name === 'playlistDetail' ? { detail:{ id:'remote-list-1', platform:'wyy', name:'空的原歌单', complete:false, tracks:[] } } : undefined);
+    const meta = installedPluginsBoundary(name => scenario === 'empty' && name === 'playlistDetail' ? { detail:{ id:'remote-list-1', platform:'wyy', name:'空的原歌单', complete:false, tracks:[] } } : undefined);
     const b = await formFixture({ width:480, height:360, compilerUts:true, engineOverrides:meta.sdk });
     try {
       const player = b.load('stores/player.ts').usePlayerStore(); player.restore(); let existing;
@@ -758,7 +757,7 @@ cases['playlist-original-business'] = async () => {
 
 cases['web-login-shell'] = async () => {
   for (const nativeView of [true,false]) {
-    const native = [], reads = [], meta = installedMetaBoundary(), b = await formFixture({ width:480, height:240, compilerUts:true, routeOptions:{ source:'wyy' }, engineOverrides:meta.sdk, nativeOverrides:{
+    const native = [], reads = [], meta = installedPluginsBoundary(), b = await formFixture({ width:480, height:240, compilerUts:true, routeOptions:{ source:'wyy' }, engineOverrides:meta.sdk, nativeOverrides:{
       supportsNativeAuthWebView:() => nativeView, openAuthWebView:(url, onClose, ua) => native.push({ url, onClose, ua }), closeAuthWebView:() => native.push({ closed:true }), getWebCookies:urls => { reads.push(Array.from(urls)); return Promise.resolve([]); },
     } });
     try {
@@ -786,7 +785,7 @@ cases['web-login-shell'] = async () => {
 
 cases['web-login-original-success'] = async () => {
   for (const nativeView of [true,false]) {
-    const calls = [], cookies = deferred(), meta = installedMetaBoundary(), b = await formFixture({ width:800, height:360, compilerUts:true, routeOptions:{ source:'wyy' }, engineOverrides:meta.sdk, nativeOverrides:{
+    const calls = [], cookies = deferred(), meta = installedPluginsBoundary(), b = await formFixture({ width:800, height:360, compilerUts:true, routeOptions:{ source:'wyy' }, engineOverrides:meta.sdk, nativeOverrides:{
       supportsNativeAuthWebView:() => nativeView, openAuthWebView:(url, onClose, ua) => calls.push({ name:'open', url, onClose, ua }), closeAuthWebView:() => calls.push({ name:'close' }), getWebCookies:urls => { calls.push({ name:'cookies', urls:Array.from(urls) }); return cookies.promise; },
     } });
     try {
@@ -806,7 +805,7 @@ cases['web-login-original-success'] = async () => {
 };
 
 cases['web-login-original-retry'] = async () => {
-  const native = [], reads = [], meta = installedMetaBoundary(name => name === 'authImportCookie' ? { ok:false, user:null } : undefined), b = await formFixture({ width:480, height:240, compilerUts:true, routeOptions:{ source:'wyy' }, engineOverrides:meta.sdk, nativeOverrides:{
+  const native = [], reads = [], meta = installedPluginsBoundary(name => name === 'authImportCookie' ? { ok:false, user:null } : undefined), b = await formFixture({ width:480, height:240, compilerUts:true, routeOptions:{ source:'wyy' }, engineOverrides:meta.sdk, nativeOverrides:{
     supportsNativeAuthWebView:() => true, openAuthWebView:(url,onClose,ua) => native.push({ url,onClose,ua }), closeAuthWebView:() => native.push({ close:true }), getWebCookies:urls => { reads.push(Array.from(urls)); return Promise.resolve(['MUSIC_U=original-retry']); },
   } });
   try {
@@ -825,7 +824,7 @@ cases['web-login-original-lifecycle'] = async () => {
   const originalUser = { id:'owned-source-user', nickname:'原音源账号', avatar:'https://owned-cover.invalid/user.png', vip:true, vipLabel:'原会员' };
   for (const scenario of ['cookie-deadline','auth-deadline','cookie-revision','auth-revision','cookie-unload','auth-unload','return-revision','return-unload']) {
     const calls = [], cookies = deferred(), heldCookie = scenario.startsWith('cookie-'); let heldAuth;
-    const meta = installedMetaBoundary((name, _args, reply) => { if (name === 'authImportCookie' && scenario.startsWith('auth-')) { heldAuth = reply; return 'HELD'; } });
+    const meta = installedPluginsBoundary((name, _args, reply) => { if (name === 'authImportCookie' && scenario.startsWith('auth-')) { heldAuth = reply; return 'HELD'; } });
     const b = await formFixture({ width:480, height:240, compilerUts:true, routeOptions:{ source:'wyy' }, engineOverrides:meta.sdk, nativeOverrides:{
       supportsNativeAuthWebView:() => true, openAuthWebView:(url,onClose) => calls.push({ name:'open',url,onClose }), closeAuthWebView:() => calls.push({ name:'close' }),
       getWebCookies:() => { calls.push({ name:'cookies' }); return heldCookie ? cookies.promise : Promise.resolve(['MUSIC_U=original-lifecycle']); },
@@ -857,7 +856,7 @@ cases['web-login-original-lifecycle'] = async () => {
 };
 
 cases['web-login-original-persistence'] = async () => {
-  const calls = [], laterCookie = deferred(), meta = installedMetaBoundary(); let cookieReads = 0, dropAccountWrite = true;
+  const calls = [], laterCookie = deferred(), meta = installedPluginsBoundary(); let cookieReads = 0, dropAccountWrite = true;
   const b = await formFixture({ width:480, height:240, compilerUts:true, routeOptions:{ source:'wyy' }, engineOverrides:meta.sdk, nativeOverrides:{
     supportsNativeAuthWebView:() => true, openAuthWebView:(url,onClose) => calls.push({ name:'open',url,onClose }), closeAuthWebView:() => calls.push({ name:'close' }),
     getWebCookies:() => ++cookieReads === 1 ? Promise.resolve(['MUSIC_U=original-persist']) : laterCookie.promise,
@@ -878,7 +877,7 @@ cases['web-login-original-persistence'] = async () => {
 cases['web-login-original-qq'] = async () => {
   const expectedCookie = 'wxuin=o0123456; wxopenid=fixture-openid; qqmusic_key=fixture-key; extra=keep; qm_keyst=fixture-key; uin=123456';
   const user = { id:'fixture-wechat-user', nickname:'QQ 3456', avatar:'https://owned-cover.invalid/old.png', vip:false, vipLabel:'' };
-  const calls = [], cookies = deferred(), meta = installedMetaBoundary(name => name === 'authImportCookie' ? { ok:true,user } : undefined);
+  const calls = [], cookies = deferred(), meta = installedPluginsBoundary(name => name === 'authImportCookie' ? { ok:true,user } : undefined);
   const b = await formFixture({ width:1920, height:1080, compilerUts:true, routeOptions:{ source:'qq' }, engineOverrides:meta.sdk, nativeOverrides:{
     supportsNativeAuthWebView:() => true, openAuthWebView:(url,onClose,ua) => calls.push({ name:'open',url,onClose,ua }), closeAuthWebView:() => calls.push({ name:'close' }),
     getWebCookies:urls => { calls.push({ name:'cookies',urls:Array.from(urls) }); return cookies.promise; },
@@ -898,7 +897,7 @@ cases['web-login-original-qq'] = async () => {
 cases['web-login-original-entry'] = async () => {
   for (const scenario of ['missing','unsupported','unloaded-missing','unloaded-registry']) {
     const native = [], waitingRegistry = scenario === 'unloaded-registry'; let heldRegistry;
-    const meta = installedMetaBoundary((name,_args,reply) => { if (name === 'sourceRegistry' && waitingRegistry) { heldRegistry = reply; return 'HELD'; } });
+    const meta = installedPluginsBoundary((name,_args,reply) => { if (name === 'sourceRegistry' && waitingRegistry) { heldRegistry = reply; return 'HELD'; } });
     const b = await formFixture({ width:480, height:240, compilerUts:true, routeOptions:scenario.includes('missing') ? {} : { source:'missing-source' }, engineOverrides:meta.sdk, nativeOverrides:{
       supportsNativeAuthWebView:() => true, openAuthWebView:(...args) => native.push({ name:'open',args }), closeAuthWebView:() => native.push({ name:'close' }), getWebCookies:async () => { native.push({ name:'cookies' }); return []; },
     } });
@@ -916,7 +915,7 @@ cases['web-login-original-entry'] = async () => {
 cases['web-login-original-owner'] = async () => {
   for (const resume of [true,false]) {
     const native = [], firstCookie = deferred(), secondCookie = deferred(); let reads = 0;
-    const meta = installedMetaBoundary(), b = await formFixture({ width:480, height:240, compilerUts:true, routeOptions:{ source:'wyy' }, engineOverrides:meta.sdk, nativeOverrides:{
+    const meta = installedPluginsBoundary(), b = await formFixture({ width:480, height:240, compilerUts:true, routeOptions:{ source:'wyy' }, engineOverrides:meta.sdk, nativeOverrides:{
       supportsNativeAuthWebView:() => true, openAuthWebView:(url,onClose) => native.push({ name:'open',url,onClose }), closeAuthWebView:() => native.push({ name:'close' }),
       getWebCookies:() => ++reads === 1 ? firstCookie.promise : secondCookie.promise,
     } });
@@ -944,7 +943,7 @@ cases['forms-compiler-restoration'] = async () => {
   try { const proto = Object.getPrototypeOf(plain.load('services/http.ts').parseJsonToUtso('{}')); for (const name of ['getString','getNumber','getBoolean']) assert.equal(Object.getOwnPropertyDescriptor(proto,name),undefined,'fresh frozen fixture has no typed compiler accessor'); }
   finally { await plain.close(); }
   for (const route of ['pages/playlist-import/index.uvue','pages/web-login/index.uvue']) {
-    const calls = [], heldCookie = deferred(), meta = installedMetaBoundary(), b = await formFixture({ width:480,height:240,compilerUts:true,engineOverrides:meta.sdk,routeOptions:{ source:'wyy' },nativeOverrides:{
+    const calls = [], heldCookie = deferred(), meta = installedPluginsBoundary(), b = await formFixture({ width:480,height:240,compilerUts:true,engineOverrides:meta.sdk,routeOptions:{ source:'wyy' },nativeOverrides:{
       supportsNativeAuthWebView:() => true,openAuthWebView:() => calls.push('open'),closeAuthWebView:() => calls.push('close'),getWebCookies:() => heldCookie.promise,
     } });
     try {
