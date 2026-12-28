@@ -288,7 +288,8 @@ async function microtasksUntil(b, predicate, label) {
 }
 
 cases['plugin-route-settings'] = async () => {
-  const lines = ['a','b'].map(id => ({ id, name:'线路 ' + id, qualities:['128','320'] }));
+  const lines = ['a','desktop','b'].map(id => ({ id, name:'线路 ' + id, qualities:['128','320'],
+    ...(id === 'desktop' ? { systems:[1103] } : {}) }));
   const b = await installFixture({
     platforms:['wyy','qq'].map(platform => fixtureManifest(platform, { lines })),
     engineReply:name => name === 'defaultRoutes' ? { lines:[] } : undefined,
@@ -322,7 +323,7 @@ cases['plugin-route-settings'] = async () => {
     await b.dispatch(b.button('保存'));
     await microtasksUntil(b, () => saved === 1, 'save commits and verifies the selected plugin');
     const disk = JSON.parse(b.nativeBoundary.files.get('/owned-documents/source-plugins/state.json'));
-    assert.deepEqual(disk.routes.wyy.byPurpose, { 'download:320':['b','a'] });
+    assert.deepEqual(disk.routes.wyy.byPurpose, { 'download:320':['b','desktop','a'] });
     assert.deepEqual(disk.routes.wyy.fallback, [{ platform:'qq', lineId:'b' }]);
     assert.deepEqual(disk.routes.wyy.disabledData, ['search']);
     assert.equal(disk.routes.qq, undefined);

@@ -602,6 +602,30 @@ await check('iOS 日志通过原生追加落盘，读取与重启保留此前内
   assert.equal(await finishService(env, second.logBytes()), Buffer.byteLength(env.native.files.get(second.logPath())));
 });
 
+await check('覆盖安装从旧版双包继承平台范围，部分迁移进度可跨进程恢复', async () => {
+  for (const platform of ['APP-IOS', 'APP-ANDROID', 'APP-HARMONY']) {
+    const env = environment();
+    const oldPath = env.api.dataDir() + '/source-bundle/state.json';
+    const raw = JSON.stringify({schema:3,activeMetaId:'meta-official',activeId:'',
+      packs:[{kind:'meta',id:'meta-official',versionCode:2026122801}]});
+    env.native.files.set(oldPath, raw);
+    const service = storageService(env, platform);
+    await finishService(env, service.ensureLocalStateRestored());
+    assert.equal(service.pendingLegacyPlatforms().length, 8);
+    const first = service.copyPluginState();
+    const manifest = serviceJSON.parse(JSON.stringify({...plugin(1), id:'quietmusic.wyy', platform:'wyy',
+      format:'script', lines:[{ id:'main' }]}));
+    service.addFirstPlugin(first, {manifest,sha256:'b'.repeat(64),size:1});
+    await finishService(env, service.commitPlugins(first, null));
+    const restarted = storageService(env, platform);
+    const next = await finishService(env, restarted.ensureLocalStateRestored());
+    assert.equal(restarted.pendingLegacyPlatforms().length, 7);
+    assert.ok(!restarted.pendingLegacyPlatforms().includes('wyy'));
+    assert.equal(JSON.stringify(next.routes.get('wyy').get('disabled')), '["main"]');
+    assert.equal(env.native.files.get(oldPath), raw);
+  }
+});
+
 await check('插件发现与上报使用真实平台号、版本和插件标识，H5 文件能力降级', async () => {
   for (const [platform, expected] of [['APP-IOS', 1102], ['APP-ANDROID', 1101], ['APP-HARMONY', 1106], ['H5', 1101]]) {
     const env = environment(), requests = [];

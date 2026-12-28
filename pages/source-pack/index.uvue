@@ -3,7 +3,12 @@
     <QtPluginRoutes v-if="selected" :key="selected" :platform="selected" @close="closeEditor" @saved="saved" />
     <scroll-view v-else class="plugin-scroll" :class="layout.isTv ? 'qt-tv-scroll' : ''" data-qt-tv-id="source-pack:scroll" direction="vertical" :show-scrollbar="false">
       <view class="plugin-content" :class="layout.isWide ? 'plugin-content-wide' : ''">
-        <QtCard class="plugin-card" :title="migration ? '选择要继续使用的平台' : '安装平台插件'" :description="intro" elevated>
+        <QtCard class="plugin-card" :title="store.migration ? '迁移原有音乐平台' : '安装平台插件'" :description="intro" elevated>
+          <text v-if="store.legacyCustom" class="plugin-note" :style="muted">旧第三方脚本已保留。请导入作者提供的新版插件，或在“线路与数据”中重新添加匿名 HTTP 线路。</text>
+          <view v-if="store.migration" class="plugin-flex">
+            <QtButton v-if="store.pendingCount > 0" class="plugin-action" :label="store.migrating ? '迁移中…' : '继续迁移'" size="sm" :disabled="busy || store.migrating" data-qt-tv-id="plugin:resume-migration" @click="retryMigration" />
+            <QtButton class="plugin-action" :label="store.pendingCount > 0 ? '停止自动迁移' : '知道了'" variant="ghost" size="sm" :disabled="busy" data-qt-tv-id="plugin:stop-migration" @click="stopMigration" />
+          </view>
           <QtButton data-qt-tv-id="source-pack:guide" label="查看插件安装与换源教程" variant="ghost" size="sm" @click="openGuide" />
           <QtButton v-if="resumeTrack" :label="'继续播放 · ' + resumeTrack" icon="play" @click="resume" />
           <view class="plugin-flex">
@@ -15,7 +20,7 @@
           <QtButton label="账号与平台管理" variant="ghost" size="sm" @click="openAccounts" />
         </QtCard>
         <QtCard class="plugin-card" title="已安装" :description="engineText">
-          <text v-if="installed.length == 0" class="plugin-note" :style="muted">从下方目录选择常用平台。每个平台都能单独安装、更新和调整线路。</text>
+          <text v-if="installed.length == 0 && !store.migration" class="plugin-note" :style="muted">从下方目录选择常用平台。每个平台都能单独安装、更新和调整线路。</text>
           <view v-for="row in installed" :key="row.id" class="plugin-entry" :style="divider">
             <view class="plugin-header">
               <view class="plugin-text">
@@ -97,7 +102,7 @@ import { musicApi } from "@/services/music-api";
 import { engineStatus, engineVersion, lastEngineError } from "@/services/source-engine";
 import { pluginState, pluginSlot, pluginProblem, pluginReady, ensureLocalStateRestored, pluginRevision,
   PLUGINS_CHANGED_EVENT, pluginRevoked, versionRevoked } from "@/services/plugin-files";
-import { changePlugin, discoverPlugins, downloadPlugin, installPlugin, previewPlugin, platformRoutes } from "@/services/plugin-catalog";
+import { changePlugin, discoverPlugins, downloadPlugin, installPlugin, migrateLegacyPlugins, previewPlugin, platformRoutes, stopLegacyMigration } from "@/services/plugin-catalog";
 import type { PluginOffer, PluginPreview } from "@/services/plugin-catalog";
 import { routeObjects, routeList } from "@/services/plugin-routes";
 
@@ -130,10 +135,12 @@ let alive = true;
 let sequence = 0;
 let pasteToken = 0;
 
-const migration = computed((): boolean => store.migration);
-const intro = computed((): string => migration.value ?
-  "旧版脚本已停用。安装常用平台插件即可恢复在线功能，原有账号、收藏、歌单和播放历史会保留。" :
-  "每个平台独立提供歌曲数据与播放线路。可设置优先级、下载权限和跨平台换源。");
+const intro = computed((): string => {
+  if (!store.migration) return "每个平台独立提供歌曲数据与播放线路。可设置优先级、下载权限和跨平台换源。";
+  if (store.migrating) return "正在安装 " + store.pendingCount + " 个官方平台插件，原有账号、歌单、收藏和播放历史会保留。";
+  if (store.pendingCount > 0) return "还有 " + store.pendingCount + " 个平台待迁移。联网后会重试，也可以从文件安装官方插件。";
+  return "原有账号、歌单、收藏和播放历史已保留。";
+});
 const resumeTrack = computed((): string => {
   void tick.value;
   const current = player.current;
@@ -326,6 +333,26 @@ async function confirmInstall(): Promise<void> {
     toast("插件安装完成");
   } catch (e) { toast(clean(e)); }
   finally { finishLoading(loading); busy.value = false; refreshState(); }
+}
+async function retryMigration(): Promise<void> {
+  if (busy.value || store.migrating) return;
+  try {
+    await migrateLegacyPlugins();
+    if (alive && !customCatalog.value) await refreshCatalog(false);
+  } catch (e) { toast(clean(e)); }
+  finally { refreshState(); }
+}
+async function stopMigration(): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  const revision = pluginRevision();
+  try {
+    if (store.pendingCount > 0 && !await qtConfirm({ title: "停止自动迁移？",
+      content: "已装插件和旧版文件都会保留。剩余平台需要手动安装。",
+      confirmText: "停止自动迁移", cancelText: "取消", showCancel: true })) return;
+    if (alive) await stopLegacyMigration(revision);
+  } catch (e) { toast(clean(e)); }
+  finally { busy.value = false; refreshState(); }
 }
 async function operate(row: Installed, action: string): Promise<void> {
   if (busy.value) return;
