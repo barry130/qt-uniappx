@@ -1,7 +1,7 @@
 /**
  * iOS JavaScriptCore prelude，泵协议与 Android/Harmony 同源。
  *
- * 作用：把老引擎/老 WebView 缺失的运行时补齐，并把「bundle 需要宿主提供的能力」接成一条
+ * 作用：把老引擎/老 WebView 缺失的运行时补齐，并把「插件 需要宿主提供的能力」接成一条
  * **原生可拉取的队列**（见《qt-uniappx-V8引擎方案.md》）：
  *
  *   JS → 原生：不直接调用原生函数，而是把待办推进队列（httpQueue / timerQueue / results）
@@ -69,7 +69,7 @@ export const QT_JS_PRELUDE = `
   }
 
   globalThis.__qtHost = {
-    // 宿主平台号（1101 安卓 / 1102 iOS）：bundle 的行级 platforms 过滤按它生效，
+    // 宿主平台号（1101 安卓 / 1102 iOS）：插件线路 systems 过滤按它生效，
     // 与 astral 的 qt_app_update.type 同源
     platform: 1102,
     request: function (url, opts) {
@@ -122,7 +122,7 @@ export const QT_JS_PRELUDE = `
   };
 
   // ---------- 宿主能力：定时器 ----------
-  // ChainBudget 依赖 setTimeout 切分片，所以必须由原生真正推进（QuickJS 自己没有事件循环）
+  // 插件宿主通过原生定时器限制单次请求和整条播放线路的等待时间。
   var timerSeq = 0, timers = {}, timerQueue = [];
 
   globalThis.setTimeout = function (fn, ms) {
@@ -148,8 +148,7 @@ export const QT_JS_PRELUDE = `
     if (t.repeat > 0) { timerQueue.push({ k: 'T', id: id, ms: t.repeat }); } else { delete timers[id]; }
   };
 
-  // ---------- bundle 入口注册表 ----------
-  // source-bundle.js 末尾会写 globalThis.__qtEntries = { getPlayUrl, verifyPlayable, bundleInfo }
+  // 装载插件宿主后，桥接层将此对象替换为运行实例的入口表。
   globalThis.__qtEntries = {};
 
   var opSeq = 0, ops = {}, results = [];
@@ -159,7 +158,7 @@ export const QT_JS_PRELUDE = `
     var id = String(++opSeq);
     var fn = globalThis.__qtEntries ? globalThis.__qtEntries[name] : null;
     if (typeof fn !== 'function') {
-      results.push({ k: 'R', id: id, ok: 0, value: '', error: 'bundle 未注册入口: ' + String(name) });
+      results.push({ k: 'R', id: id, ok: 0, value: '', error: '插件未注册入口：' + String(name) });
       return id;
     }
     var args = [];
