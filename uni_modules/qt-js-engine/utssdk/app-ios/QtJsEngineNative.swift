@@ -69,7 +69,7 @@ public final class QtJsEngineNative: NSObject, WKNavigationDelegate, WKURLScheme
             Self.onMain {
                 guard let self = self, self.epoch == generation else { return }
                 guard let list = list, error == nil else {
-                    self.failPreparation("无法创建音源包网络隔离规则：" + (error?.localizedDescription ?? "unknown error"))
+                    self.failPreparation("无法创建音源插件网络隔离规则：" + (error?.localizedDescription ?? "unknown error"))
                     return
                 }
                 let config = WKWebViewConfiguration()
@@ -186,13 +186,13 @@ public final class QtJsEngineNative: NSObject, WKNavigationDelegate, WKURLScheme
                 reply(callback, "", "音源引擎未就绪")
                 return
             }
-            guard slot == "meta" || slot == "play" else {
-                reply(callback, "", "未知音源包槽位")
+            guard slot == "plugins" else {
+                reply(callback, "", "未知音源插件槽位")
                 return
             }
             let bytes = Data(source.utf8)
             guard !bytes.isEmpty && bytes.count <= maxBytes else {
-                reply(callback, "", "音源包为空或超过 8MB 上限")
+                reply(callback, "", "音源插件为空或超过 8MB 上限")
                 return
             }
             shared.moduleSeq += 1
@@ -216,7 +216,7 @@ public final class QtJsEngineNative: NSObject, WKNavigationDelegate, WKURLScheme
               url.user == nil, url.password == nil, url.query == nil,
               request.httpMethod == "GET" || request.httpMethod == "HEAD" else {
             urlSchemeTask.didFailWithError(NSError(domain: "qt.source", code: 403, userInfo: [
-                NSLocalizedDescriptionKey: "音源包只能读取已提供的本地模块"
+                NSLocalizedDescriptionKey: "音源插件只能读取已提供的本地模块"
             ]))
             return
         }
@@ -419,6 +419,14 @@ public final class QtJsEngineNative: NSObject, WKNavigationDelegate, WKURLScheme
                 let message = missing ? "ENOENT: 文件不存在" : error.localizedDescription
                 DispatchQueue.main.async { callback("0", "", message) }
             }
+        }
+    }
+
+    public static func pluginDigest(_ content: String, _ callback: @escaping (String, String, String) -> Void) {
+        crypto.async {
+            let data = Data(content.utf8)
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            DispatchQueue.main.async { callback("1", digest + ":" + String(data.count), "") }
         }
     }
 

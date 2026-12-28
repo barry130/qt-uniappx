@@ -1,17 +1,12 @@
 /**
  * 换源（qt-uniappx 端）：当前源不支持该歌曲时，搜索其他源里同一首歌并展示。
  *
- * 与 qt-pc 的 src/lib/source-switch.ts 同口径（人工保持同步）：
- * - 默认聚合搜索（musicApi.allSearch，单源失败跳过）；指定平台时只搜索该平台，
- *   分开缓存，避免聚合前 20 条遮住已选择的来源；只消费包注册表已有的源；
- * - 评分取自 store/player.ts 的 pickBestMatch：歌名相同 +10 / 包含 +5，
- *   歌手相同 +6 / 包含 +3，≤0 视为不是同一首歌直接丢弃；
- * - 聚合模式排除当前平台；指定平台排除当前曲目；按 platform:id 去重，
- *   分数降序；最多留 20 条。
+ * 候选只来自本曲、本音质允许借用的线路。宿主先校验同录音，移动端再按相关性排序。
  */
 import type { Song } from "@/types/music";
 import { musicApi } from "@/services/music-api";
 import { assertSourceEnabled, SOURCE_POLICY_CHANGED_EVENT } from "@/services/source-policy";
+import { PLUGINS_CHANGED_EVENT } from "@/services/plugin-files";
 
 /** 候选上限：够滑又不至于一次渲染太多行 */
 export const MAX_CANDIDATES = 20;
@@ -62,8 +57,8 @@ let cacheGeneration = 0;
 let nextRequest = 0;
 const requests = new Map<string, number>();
 
-function cacheKeyOf(song: Song, page: number, size: number, targetSource: string = ""): string {
-  return song.platform + ":" + song.id + ":" + page + ":" + size + (targetSource.length > 0 ? ":" + targetSource : "");
+function cacheKeyOf(song: Song, page: number, size: number, targetSource: string, quality: string): string {
+  return JSON.stringify([song.platform, song.id, song.version, song.isrc, song.duration, quality, page, size, targetSource]);
 }
 
 /** 取缓存（过期/缺失返回 null）；命中就把该条挪到队尾，维持 FIFO */
@@ -136,11 +131,12 @@ export function clearSourceSwitchCache(): void {
   cacheItems.splice(0, cacheItems.length);
 }
 uni.$on(SOURCE_POLICY_CHANGED_EVENT, clearSourceSwitchCache);
+uni.$on(PLUGINS_CHANGED_EVENT, clearSourceSwitchCache);
 
 /** 同步窥一眼首页缓存（未命中返回 null）：面板用它决定要不要先显示 loading */
-export function peekSourceCandidates(song: Song, targetSource: string = ""): Song[] | null {
+export function peekSourceCandidates(song: Song, targetSource: string = "", quality: string = "320"): Song[] | null {
   if (song == null) return null;
-  return cacheGet(cacheKeyOf(song, 1, 5, targetSource));
+  return cacheGet(cacheKeyOf(song, 1, 5, targetSource, quality));
 }
 
 /**
@@ -157,12 +153,13 @@ export async function findSourceCandidates(
   size = 5,
   force: boolean = false,
   targetSource: string = "",
+  quality: string = "320",
 ): Promise<Song[]> {
   if (song == null) return [];
   const keyword = [song.name, song.singer].filter((part) => part != null && part.length > 0).join(" ").trim();
   if (keyword.length == 0) return [];
   if (targetSource.length > 0) assertSourceEnabled(targetSource);
-  const key = cacheKeyOf(song, page, size, targetSource);
+  const key = cacheKeyOf(song, page, size, targetSource, quality);
   if (!force) {
     const cached = cacheGet(key);
     if (cached != null) return cached;
@@ -173,9 +170,7 @@ export async function findSourceCandidates(
   requests.set(key, request);
   try {
     // A selected platform gets its own request/cache; an aggregate top-20 cannot hide it.
-    const all = targetSource.length > 0
-      ? await musicApi.search(keyword, targetSource, "song", page, size) as Song[]
-      : await musicApi.allSearch(keyword, page, size);
+    const all = await musicApi.switchCandidates(song, quality, page, size, targetSource);
     const seen: string[] = [];
     const picked: { song: Song; score: number }[] = [];
     for (let i = 0; i < all.length; i++) {

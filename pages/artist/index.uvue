@@ -288,7 +288,7 @@ import { musicApi } from "@/services/music-api";
 import { startPagedAllJob, clearPagedAllJob } from "@/services/paged-all";
 import type { PagedAllJob, PagedAllPage, PagedAllState } from "@/services/paged-all";
 import { resolveArtistId } from "@/services/artist-id";
-import { packsFingerprint, SOURCE_PACKS_CHANGED_EVENT } from "@/services/source-update";
+import { pluginFingerprint, PLUGINS_CHANGED_EVENT } from "@/services/plugin-files";
 import { usePlayerStore } from "@/stores/player";
 import { useSourceStore } from "@/stores/source";
 import { useQtLayout } from "@/uni_modules/qt-ui/composables/use-qt-layout";
@@ -611,7 +611,7 @@ onLoad((option) => {
  */
 async function fetchPage(page: number, context: ArtistPageContext): Promise<PagedAllPage> {
   const assertContext = (): void => {
-    if (packsFingerprint() == context.packFingerprint) return;
+    if (pluginFingerprint() == context.packFingerprint) return;
     clearPagedAllJob(context.key);
     throw new Error("音源包已变更，请重新加载");
   };
@@ -635,7 +635,7 @@ function detach(): void {
 
 function ensureLoad(): void {
   if (pageDisposed) return;
-  const fp = packsFingerprint();
+  const fp = pluginFingerprint();
   // 注册表异步到达：首帧可能按兜底值取过一页，真实上限一到就整页重拉，
   // 否则首页粒度与后续页不一致，「满页 = 还有下一页」的推断会失真。
   const pageSize = musicApi.clampSearchPageSize(sourceStore.current as Source, ARTIST_PAGE_SIZE);
@@ -688,7 +688,7 @@ async function startLoad(): Promise<void> {
   }
   if (pageDisposed || key != cacheKey) return;
   const pageSize = musicApi.clampSearchPageSize(context.source, ARTIST_PAGE_SIZE);
-  if (pageSize != context.pageSize || sourceStore.current != context.source || packsFingerprint() != context.packFingerprint) {
+  if (pageSize != context.pageSize || sourceStore.current != context.source || pluginFingerprint() != context.packFingerprint) {
     ensureLoad();
     return;
   }
@@ -842,7 +842,7 @@ async function handlePickerConfirm(selectedIds: string[]): Promise<void> {
 onMounted(() => {
   sourceStore.restore();
   ensureLoad();
-  uni.$on(SOURCE_PACKS_CHANGED_EVENT, onPacksChanged);
+  uni.$on(PLUGINS_CHANGED_EVENT, onPacksChanged);
 });
 onShow(() => {
   sourceStore.restore();
@@ -850,7 +850,7 @@ onShow(() => {
 });
 onUnmounted(() => {
   pageDisposed = true;
-  uni.$off(SOURCE_PACKS_CHANGED_EVENT, onPacksChanged);
+  uni.$off(PLUGINS_CHANGED_EVENT, onPacksChanged);
   // 只退订：任务留在缓存里继续跑完，下次进同一个歌手页直接拿到全量
   detach();
 });

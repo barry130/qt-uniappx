@@ -54,7 +54,7 @@ import type { AccountFmOptions, AccountFmSelection } from "@/services/fm-options
 import { SOURCE_AUTH_CHANGED_EVENT, readSourceMetaAuthIdentity, sourceMetaAuthCurrent } from "@/services/source-auth";
 import type { SourceMetaAuthIdentity } from "@/services/source-auth";
 import { parseJsonToUtso } from "@/services/http";
-import { SOURCE_PACKS_CHANGED_EVENT } from "@/services/source-update";
+import { PLUGINS_CHANGED_EVENT } from "@/services/plugin-files";
 import { SOURCE_POLICY_CHANGED_EVENT, sourceEnabled } from "@/services/source-policy";
 import { SONG_STYLE_ENABLED_CHANGED_EVENT } from "@/services/song-style";
 
@@ -974,7 +974,7 @@ const radio = reactive(new RadioStore()) as RadioStore;
 function onRecommendationEnvironmentChanged(): void { radio.onRecommendationEnvironmentChanged(); }
 uni.$on(RECOMMENDATION_SOURCE_CHANGED_EVENT, onRecommendationEnvironmentChanged);
 uni.$on(SOURCE_AUTH_CHANGED_EVENT, onRecommendationEnvironmentChanged);
-uni.$on(SOURCE_PACKS_CHANGED_EVENT, onRecommendationEnvironmentChanged);
+uni.$on(PLUGINS_CHANGED_EVENT, onRecommendationEnvironmentChanged);
 uni.$on(SOURCE_POLICY_CHANGED_EVENT, onRecommendationEnvironmentChanged);
 uni.$on(SONG_STYLE_ENABLED_CHANGED_EVENT, onRecommendationEnvironmentChanged);
 uni.$on("qt-session-changed", onRecommendationEnvironmentChanged);

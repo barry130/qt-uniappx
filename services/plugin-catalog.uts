@@ -1,0 +1,272 @@
+import { apiRequest, downloadExternalFile, parseJsonToUtso } from "@/services/http";
+import { getCurrentVersionCode } from "@/services/app-version";
+import { ensureDataEngine, invokeSource, lastEngineError, validatePluginConfig } from "@/services/source-engine";
+import { collectUnusedPlugins, commitPlugins, copyPluginState, currentPlatform, ensureLocalStateRestored,
+  inspectPlugin, MAX_PLUGIN_BYTES, pluginProblem, pluginRevision, pluginSlot, pluginState, PLUGINS_CHANGED_EVENT,
+  readTextFileAt, readVerified, removeFileAt } from "@/services/plugin-files";
+import type { CheckedPlugin, PluginState, PluginVersion } from "@/services/plugin-files";
+import { logWarn } from "@/services/logger";
+
+export type PluginOffer = {
+  id: string; name: string; platform: string; code: number; version: string;
+  size: number; sha256: string; url: string; permissions: string[]; notes: string;
+};
+export type PluginPreview = { file: CheckedPlugin; revision: number; expires: number };
+export const PLUGIN_BADGE_EVENT = "qt-plugin-update-badge";
+export const PLUGIN_UPDATES_EVENT = "qt-plugin-updates";
+const CHECK_INTERVAL = 4 * 60 * 60 * 1000;
+let catalog: PluginOffer[] = [];
+let lastCheck = 0;
+let discovery: Promise<PluginOffer[]> | null = null;
+let mutations: Promise<void> = Promise.resolve();
+
+function serialized(work: () => Promise<void>): Promise<void> {
+  const task = mutations.then(work);
+  mutations = task.catch(() => {});
+  return task;
+}
+
+function validLink(url: string): boolean {
+  // Direct files may be hosted on a CDN. Never attach application headers.
+  return /^https:\/\/(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}(?::443)?(?:[/?]|$)/i.test(url)
+    && !/[\\\s#]/.test(url) && !/\.(?:local|internal|localhost)(?:[/:?]|$)/i.test(url);
+}
+
+async function downloadOnce(url: string): Promise<string> {
+  if (!validLink(url)) throw new Error("请输入公网 HTTPS 插件地址");
+  const path = await new Promise<string>((resolve, reject) => {
+    let task: any = null;
+    let tooLarge = false;
+    downloadExternalFile({
+      url, filePath: "", timeoutMs: 60000,
+      onTask: (value) => { task = value; },
+      onProgress: (received, total) => {
+        if (received > MAX_PLUGIN_BYTES || total > MAX_PLUGIN_BYTES) {
+          tooLarge = true;
+          if (task != null) task.abort();
+        }
+      },
+      success: result => {
+        if (!tooLarge && result.statusCode == 200 && result.tempFilePath) resolve(result.tempFilePath);
+        else {
+          if (result.tempFilePath) void removeFileAt(result.tempFilePath);
+          reject(new Error(tooLarge ? "插件不能超过 4 MiB" : "插件下载失败"));
+        }
+      },
+      fail: () => reject(new Error(tooLarge ? "插件不能超过 4 MiB" : "插件下载失败，请检查网络"))
+    });
+  });
+  try { return await readTextFileAt(path); }
+  finally { await removeFileAt(path); }
+}
+
+export async function downloadPlugin(url: string): Promise<string> {
+  const text = await downloadOnce(url.trim());
+  if (/^\s*<(?:!doctype|html|a\s)/i.test(text)) {
+    const link = /href="(https:\/\/[^"]+)"/i.exec(text);
+    if (link != null && link[1] != url) return await downloadOnce(link[1].replace(/&amp;/g, "&"));
+  }
+  return text;
+}
+
+function parseCatalog(data: UTSJSONObject): PluginOffer[] {
+  if (data.getNumber("schema") != 4 || data.getNumber("hostApiVersion") != 2) throw new Error("插件目录版本不兼容");
+  const list = data.get("plugins") as UTSJSONObject[] | null;
+  if (list == null || !Array.isArray(list) || list.length > 128) throw new Error("目录插件数量不合法");
+  const result: PluginOffer[] = [];
+  for (const row of list) {
+    const systems = row.get("systems") as number[] | null;
+    if (systems == null || !systems.includes(currentPlatform())) continue;
+    const offer: PluginOffer = {
+      id: row.getString("id") ?? "", name: row.getString("name") ?? "", platform: row.getString("platform") ?? "",
+      code: row.getNumber("versionCode") ?? 0, version: row.getString("versionName") ?? "",
+      size: row.getNumber("size") ?? 0, sha256: row.getString("sha256") ?? "", url: row.getString("url") ?? "",
+      permissions: (row.get("permissions") as string[] | null) ?? [], notes: row.getString("notes") ?? ""
+    };
+    if (!offer.name || !offer.version || !validLink(offer.url) || !/^[a-f0-9]{64}$/.test(offer.sha256)
+        || !Number.isSafeInteger(offer.code) || offer.code < 1 || offer.size < 1 || offer.size > MAX_PLUGIN_BYTES
+        || row.getNumber("apiVersion") != 2 || result.some(x => x.id == offer.id || x.platform == offer.platform)) {
+      throw new Error("插件目录条目无效或重复");
+    }
+    result.push(offer);
+  }
+  return result;
+}
+
+async function officialCatalog(): Promise<PluginOffer[]> {
+  await ensureLocalStateRestored();
+  const query = new UTSJSONObject();
+  query.set("platform", currentPlatform());
+  query.set("hostApiVersion", 2);
+  const version = getCurrentVersionCode();
+  if (version > 0) query.set("appVersionCode", version);
+  const entries = parseCatalog(await apiRequest("app/source/plugins", query));
+  if (entries.some(row => row.id != "quietmusic." + row.platform)) throw new Error("官方目录含有未授权的平台");
+  catalog = entries;
+  lastCheck = Date.now();
+  uni.$emit(PLUGIN_BADGE_EVENT);
+  return entries;
+}
+
+export async function discoverPlugins(force: boolean = false, address: string = ""): Promise<PluginOffer[]> {
+  if (address.length > 0) return parseCatalog(parseJsonToUtso(await downloadPlugin(address)));
+  if (!force && lastCheck > 0 && Date.now() - lastCheck < CHECK_INTERVAL) return catalog;
+  if (discovery != null) return await discovery;
+  const task = officialCatalog();
+  discovery = task;
+  try { return await task; } finally { if (discovery == task) discovery = null; }
+}
+
+export function pluginUpdates(): PluginOffer[] {
+  return catalog.filter(item => {
+    const row = pluginSlot(item.id);
+    return row != null && !row.pinned && row.active.manifest.getString("platform") == item.platform
+      && (row.active.manifest.getNumber("versionCode") ?? 0) < item.code;
+  });
+}
+
+export async function discoverUpdatesAtStartup(): Promise<void> {
+  try {
+    await ensureLocalStateRestored();
+    uni.$emit(PLUGIN_BADGE_EVENT);
+    if (pluginState().plugins.length == 0) return;
+    await discoverPlugins();
+    if (pluginUpdates().length > 0) uni.$emit(PLUGIN_UPDATES_EVENT);
+  } catch (_) { logWarn("PluginCatalog", "暂时无法获取插件更新"); }
+}
+
+export function platformRoutes(platform: string, data: PluginState = pluginState()): UTSJSONObject {
+  const route = data.routes.get(platform) as UTSJSONObject | null;
+  return route == null ? new UTSJSONObject() : parseJsonToUtso(JSON.stringify(route));
+}
+
+export async function defaultFallback(platform: string): Promise<UTSJSONObject[]> {
+  const raw = await invokeSource("defaultRoutes", JSON.stringify([{ platform }]));
+  return parseJsonToUtso(raw).get("lines") as UTSJSONObject[];
+}
+
+function checkVersion(file: CheckedPlugin): void {
+  const meta = file.version.manifest;
+  const id = meta.getString("id") ?? "";
+  const platform = meta.getString("platform") ?? "";
+  const current = pluginSlot(id);
+  const owner = pluginSlot(platform);
+  if ((owner != null && owner.active.manifest.getString("id") != id) ||
+      (current != null && current.active.manifest.getString("id") != id)) {
+    throw new Error("插件标识或平台已被占用");
+  }
+  if (current == null) {
+    if (pluginState().plugins.length >= 64) throw new Error("最多安装 64 个插件");
+    return;
+  }
+  if (current.active.manifest.getString("platform") != platform || current.active.manifest.getString("format") != meta.getString("format")) {
+    throw new Error("更新不能更改插件的平台或类型");
+  }
+  const code = meta.getNumber("versionCode") ?? 0;
+  const old = current.active.manifest.getNumber("versionCode") ?? 0;
+  if (code < old || (code == old && current.active.sha256 != file.version.sha256)) throw new Error("更新版本号必须递增，请使用回退切换旧版");
+}
+
+export async function previewPlugin(text: string, offer: PluginOffer | null = null): Promise<PluginPreview> {
+  await ensureLocalStateRestored();
+  const revision = pluginRevision();
+  const file = await inspectPlugin(text);
+  const v = file.version;
+  const meta = v.manifest;
+  if (offer != null && (v.sha256 != offer.sha256 || v.size != offer.size || meta.getString("id") != offer.id ||
+      meta.getNumber("versionCode") != offer.code || meta.getString("platform") != offer.platform ||
+      meta.getString("versionName") != offer.version || JSON.stringify(meta.get("permissions")) != JSON.stringify(offer.permissions))) {
+    throw new Error("下载内容与插件目录不一致");
+  }
+  checkVersion(file);
+  await validatePluginConfig(meta, platformRoutes(meta.getString("platform") ?? ""));
+  return { file, revision, expires: Date.now() + 600000 };
+}
+
+function report(version: PluginVersion, ok: boolean): void {
+  if (version.manifest.getString("format") != "script") return;
+  const body = new UTSJSONObject();
+  body.set("platform", currentPlatform());
+  body.set("appVersionCode", getCurrentVersionCode());
+  body.set("pluginId", version.manifest.getString("id"));
+  body.set("sourceVersionCode", version.manifest.getNumber("versionCode"));
+  body.set("result", ok ? "success" : "failed");
+  body.set("detail", ok ? "loaded" : "load_error");
+  void apiRequest("app/source/report", body, "POST").catch(() => {});
+}
+
+async function publish(next: PluginState, file: CheckedPlugin | null, checkId: string): Promise<void> {
+  const old = copyPluginState();
+  await commitPlugins(next, file);
+  let error = "";
+  try {
+    if (!(await ensureDataEngine())) throw new Error(lastEngineError());
+    if (checkId && pluginProblem(checkId)) throw new Error(pluginProblem(checkId));
+    if (file != null) report(file.version, true);
+  } catch (e) {
+    if (file != null) report(file.version, false);
+    old.revision = pluginRevision();
+    await commitPlugins(old, null);
+    await ensureDataEngine();
+    error = "加载失败，已恢复之前的配置。" + String(e);
+  } finally {
+    uni.$emit(PLUGINS_CHANGED_EVENT, pluginRevision());
+    uni.$emit(PLUGIN_BADGE_EVENT);
+    try { await collectUnusedPlugins(); } catch (_) { logWarn("PluginCatalog", "下次更新时继续清理旧版本"); }
+  }
+  if (error.length > 0) throw new Error(error);
+}
+
+export function installPlugin(preview: PluginPreview): Promise<void> {
+  return serialized(async () => {
+    if (preview.revision != pluginRevision() || Date.now() > preview.expires) throw new Error("插件已变化，请重新预览");
+    const file = await inspectPlugin(preview.file.text);
+    if (file.version.sha256 != preview.file.version.sha256) throw new Error("安装预览已失效");
+    checkVersion(file);
+    const next = copyPluginState();
+    const id = file.version.manifest.getString("id") ?? "";
+    const slot = pluginSlot(id, next);
+    if (slot == null) next.plugins.push({ active: file.version, previous: null, enabled: true, pinned: false });
+    else if (slot.active.sha256 != file.version.sha256) { slot.previous = slot.active; slot.active = file.version; }
+    next.migrated = true;
+    await publish(next, file, id);
+  });
+}
+
+export async function installOffer(offer: PluginOffer): Promise<void> {
+  const text = await downloadPlugin(offer.url);
+  await installPlugin(await previewPlugin(text, offer));
+}
+
+export function changePlugin(id: string, action: string, expected: number): Promise<void> {
+  return serialized(async () => {
+    const next = copyPluginState();
+    const slot = pluginSlot(id, next);
+    if (next.revision != expected || slot == null) throw new Error("插件已变化，请刷新后重试");
+    if (action == "rollback") {
+      const previous = slot.previous;
+      if (previous == null || previous.manifest.getString("id") != id ||
+          previous.manifest.getString("platform") != slot.active.manifest.getString("platform")) throw new Error("没有可用的上一版");
+      await readVerified(previous);
+      slot.previous = slot.active;
+      slot.active = previous;
+      slot.pinned = true;
+    } else if (action == "enable" || action == "disable") slot.enabled = action == "enable";
+    else if (action == "pin" || action == "unpin") slot.pinned = action == "pin";
+    else if (action == "uninstall") next.plugins = next.plugins.filter(item => item.active.manifest.getString("id") != id);
+    else throw new Error("未知插件操作");
+    await publish(next, null, slot.enabled && action != "uninstall" ? id : "");
+  });
+}
+
+export function savePlatformRoutes(platform: string, route: UTSJSONObject, expected: number): Promise<void> {
+  const copy = parseJsonToUtso(JSON.stringify(route));
+  return serialized(async () => {
+    const next = copyPluginState();
+    const row = pluginSlot(platform, next);
+    if (row == null || next.revision != expected || row.active.manifest.getString("platform") != platform) throw new Error("平台已变化，请重新打开");
+    await validatePluginConfig(row.active.manifest, copy);
+    next.routes.set(platform, copy);
+    await publish(next, null, row.enabled ? row.active.manifest.getString("id") ?? "" : "");
+  });
+}

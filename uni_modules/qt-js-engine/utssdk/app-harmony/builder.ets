@@ -54,7 +54,7 @@
  *    所以 index.uts 直接把源码交给本类（`setBundleSource`），拦截时原样返回。
  *    少一次写盘 + 少一次读盘，也少一个「文件权限/路径拼错」的失败面。
  *
- * 2. 拦截**白名单化**：只有 base URL 下的两个固定路径（meta / play）放行，
+ * 2. 拦截白名单：仅放行空白文档与插件宿主模块，
  *    外加 `/`（空白文档，仅作兜底），其余一律 403。
  *    与安卓的 `shouldInterceptRequest` 语义一致——bundle 代码里被收缴过的网络出口
  *    之外，不允许有任何真实网络请求逃逸。
@@ -102,16 +102,12 @@ export interface QtJsHostParams {
   controller: webview.WebviewController;
   /** 页面初始 src；同时作为模块 URL 的 base（import 用绝对 URL，见 index.uts） */
   src: string;
-  /** meta bundle 的受拦路径（形如 /qt-bundle.js） */
+  /** 插件宿主模块 的受拦路径（形如 /qt-bundle.js） */
   bundlePath: string;
-  /** play bundle 的受拦路径（形如 /qt-play-bundle.js） */
-  playPath: string;
   /** 空白文档本体（仅一个 doctype + charset meta，见 index.uts 的 QT_BLANK_HTML） */
   blankHtml: string;
-  /** 取 meta bundle 源码（内存直供） */
+  /** 取 插件宿主模块 源码（内存直供） */
   bundleSource: () => string;
-  /** 取 play bundle 源码（内存直供） */
-  playSource: () => string;
   /** 控制器已与 Web 组件绑定（此时 runJavaScript 才可用） */
   onControllerAttached: () => void;
   /** 页面加载结束 */
@@ -225,7 +221,7 @@ function makeResponse(data: string, mime: string, code: number, reason: string):
     { headerKey: 'Access-Control-Allow-Origin', headerValue: '*' },
     { headerKey: 'Access-Control-Allow-Headers', headerValue: '*' },
     { headerKey: 'Access-Control-Allow-Methods', headerValue: '*' },
-    // 模块图按完整 URL 缓存，播放包用 ?v=N 击穿缓存；no-store 让 meta 热更新也稳定
+    // 每次更新都会新建 WebView，禁用 HTTP 缓存。
     { headerKey: 'Cache-Control', headerValue: 'no-store' }
   ];
   res.setResponseMimeType(mime);
@@ -253,16 +249,13 @@ function makeBlockedResponse(): WebResourceResponse {
 }
 
 /**
- * 拦截处理：只放行三个路径（meta / play / 空白文档），其余 403。
+ * 仅放行插件宿主和空白文档，其余请求返回 403。
  * 与安卓 `V8Client.shouldInterceptRequest` 同语义。
  */
 function handleIntercept(params: QtJsHostParams, url: string): WebResourceResponse {
   const path = pathOf(url);
   if (path === params.bundlePath) {
     return makeScriptResponse(params.bundleSource(), path);
-  }
-  if (path === params.playPath) {
-    return makeScriptResponse(params.playSource(), path);
   }
   if (path === BLANK_PATH) {
     // 兜底：若某些实现会把主框架导航也送进拦截（安卓 21+ 会），这里返回空白文档本体，
@@ -330,11 +323,9 @@ export class QtJsArkWebHost {
   private uiContext: UIContext | null = null;
   private src: string = '';
   private bundlePath: string = '';
-  private playPath: string = '';
   private blankHtml: string = '';
   private hostNodeId: string = '';
   private bundleSource: string = '';
-  private playSource: string = '';
   private attached: boolean = false;
   private ctrlReady: boolean = false;
   private pageReady: boolean = false;
@@ -343,9 +334,8 @@ export class QtJsArkWebHost {
   private readyCb: () => void = () => {};
   private renderGoneCb: () => void = () => {};
 
-  constructor(bundlePath: string, playPath: string, src: string, blankHtml: string, hostNodeId: string) {
+  constructor(bundlePath: string, src: string, blankHtml: string, hostNodeId: string) {
     this.bundlePath = bundlePath;
-    this.playPath = playPath;
     this.src = src;
     this.blankHtml = blankHtml;
     this.hostNodeId = hostNodeId;
@@ -355,10 +345,8 @@ export class QtJsArkWebHost {
       controller: this.controller,
       src: this.src,
       bundlePath: this.bundlePath,
-      playPath: this.playPath,
       blankHtml: this.blankHtml,
       bundleSource: () => this.bundleSource,
-      playSource: () => this.playSource,
       onControllerAttached: () => this.onControllerAttached(),
       onPageEnd: () => this.onPageEnd(),
       onRenderExited: () => this.onRenderExited(),
@@ -368,14 +356,9 @@ export class QtJsArkWebHost {
     };
   }
 
-  /** 交给 meta bundle 源码（页面就绪之前调用即可） */
+  /** 交给 插件宿主模块 源码（页面就绪之前调用即可） */
   setBundleSource(code: string): void {
     this.bundleSource = code;
-  }
-
-  /** 交给 play bundle 源码（每次装载前覆盖；导入用 ?v=N 击穿模块缓存） */
-  setPlaySource(code: string): void {
-    this.playSource = code;
   }
 
   /**
@@ -661,7 +644,7 @@ export class QtJsArkWebHost {
 }
 
 /**
- * 官方音源包 Ed25519 验签（纯 ArkTS 原生实现）。
+ * 官方音源插件 Ed25519 验签（纯 ArkTS 原生实现）。
  * 本机 SDK 的 AsyKeyGenerator.convertKey Promise 重载要求 pubKey、priKey 两个参数；
  * 私钥参数传 null 表示只转换公钥，不是回调式重载。
  */
@@ -783,5 +766,19 @@ function disposeContent(content: ComponentContent<QtJsHostParams>): void {
   try {
     content.dispose();
   } catch (e) {
+  }
+}
+
+export async function pluginDigestNative(content: string, callback: (ok: string, value: string, error: string) => void): Promise<void> {
+  try {
+    const md = cryptoFramework.createMd('SHA256');
+    const bytes = new verifyUtil.TextEncoder().encodeInto(content);
+    await md.update({ data: bytes });
+    const digest = (await md.digest()).data;
+    let hex = '';
+    for (let i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, '0');
+    callback('1', hex + ':' + bytes.length, '');
+  } catch (_) {
+    callback('0', '', '插件摘要计算失败');
   }
 }

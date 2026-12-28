@@ -548,7 +548,7 @@
       </QtSheet>
 
       <QtPlayingStyleSheet v-model:visible="styleOpen" :cover="art()" />
-      <QtPlaybackSourceSheet v-model:visible="playbackSourceOpen" :source="playbackSourceId" :quality="playbackQualityId" :local="playingLocalFile" :podcast="playingPodcast" :file-text="playbackFileText" :section="playbackSourceSection" @source="onPlaybackSourcePicked" @quality="onPlaybackQualityPicked" />
+      <QtPlaybackSourceSheet v-model:visible="playbackSourceOpen" :source="playbackSelectedLine" :original="player.current?.platform ?? ''" :lines="playbackLines" :quality="playbackRequestedQuality" :local="player.current?.platform == 'local'" :podcast="playingPodcast" :file-text="playbackFileText" :section="playbackSourceSection" @source="onPlaybackSourcePicked" @quality="onPlaybackQualityPicked" />
       <qt-action-sheet v-model:visible="sheetVisible" :title="sheetTitle" :actions="sheetActions" :selected-index="sheetSelectedIndex" @select="onSheetSelect" @close="closeActionSheet" />
       <QtPlaylistPicker v-model:visible="showPicker" :song="currentSong" :playlists="player.pickerPlaylists()" :selected-ids="getSelectedPlaylistIds(currentSong)" :anchor-top="pickerAnchorTop" title="加入 / 移出歌单" :create-playlist="createPickerPlaylist" @confirm="handlePickerConfirm" />
     </view>
@@ -640,6 +640,7 @@ import { findSourceCandidates, peekSourceCandidates } from "@/services/source-sw
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { audioPlayer, audioCapabilities, PLAYER_CAPABILITIES_CHANGED_EVENT, PLAYER_PITCH_CHANGED_EVENT } from "@/services/audio-player";
 import { musicApi, isQtAdmin, MusicApi } from "@/services/music-api";
+import type { RouteOption } from "@/services/music-api";
 import { useLyricOffsetStore, LYRIC_OFFSET_MAX_MS, LYRIC_OFFSET_STEP_MS } from "@/stores/lyric-offset";
 import { useLyricSizeStore, LYRIC_SIZE_STEP, LYRIC_SIZE_MIN, LYRIC_SIZE_MAX } from "@/stores/lyric-size";
 import { desktopLyric } from "@/services/desktop-lyric";
@@ -647,7 +648,7 @@ import { platformLabel, platformShort } from "@/services/platform";
 import { SOURCE_QUALITIES_CHANGED_EVENT } from "@/services/source-quality";
 import { isHarmonyOs } from "@/services/app-native";
 import { localFileSizeOf, localFirstDiagnose, readLocalAudioItems } from "@/services/local-first";
-import { savePreferredSource, preferredSource } from "@/services/preferred-source";
+import { savePreferredSource, clearPreferredSource } from "@/services/preferred-source";
 import { sourceEnabled } from "@/services/source-policy";
 import { qtDiag } from "@/services/diag";
 import { beginLoading, finishLoading } from "@/services/ui-loading";
@@ -680,6 +681,8 @@ const queueOpen = ref(false);
 const playingStyle = usePlayingStyle();
 const styleOpen = ref(false);
 const playbackSourceOpen = ref(false);
+const playbackLines = ref<RouteOption[]>([]);
+const playbackSelectedLine = ref("");
 const playbackSourceSection = ref("source");
 const playbackMetadataTick = ref(0);
 const backgroundFailed = ref("");
@@ -2430,7 +2433,7 @@ const sourceSwitchLoading = ref(false);
  * 也不再闪「正在搜索…」（见 services/source-switch.ts）。
  * force = 忽略缓存重搜（长按/重新搜索入口用）。
  */
-async function openSourceSwitch(force: boolean = false, targetSource: string = ""): Promise<void> {
+async function openSourceSwitch(force: boolean = false, targetSource: string = "", lineId: string = ""): Promise<void> {
   const current = player.current;
   if (current == null) return;
   if (sourceSwitchLoading.value) return;
@@ -2438,33 +2441,34 @@ async function openSourceSwitch(force: boolean = false, targetSource: string = "
   // 旧搜索结果，必须把播放动作代次带进异步搜索的守卫。
   const switchRevision = player.playbackRevision();
   const configEpoch = musicApi.playConfigEpoch();
+  const quality = player.effQualityOf(current);
   const valid = (): boolean => pageAlive && pageVisible.value && configEpoch == musicApi.playConfigEpoch()
     && player.playbackRevision() == switchRevision && samePlaybackSong(player.current, current)
-    && (targetSource.length == 0 || sourceRegistry.has(targetSource));
+    && quality == player.effQualityOf(current) && (targetSource.length == 0 || sourceRegistry.has(targetSource));
   const emptyMessage = targetSource.length > 0 ? platformLabel(targetSource) + "没有找到匹配的歌曲" : "其他音源没有找到匹配的歌曲";
   // 命中缓存：同步弹列表，连 showLoading 都不弹（弹了会闪一下）
   if (!force) {
-    const cached = peekSourceCandidates(current, targetSource);
+    const cached = peekSourceCandidates(current, targetSource, quality);
     if (cached != null) {
       if (cached.length == 0) {
         qtShowToast({ title: emptyMessage, icon: "none" });
         return;
       }
-      showSourceCandidates(current, cached);
+      showSourceCandidates(current, cached, lineId);
       return;
     }
   }
   sourceSwitchLoading.value = true;
   const switchToken = beginLoading(targetSource.length > 0 ? "正在搜索" + platformLabel(targetSource) + "…" : "正在搜索其他音源…", false);
   try {
-    const candidates = await findSourceCandidates(current, 1, 5, force, targetSource);
+    const candidates = await findSourceCandidates(current, 1, 5, force, targetSource, quality);
     finishLoading(switchToken);
     if (!valid()) return;
     if (candidates.length == 0) {
       qtShowToast({ title: emptyMessage, icon: "none" });
       return;
     }
-    showSourceCandidates(current, candidates);
+    showSourceCandidates(current, candidates, lineId);
   } catch (_) {
     finishLoading(switchToken);
     if (valid()) qtShowToast({ title: "搜索失败，请稍后再试", icon: "none" });
@@ -2474,7 +2478,7 @@ async function openSourceSwitch(force: boolean = false, targetSource: string = "
 }
 
 /** 完整歌名独占主行；歌手、平台、时长与版本分层显示，便于区分原版和现场版。 */
-function showSourceCandidates(original: Song, candidates: Song[]): void {
+function showSourceCandidates(original: Song, candidates: Song[], lineId: string): void {
   const revision = player.playbackRevision();
   const configEpoch = musicApi.playConfigEpoch();
   const actions: SheetAction[] = candidates.map((c) => ({
@@ -2484,7 +2488,7 @@ function showSourceCandidates(original: Song, candidates: Song[]): void {
   openActionSheet("换源", actions, (_action, index) => {
     if (!pageAlive || !pageVisible.value || configEpoch != musicApi.playConfigEpoch() || player.playbackRevision() != revision || !samePlaybackSong(player.current, original)
       || index < 0 || index >= candidates.length || !sourceRegistry.has(candidates[index].platform)) return;
-    showSourceCandidateDetail(original, candidates[index], revision, "未验证", "");
+    showSourceCandidateDetail(original, candidates[index], revision, "未验证", "", lineId);
   });
 }
 
@@ -2499,58 +2503,76 @@ function sourceCandidateDescription(candidate: Song): string {
   return meta.filter(item => item.length > 0).join(" · ") + (details.length > 0 ? "\n" + details.join(" · ") : "");
 }
 
-function showSourceCandidateDetail(original: Song, candidate: Song, revision: number, status: string, reason: string): void {
+function showSourceCandidateDetail(original: Song, candidate: Song, revision: number, status: string,
+  reason: string, lineId: string): void {
   const configEpoch = musicApi.playConfigEpoch();
   const expiresAt = Date.now() + 60000;
-  const qualityAtOpen = player.effQualityOf(candidate);
-  const valid = (): boolean => pageAlive && pageVisible.value && sourceRegistry.has(candidate.platform) && configEpoch == musicApi.playConfigEpoch() && Date.now() < expiresAt && qualityAtOpen == player.effQualityOf(candidate) && player.playbackRevision() == revision && samePlaybackSong(player.current, original);
+  const qualityAtOpen = player.effQualityOf(original);
+  const valid = (): boolean => pageAlive && pageVisible.value && sourceRegistry.has(candidate.platform)
+    && configEpoch == musicApi.playConfigEpoch() && Date.now() < expiresAt && qualityAtOpen == player.effQualityOf(original)
+    && player.playbackRevision() == revision && samePlaybackSong(player.current, original);
   if (!valid()) return;
-  const actions: SheetAction[] = [{ name: "使用这个音源播放" }, { name: "检查音源" }];
-  openActionSheet(candidate.name + " · " + platformShort(candidate.platform) + "\n" + status + (reason.length > 0 ? "\n" + reason : ""), actions, async (_action, index) => {
-    if (!valid()) { qtShowToast({ title: "播放或音源设置已变化，请重新打开换源", icon: "none" }); return; }
-    if (index == 0) { applySourceCandidate(candidate); return; }
-    const loading = beginLoading("正在检查音源…", false);
+  const actions: SheetAction[] = [{ name: "仅本次播放" }, { name: "记住这首歌的线路" }, { name: "检查线路" }];
+  const label = playbackLines.value.find(row => row.platform == candidate.platform && row.lineId == lineId)?.name ?? "";
+  openActionSheet(candidate.name + " · " + platformShort(candidate.platform) + " " + label + "\n" + status +
+    (reason.length > 0 ? "\n" + reason : ""), actions, async (_action, index) => {
+    if (!valid()) { qtShowToast({ title: "播放或插件设置已变化，请重新选择", icon: "none" }); return; }
+    const choice = musicApi.lineChoice(candidate.platform, lineId, candidate.platform == original.platform ? null : candidate);
+    if (index == 0 || index == 1) {
+      await applySourceCandidate(original, candidate, lineId, choice, index == 0 ? "once" : "remember");
+      return;
+    }
+    const loading = beginLoading("正在检查线路…", false);
     let nextStatus = "未验证";
     let nextReason = "";
     try {
-      const quality = player.effQualityOf(candidate);
-      const result = await musicApi.sourceAvailability(candidate, quality, true);
-      const state = result.get("state") as string | null;
+      const result = await musicApi.sourceAvailability(original, qualityAtOpen, true, choice);
+      const state = result.getString("state");
       if (state == "playable") nextStatus = "整曲预检通过";
       else if (state == "preview") nextStatus = "检测到试听";
       else if (state == "auth-required") nextStatus = "需登录或会员";
       else if (state == "unavailable") nextStatus = "暂不可用";
-      const actual = result.get("actualSource") as string | null;
-      const actualQuality = result.get("actualQuality") as string | null;
-      const detail = result.get("reason") as string | null;
-      nextReason = detail != null ? detail : "";
-      if (actualQuality != null) nextStatus += " · " + actualQuality;
-      if (actual != null && actual != candidate.platform) nextReason += "（" + platformShort(actual) + "）";
-      const checkedAt = result.get("checkedAt") as number | null;
-      if (checkedAt != null && checkedAt > 0) nextReason += " · " + new Date(checkedAt).toLocaleTimeString();
-      if (player.effQualityOf(candidate) != quality) { nextStatus = "未验证"; nextReason = "音质已变化，请重新检查"; }
-    } catch (_) { nextReason = "检查未完成，请检查网络或更新音源包后重试"; }
+      const quality = result.getString("actualQuality") ?? "";
+      if (quality) nextStatus += " · " + playbackQualityLabel(candidate.platform, quality);
+      nextReason = result.getString("reason") ?? "";
+    } catch (_) { nextReason = "检查未完成，请检查网络或更新插件后重试"; }
     finally { finishLoading(loading); }
-    if (valid()) showSourceCandidateDetail(original, candidate, revision, nextStatus, nextReason);
+    if (valid()) showSourceCandidateDetail(original, candidate, revision, nextStatus, nextReason, lineId);
   });
 }
 
-function applySourceCandidate(candidate: Song): void {
-  const current = player.current;
-  if (current == null || candidate == null || !sourceRegistry.has(candidate.platform)) return;
+async function applySourceCandidate(current: Song, candidate: Song, lineId: string,
+  choice: UTSJSONObject | null, mode: string): Promise<void> {
+  const request = ++qualityRequestSeq;
+  const revision = player.playbackRevision();
+  const epoch = musicApi.playConfigEpoch();
+  const quality = player.effQualityOf(current);
+  const valid = (): boolean => pageAlive && pageVisible.value && request == qualityRequestSeq
+    && revision == player.playbackRevision() && epoch == musicApi.playConfigEpoch()
+    && quality == player.effQualityOf(current) && samePlaybackSong(player.current, current);
+  const loading = beginLoading("正在确认播放线路…", false);
+  let saving = false;
   try {
-    savePreferredSource(current, candidate);
-    musicApi.invalidatePlayUrl(current, player.effQualityOf(current));
+    const resolved = await musicApi.resolveForPurpose(current, quality, "play", choice, true, mode == "auto");
+    if (!valid()) return;
+    if (mode != "auto" && (resolved.line?.platform != candidate.platform || resolved.line?.lineId != lineId ||
+      (candidate.platform != current.platform && resolved.line?.targetSong?.id != candidate.id))) throw new Error("线路已变化");
+    saving = true;
+    if (mode == "remember") savePreferredSource(current, candidate, lineId);
+    if (mode == "auto") clearPreferredSource(current);
+    saving = false;
     musicApi.invalidatePreferredSource(current);
+    const next: Song = { ...current, url: resolved.url };
+    const once = mode == "once" ? choice : null;
+    musicApi.commitPlayback(next, quality, resolved, once);
+    if (!player.replaceCurrentPlayback(next, true, once)) return;
+    playbackMetadataTick.value++;
+    refreshBitrateSettled();
+    void loadLyric();
+    qtShowToast({ title: mode == "auto" ? "已恢复自动选线" : mode == "remember" ? "已记住这首歌的线路" : "已切换，仅本次有效", icon: "none" });
   } catch (_) {
-    qtShowToast({ title: "音源偏好保存失败，请重试", icon: "none" });
-    return;
-  }
-  const next: Song = { ...current, url: "", urlFetchedAt: 0 };
-  if (!player.replaceCurrentPlayback(next)) return;
-  playbackMetadataTick.value++;
-  void loadLyric();
-  qtShowToast({ title: "已保存该歌曲的播放音源", icon: "none" });
+    if (valid()) qtShowToast({ title: saving ? "偏好保存失败，请重试" : "线路暂不可用，已保留当前播放", icon: "none" });
+  } finally { finishLoading(loading); }
 }
 
 /** Paint-only focus never changes row geometry, so centering stays valid as playback advances. */
@@ -3360,9 +3382,7 @@ function onPlaybackMetadataChanged(key: string = ""): void {
   if (!pageAlive || !pageVisible.value) return;
   const current = player.current;
   if (current == null) return;
-  const preferred = preferredSource(current);
-  if (key.length > 0 && !key.startsWith(current.platform + ":" + current.id + ":")
-    && (preferred == null || !key.startsWith(preferred.platform + ":" + preferred.id + ":"))) return;
+  if (key.length > 0 && !key.startsWith(current.platform + ":" + current.id + ":")) return;
   playbackMetadataTick.value++;
   refreshBitrate();
 }
@@ -3716,25 +3736,32 @@ let playbackPanelExpires = 0;
 function samePlaybackSong(song: Song | null, expected: Song | null): boolean {
   return song != null && expected != null && song.id == expected.id && song.platform == expected.platform;
 }
-function openPlaybackSource(section: string = "source"): void {
+async function openPlaybackSource(section: string = "source"): Promise<void> {
   const current = player.current;
   if (!pageAlive || !pageVisible.value || current == null || playbackSourceOpen.value) return;
   const request = ++playbackPanelOpenSeq;
   const revision = player.playbackRevision();
-  nextTick(() => {
-    if (!pageAlive || !pageVisible.value || request != playbackPanelOpenSeq
-      || player.playbackRevision() != revision || !samePlaybackSong(player.current, current)) return;
-    playbackPanelSong = current;
-    playbackPanelRevision = revision;
-    playbackPanelEpoch = musicApi.playConfigEpoch();
-    playbackPanelQuality = player.effQualityOf(current);
-    const target = playbackInfo.value?.source ?? current;
-    playbackPanelSource = target.platform + ":" + target.id;
-    playbackPanelTargetQuality = player.effQualityOf(target);
-    playbackPanelExpires = Date.now() + 60000;
-    playbackSourceSection.value = section;
-    playbackSourceOpen.value = true;
-  });
+  const epoch = musicApi.playConfigEpoch();
+  const quality = player.effQualityOf(current);
+  let lines: RouteOption[] = [];
+  if (current.platform != "local" && current.platform != "podcast") {
+    try { lines = await musicApi.routeOptions(current, quality); } catch (_) { lines = []; }
+  }
+  if (!pageAlive || !pageVisible.value || request != playbackPanelOpenSeq || epoch != musicApi.playConfigEpoch()
+      || revision != player.playbackRevision() || quality != player.effQualityOf(current)
+      || !samePlaybackSong(player.current, current)) return;
+  playbackLines.value = lines;
+  playbackPanelSong = current;
+  playbackPanelRevision = revision;
+  playbackPanelEpoch = epoch;
+  playbackPanelQuality = quality;
+  const target = playbackInfo.value?.source ?? current;
+  playbackPanelSource = target.platform + ":" + target.id;
+  playbackPanelTargetQuality = player.effQualityOf(target);
+  playbackSelectedLine.value = playingLocalFile.value ? "" : target.platform + "/" + musicApi.playbackLineId(current, quality);
+  playbackPanelExpires = Date.now() + 60000;
+  playbackSourceSection.value = section;
+  playbackSourceOpen.value = true;
 }
 function closePlaybackSource(): void {
   playbackPanelOpenSeq++;
@@ -3750,27 +3777,28 @@ function playbackPanelValid(): boolean {
     && player.effQualityOf(target) == playbackPanelTargetQuality && Date.now() < playbackPanelExpires;
 }
 function onPlaybackSourcePicked(id: string): void {
-  if (!playbackPanelValid() || !sourceRegistry.has(id)) {
-    qtShowToast({ title: "播放或音源设置已变化，请重新打开", icon: "none" });
+  if (!playbackPanelValid()) {
+    qtShowToast({ title: "播放或插件设置已变化，请重新打开", icon: "none" });
     return;
   }
-  if (playingLocalFile.value || playingPodcast.value) return;
   const current = player.current;
-  if (current != null && id == current.platform) {
-    // The original song is already known; targeted search deliberately excludes its ID.
-    // Clear the fallback URL before offering the original source for checking or playback.
-    const original: Song = { ...current, url: "", urlFetchedAt: 0 };
-    showSourceCandidateDetail(current, original, player.playbackRevision(), "未验证", "");
+  if (current == null || current.platform == "local" || playingPodcast.value) return;
+  if (id == "auto") {
+    void applySourceCandidate(current, current, "", null, "auto");
     return;
   }
-  void openSourceSwitch(false, id);
+  const row = playbackLines.value.find(item => item.platform + "/" + item.lineId == id);
+  if (row == null || !sourceRegistry.has(row.platform)) return;
+  if (row.platform == current.platform) {
+    showSourceCandidateDetail(current, current, player.playbackRevision(), "未验证", "", row.lineId);
+  } else void openSourceSwitch(false, row.platform, row.lineId);
 }
 function onPlaybackQualityPicked(quality: string): void {
   if (!playbackPanelValid()) {
     qtShowToast({ title: "播放或音源设置已变化，请重新打开", icon: "none" });
     return;
   }
-  if (playingLocalFile.value || playingPodcast.value) return;
+  if (player.current?.platform == "local" || playingPodcast.value) return;
   void applyPlaybackQuality(quality);
 }
 function switchQuality(): void { openPlaybackSource("quality"); }
@@ -3782,37 +3810,27 @@ async function applyPlaybackQuality(quality: string): Promise<void> {
   const revision = player.playbackRevision();
   const configEpoch = musicApi.playConfigEpoch();
   const originalQuality = player.effQualityOf(current);
-  const target = musicApi.playbackInfoOf(current, playbackRequestedQuality.value, player.resolvedUrlOf(current)).source;
-  const targetQuality = player.effQualityOf(target);
-  const choices = sourceRegistry.sourceQualities(target.platform);
-  if (!choices.some(item => item.id == quality) || !sourceRegistry.has(target.platform)) return;
+  const choices = sourceRegistry.sourceQualities(current.platform);
+  if (!choices.some(item => item.id == quality) || !sourceRegistry.has(current.platform)) return;
   const valid = (): boolean => pageAlive && pageVisible.value && request == qualityRequestSeq
     && player.playbackRevision() == revision && samePlaybackSong(player.current, current) && musicApi.playConfigEpoch() == configEpoch
-    && player.effQualityOf(current) == originalQuality && player.effQualityOf(target) == targetQuality
-    && sourceRegistry.has(target.platform) && sourceRegistry.sourceQualities(target.platform).some(item => item.id == quality);
+    && player.effQualityOf(current) == originalQuality && sourceRegistry.has(current.platform)
+    && sourceRegistry.sourceQualities(current.platform).some(item => item.id == quality);
   const token = beginLoading("正在切换音质…", false);
   try {
-    const candidate = { ...target, url: "" } as Song;
-    const newUrl = await musicApi.playUrl(candidate, quality);
+    const choice = player.playbackChoice(current);
+    const result = await musicApi.resolveForPurpose(current, quality, "play", choice, true);
     if (!valid()) return;
-    if (newUrl.length == 0) throw new Error("该音质暂不可用");
-    const actualSource = musicApi.playSourceOf(candidate, quality);
-    const actualQuality = musicApi.actualQualityOf(candidate, quality);
-    if (target.platform != current.platform || target.id != current.id) {
-      savePreferredSource(current, target);
-      musicApi.invalidatePlayUrl(current, originalQuality);
-      musicApi.invalidatePreferredSource(current);
-    }
-    if (!player.setSourceQuality(quality, target.platform)) throw new Error("音质设置未保存");
-    const next: Song = { ...player.current!, url: newUrl, urlFetchedAt: candidate.urlFetchedAt, urlSourcePolicy: candidate.urlSourcePolicy };
-    if (!player.replaceCurrentPlayback(next)) return;
+    if (!player.setSourceQuality(quality, current.platform)) throw new Error("音质设置未保存");
+    const next: Song = { ...current, url: result.url };
+    musicApi.commitPlayback(next, quality, result, choice);
+    if (!player.replaceCurrentPlayback(next, true, choice)) return;
     playbackMetadataTick.value++;
-    if (target.platform != current.platform || target.id != current.id) void loadLyric();
+    void loadLyric();
     refreshBitrateSettled();
-    const label = playbackQualityLabel(actualSource.platform, actualQuality.length > 0 ? actualQuality : quality);
+    const label = playbackQualityLabel(result.line?.platform ?? current.platform, result.actualQuality || result.resolvedQuality);
     qtShowToast({ title: "当前音质：" + label, icon: "none" });
   } catch (_) {
-    // Engine fallback already validates the song. Never replace it with an unchecked first search result.
     if (valid()) qtShowToast({ title: "该音质暂不可用，可尝试其他播放来源", icon: "none" });
   } finally {
     finishLoading(token);

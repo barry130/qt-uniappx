@@ -1,6 +1,6 @@
 import { reactive } from "vue";
 import { musicApi, RegistryOfficialQuality, RegistryQuality, RegistrySort, RegistrySource } from "@/services/music-api";
-import { SOURCE_PACKS_CHANGED_EVENT } from "@/services/source-update";
+import { PLUGINS_CHANGED_EVENT } from "@/services/plugin-files";
 import { useSourceStore } from "@/stores/source";
 import { SOURCE_AUTH_CHANGED_EVENT, sourcePlayLoginActive, sourceVipTierOf } from "@/services/source-auth";
 import {
@@ -55,8 +55,8 @@ export type SourceFeature = "charts" | "playlists" | "artist" | "album" | "lates
  *
  * 刷新时机：
  * - 各页面 onShow/onMounted 调 ensure()（幂等，成功过就不再请求）；
- * - 音源包安装/更新/卸载后 SOURCE_PACKS_CHANGED_EVENT 自动重取
- *   （事件在引擎重载完成、播放地址缓存清空之后广播，见 source-update.uts）。
+ * - 音源包安装/更新/卸载后 PLUGINS_CHANGED_EVENT 自动重取
+ *   （事件在引擎重载完成、播放地址缓存清空之后广播，见 plugin-files.uts）。
  */
 class SourceRegistryStore {
   /** Full package catalog, also used for disabled-platform labels and account management. */
@@ -361,7 +361,7 @@ uni.$on(SOURCE_POLICY_CHANGED_EVENT, () => {
 // 在引擎重载后才广播，这里拿到的一定是新版包的清单；重取失败维持原清单，下次
 // ensure 再试。新包的生效判定与旧包缓存无从对比，先清掉回落宿主判定，下面的
 // 重取完成后由 load() 里的 refreshQualityProfiles 首拉重建）
-uni.$on(SOURCE_PACKS_CHANGED_EVENT, () => {
+uni.$on(PLUGINS_CHANGED_EVENT, () => {
   sourceRegistryStore.ready = false;
   profileRefreshGeneration++;
   clearQualityProfiles();

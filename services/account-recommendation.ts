@@ -4,7 +4,7 @@ import { useSourceRegistryStore } from "@/stores/source-registry";
 import { readSourceMetaAuthIdentity, sourceMetaAuthCurrent, sourceMetaAuthAcknowledged, ensureSourceMetaAuthInjected } from "./source-auth";
 import type { SourceMetaAuthIdentity } from "./source-auth";
 import { ensureDataEngine, invokeSource, sourceEngineEpoch, sourceMetaRevision, sourceMetaCurrent } from "./source-engine";
-import { activeMetaPack, ensureLocalStateRestored } from "./source-bundle-fs";
+import { pluginSlot, pluginReady, ensureLocalStateRestored } from "./plugin-files";
 import { sourceEnabled, sourcePolicyRevision } from "./source-policy";
 import { parseJsonToUtso } from "./http";
 import { normalizeAccountFmSelection } from "./fm-options";
@@ -91,9 +91,9 @@ export function accountFmOptionsFor(sourceId: string): AccountFmOptions | null {
   }
   return null;
 }
-function activePackRevision(): string {
-  const pack = activeMetaPack();
-  return pack == null ? "" : JSON.stringify([pack.id, pack.versionCode, pack.updatedAt]);
+function activePluginRevision(sourceId: string): string {
+  const row = pluginSlot(sourceId);
+  return row == null || !pluginReady(sourceId) ? "" : row.active.sha256;
 }
 
 /** Preparation never validates an account via HTTP: only local registry and existing setAuth injection. */
@@ -126,11 +126,11 @@ export function prepareAccountRecommendationContext(sourceId: string, kind: Reco
       checkIdentity();
       await ensureLocalStateRestored();
       checkIdentity();
-      const packRevision = activePackRevision();
-      if (packRevision.length == 0) throw failure("UNSUPPORTED");
+      const pluginRevision = activePluginRevision(sourceId);
+      if (pluginRevision.length == 0) throw failure("UNSUPPORTED");
       if (!(await ensureDataEngine())) throw failure("UNSUPPORTED");
       checkIdentity();
-      if (packRevision != activePackRevision()) throw failure("AUTH_CHANGED");
+      if (pluginRevision != activePluginRevision(sourceId)) throw failure("AUTH_CHANGED");
       const context: AccountRecommendationContext = { sourceId, kind, accountId: identity.accountId,
         nickname: identity.nickname, accountSession: identity.accountSession, authRevision: identity.authRevision,
         metaAuthRevision: identity.metaAuthRevision, metaRevision: sourceMetaRevision(), policyRevision, engineEpoch: epoch };

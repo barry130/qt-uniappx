@@ -1,0 +1,118 @@
+name: Validate plugins
+on:
+  push:
+    branches: [ci/plugin-v2-u-20261228]
+permissions:
+  contents: write
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      QT_SKIP_SIGN: '1'
+      QT_NET_TESTS: '0'
+      NO_COLOR: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26.15.1'
+          package-manager-cache: false
+      - name: Check 1
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          (
+            set -e
+            npm ci --no-audit --ignore-scripts
+          ) 2>&1 | tee "$RUNNER_TEMP/step-1.log"
+      - name: Check 2
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          (
+            set -e
+            node --input-type=module <<'JS'
+            import {execFileSync} from "node:child_process"
+            import {transform} from "esbuild"
+            import {readFileSync, existsSync} from "node:fs"
+            import {resolve,dirname} from "node:path"
+            const files=execFileSync("git",["ls-files"],{encoding:"utf8"}).split("\n").filter(p=>/\.(?:ts|uts|uvue)$/.test(p)&& !p.includes("utssdk/app-") && !p.endsWith(".d.ts") && !p.includes("node_modules"))
+            let errors=0
+            for (const file of files) {
+             let txt=readFileSync(file,"utf8")
+             if(file.endsWith(".uvue"))txt=txt.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1]||""
+             for(const row of txt.matchAll(/from\s+["'](@\/|\.\.?\/)([^"']+)["']/g)){
+                const dep=resolve(row[1]==="@/"?".":dirname(file),row[1]==="@/"?row[2]:row[1]+row[2])
+                if(!["",".ts",".uts",".js",".uvue"].some(ext=>existsSync(dep+ext))){console.log("MISSING",file,row[2]);errors++}
+             }
+             try{await transform(txt,{sourcefile:file,loader:"ts",logLevel:"silent"})}catch(e){console.log("SYNTAX",file,e.errors.map(x=>[x.location?.line,x.text]).slice(0,2));errors++}
+            }
+            console.log("Scripts",files.length,"findings",errors)
+            if(errors)process.exitCode=1;
+            JS
+          ) 2>&1 | tee "$RUNNER_TEMP/step-2.log"
+      - name: Check 3
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          (
+            set -e
+            node --input-type=module <<'JS'
+            import {readFileSync} from 'node:fs'
+            import {spawnSync} from 'node:child_process'
+            const scripts=JSON.parse(readFileSync("package.json","utf8")).scripts
+            const commands=new Set()
+            function expand(key) {
+              for(const cmd of scripts[key].split(' && ')){
+                if(cmd.startsWith("npm run "))expand(cmd.slice(8))
+                else commands.add(cmd)
+              }
+            }
+            expand("check")
+            let failed=0
+            for(const command of commands){
+             const [bin,...args]=command.split(/\s+/);
+             if(bin!=="node"||args.some(x=>/[|;&]/.test(x)))throw Error(command)
+             const proc=spawnSync(process.execPath,args,{encoding:"utf8",timeout:90000});
+             if(proc.status===0)continue
+             failed++
+             const lines=(proc.stdout+"\n"+proc.stderr).split("\n").map(s=>s.trim()).filter(s=>s&&!/^at |^node:|^Node\.js|^#|^file:|^\^|^\s*\}|^\s*\]|(Experimental)?Warning|^\(node:|^\+|^\-|TAP version/.test(s))
+             const message=lines.find(line=>/Error|Exception|FAIL|\/.*:\d+|should|missing|must/.test(line))||lines[0]||"timeout"
+             const more=lines.filter(l=>l!==message&&!/^import |^throw |^\s*assert|^\s*const |^actual|^expected|^\w+Error/.test(l)).slice(0,2)
+             console.log("FAIL",args.find(a=>a.includes(".mjs")),message.slice(0,135),more.join(" ").slice(0,74))
+            }
+            console.log('Mobile checks',commands.size,'failed',failed)
+            if(failed)process.exitCode=1;
+            JS
+          ) 2>&1 | tee "$RUNNER_TEMP/step-3.log"
+      - name: Send validation summary
+        if: always()
+        shell: bash
+        env:
+          QA_RESULT: ${{ job.status }}
+        run: |
+          set -eu
+          echo "$GITHUB_SHA $QA_RESULT $GITHUB_RUN_ID" > "$RUNNER_TEMP/report.txt"
+          for step in "$RUNNER_TEMP"/step-*.log; do
+            if [ -f "$step" ]; then
+              echo "== $(basename "$step")" >> "$RUNNER_TEMP/report.txt"
+              sed -E 's/\x1b\[[0-9;]*m//g' "$step" | grep -viE '(^|[^a-z])(cookie|token|privatekey|authorization|secret|signing.key|bearer)[ :=]|https?://' | cut -c1-260 | tail -150 >> "$RUNNER_TEMP/report.txt" || true
+            fi
+          done
+          export GIT_INDEX_FILE="$RUNNER_TEMP/results.index"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git read-tree --empty
+          git update-index --add --cacheinfo 100644,"$(git hash-object -w "$RUNNER_TEMP/report.txt")",report.txt
+          ref=refs/heads/ci/qa-results-u-20261228
+          parent=()
+          if git ls-remote --exit-code origin "$ref" >/dev/null; then
+            git fetch --no-tags origin "$ref"
+            parent=(-p FETCH_HEAD)
+          fi
+          report=$(git commit-tree "$(git write-tree)" "${parent[@]}" -m "ci: results for $GITHUB_SHA")
+          git push origin "$report:$ref"
