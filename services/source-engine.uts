@@ -11,9 +11,10 @@ import {
   evaluate,
 } from "@/uni_modules/qt-js-engine";
 import { pluginHostSource } from "@/services/plugin-host";
+import { pluginCompatSource } from "@/services/plugin-compat";
 import { parseJsonToUtso } from "@/services/http";
 import { ensureLocalStateRestored, pluginState, pluginRevision, currentPlatform, readVerified, pluginReady,
-  setPluginProblem, PLUGIN_MISSING_EVENT } from "@/services/plugin-files";
+  setPluginProblem, pluginLocked, MAX_PLUGIN_BYTES, PLUGIN_MISSING_EVENT } from "@/services/plugin-files";
 import { logErr, logErrV, logInfo, logWarn, logWarnV } from "@/services/logger";
 import { sourcePolicySnapshot, sourcePolicyRevision, sourcePolicyConfigured, sourcePolicyError, assertSourceEnabled,
   setSourcePolicyCapability, assertSourcePolicyCurrent, isSourcePolicyError, SOURCE_POLICY_CHANGED_EVENT, SOURCE_POLICY_UPGRADE_MESSAGE } from "@/services/source-policy";
@@ -349,15 +350,19 @@ function jsonArgument(value: any): string {
 async function hostModule(): Promise<string> {
   const snapshot = pluginState();
   const records: UTSJSONObject[] = [];
-  const code: string[] = [pluginHostSource(), "\nconst factories = new Map();\n"];
+  const code: string[] = [pluginHostSource(), "\n", pluginCompatSource(), "\nconst factories = new Map(); const external = new Map();\n"];
   for (const slot of snapshot.plugins) {
     const id = slot.active.manifest.getString("id") ?? "";
-    if (!slot.enabled) continue;
+    if (!slot.enabled || pluginLocked(slot.active)) continue;
     try {
       const file = await readVerified(slot.active);
       const meta = file.version.manifest;
-      if (meta.getString("format") == "script") {
-        code.push("factories.set(" + jsonArgument(id) + ", function () {\n" + file.text + "\nreturn QuietMusicPlugin.default;\n});\n");
+      const payload = file.version.encrypted ? file.opened : file.text;
+      const format = meta.getString("format");
+      if (format == "script") {
+        code.push("factories.set(" + jsonArgument(id) + ", function () {\n" + payload + "\nreturn QuietMusicPlugin.default;\n});\n");
+      } else if (format == "lx" || format == "musicfree") {
+        code.push("external.set(" + jsonArgument(id) + ", " + jsonArgument(payload) + ");\n");
       }
       const record = new UTSJSONObject();
       record.set("manifest", meta);
@@ -376,6 +381,7 @@ const api = globalThis.QuietMusicHost;
 const runtime = api.create({
   platform, plugins, routes,
   request: (url, options) => globalThis.__qtHost.request(url, options),
+  loadExternal: id => external.get(id),
   load: async id => {
     if (!factories.has(id)) throw new Error("该平台没有可执行的插件");
     return factories.get(id)();
@@ -387,6 +393,35 @@ runtime.entries.validatePluginConfig = async ({ manifest, route }) => {
   return '{"ok":true}';
 };
 runtime.entries.defaultRoutes = async ({ platform }) => JSON.stringify({lines:api.defaultRoutes(platform)});
+// A single import owns the buffer. Only the privileged host receives the code and plaintext.
+let importParts = [];
+let importResult = "";
+runtime.entries.pluginImport = async ({ op, value, offset }) => {
+  if (op === "reset") {
+    importParts = [];
+    importResult = "";
+  } else if (op === "append") {
+    if (typeof value !== "string" || value.length > 24576 || importParts.length >= 172) throw new Error("插件分块超出限制");
+    importParts.push(value);
+  } else if (op === "open" || op === "inspect") {
+    const source = importParts.join("");
+    importParts = [];
+    const compat = globalThis.QuietMusicCompat;
+    if (op === "open") importResult = compat.openSealed(source, value);
+    else {
+      const manifest = await compat.inspect(source, platform);
+      api.validateManifest(manifest);
+      importResult = JSON.stringify(manifest);
+    }
+    return JSON.stringify({ length: importResult.length });
+  } else if (op === "read") {
+    let end = Math.min(importResult.length, offset + 24576);
+    const last = importResult.charCodeAt(end - 1);
+    if (last >= 55296 && last <= 56319) end--;
+    return JSON.stringify({ chunk: importResult.slice(offset, end) });
+  } else throw new Error("无效的插件导入操作");
+  return '{}';
+};
 globalThis.__qtEntries = runtime.entries;`);
   return code.join("");
 }
@@ -436,6 +471,59 @@ export async function ensureDataEngine(): Promise<boolean> {
     if (revision == pluginRevision() && !ok) return false;
   }
   return true;
+}
+
+// Keep each WebView IPC message small, including JSON escaping. An engine restart
+// invalidates the operation, so a later import can never read a stale result.
+let importQueue: Promise<void> = Promise.resolve();
+async function importThroughHost(source: string, unlockCode: string): Promise<string> {
+  if (!source || source.length > MAX_PLUGIN_BYTES) throw new Error("请选择不超过 4 MiB 的插件");
+  if (!(await ensureDataEngine())) throw new Error(lastEngineError());
+  const generation = gEngineGeneration;
+  const exchange = async (op: string, value: string, offset: number): Promise<UTSJSONObject> => {
+    if (generation != gEngineGeneration) throw new Error("插件引擎已重启，请重新导入");
+    const input = new UTSJSONObject();
+    input.set("op", op);
+    input.set("value", value);
+    input.set("offset", offset);
+    const result = await callInvoke("pluginImport", JSON.stringify([input]), 15000);
+    if (generation != gEngineGeneration) throw new Error("插件引擎已重启，请重新导入");
+    return parseJsonToUtso(result);
+  };
+  try {
+    await exchange("reset", "", 0);
+    let start = 0;
+    while (start < source.length) {
+      let end = Math.min(source.length, start + 24576);
+      const last = source.charCodeAt(end - 1);
+      if (last >= 55296 && last <= 56319) end--;
+      await exchange("append", source.substring(start, end), 0);
+      start = end;
+    }
+    const info = await exchange(unlockCode.length > 0 ? "open" : "inspect", unlockCode, 0);
+    const length = info.getNumber("length") ?? 0;
+    if (length <= 0 || length > MAX_PLUGIN_BYTES) throw new Error("插件内容无效");
+    const parts: string[] = [];
+    let offset = 0;
+    while (offset < length) {
+      const block = await exchange("read", "", offset);
+      const chunk = block.getString("chunk") ?? "";
+      if (!chunk || chunk.length > length - offset) throw new Error("插件内容不完整");
+      parts.push(chunk);
+      offset += chunk.length;
+    }
+    return parts.join("");
+  } finally {
+    if (generation == gEngineGeneration) {
+      try { await exchange("reset", "", 0); } catch (_) { await shutdownEngine(); }
+    }
+  }
+}
+
+export function importPluginPayload(source: string, unlockCode: string): Promise<string> {
+  const task = importQueue.then(() => importThroughHost(source, unlockCode));
+  importQueue = task.then(() => {}, () => {});
+  return task;
 }
 
 export async function validatePluginConfig(manifest: UTSJSONObject, route: UTSJSONObject): Promise<void> {

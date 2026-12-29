@@ -165,6 +165,7 @@ function engine(legacy = false) {
   const imports = {
     "@/services/source-policy": prefs.api,
     "@/services/plugin-host": pluginFixture(),
+    "@/services/plugin-compat": pluginFixture(),
     "@/services/http": { parseJsonToUtso: utsJSON.parse },
     "@/uni_modules/qt-js-engine": native,
     "@/services/logger": Object.fromEntries(["logErr", "logErrV", "logInfo", "logWarn", "logWarnV"].map(key => [key, () => {}])),

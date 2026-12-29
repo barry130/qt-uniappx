@@ -16,11 +16,11 @@
               <QtOption v-for="item in routePurposes" :key="'p' + item.id" class="pr-gap" kind="chip" :label="item.name" :selected="purpose == item.id" @select="purpose = item.id" />
             </view>
             <view class="pr-row">
-              <QtOption v-for="item in qualities" :key="'q' + item" class="pr-gap" kind="chip" :label="item || '全部音质'" :selected="quality == item" @select="quality = item" />
+              <QtOption v-for="item in qualities" :key="'q' + item" class="pr-gap" kind="chip" :label="item == '' ? '全部音质' : routeQualityName(manifest, item)" :selected="quality == item" @select="quality = item" />
             </view>
             <QtButton label="清除此组合的排序" size="sm" variant="ghost" @click="resetOrder" />
           </QtCard>
-          <QtCard v-for="(line, index) in lines" :key="line.id" class="pr-card" :title="line.name" :description="line.qualities.join(' · ') + (line.requiresLogin ? ' · 需登录' : '')">
+          <QtCard v-for="(line, index) in lines" :key="line.id" class="pr-card" :title="line.name" :description="line.qualityLabels.join(' · ') + (line.requiresLogin ? ' · 需登录' : '')">
             <view class="pr-row">
               <QtButton class="pr-gap" label="上移" size="sm" variant="outline" :disabled="index == 0" @click="moveLine(index, -1)" />
               <QtButton class="pr-gap" label="下移" size="sm" variant="outline" :disabled="index == lines.length - 1" @click="moveLine(index, 1)" />
@@ -129,7 +129,7 @@ import { pluginRevision, pluginSlot } from "@/services/plugin-files";
 import { supportsSync, syncRoutes } from "@/services/plugin-route-sync";
 import type { RouteVersion } from "@/services/plugin-route-sync";
 import type { HttpDraft, LineItem, RuleItem, RouteItem } from "@/services/plugin-routes";
-import { routeFeatures, routeQualities, routePurposes, routeStrategies, routeList, routeObjects, routeLines, prioritized,
+import { routeFeatures, routeQualities, routePurposes, routeStrategies, routeList, routeObjects, routeLines, prioritized, routeQualityName,
   orderLines, moveVisibleLine, withValue, moved, ruleChoices, updateRules, supportsData, httpDraft, removeHttpLine, applyHttpLine } from "@/services/plugin-routes";
 
 const props = defineProps<{ platform: string }>();
@@ -309,8 +309,15 @@ async function previewOrder(): Promise<void> {
   try {
     const raw = await invokeSource("routePreview", JSON.stringify([args]));
     const tasks = routeObjects(parseJsonToUtso(raw), "lines");
-    description = tasks.map(item => (item.getString("platform") ?? "") + " · " + (item.getString("lineId") ?? "") +
-      " · " + (item.getString("quality") ?? "")).join("\n");
+    description = tasks.map(item => {
+      const target = item.getString("platform") ?? "";
+      const meta = pluginSlot(target)?.active.manifest;
+      const id = item.getString("lineId") ?? "";
+      const key = item.getString("quality") ?? "";
+      const line = meta == null ? null : routeObjects(meta, "lines").find(row => row.getString("id") == id);
+      const label = meta != null && line?.get("requiresLogin") === true ? routeQualityName(meta, key) : key;
+      return (meta?.getString("name") ?? target) + " · " + (line?.getString("name") ?? id) + " · " + label;
+    }).join("\n");
   } catch (_) { description = "请确认当前平台已启用。"; }
   await qtConfirm({ title: "已生效的选线顺序", content: description || "此组合没有可用线路", showCancel: false });
 }

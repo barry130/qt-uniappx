@@ -200,6 +200,7 @@ export function removeFileAt(path: string): Promise<boolean> {
 
 export type PluginVersion = {
   manifest: UTSJSONObject;
+  encrypted: boolean;
   sha256: string;
   size: number;
 };
@@ -218,7 +219,23 @@ export type PluginState = {
   legacyHandled: string[];
   revokedVersions: UTSJSONObject;
 };
-export type CheckedPlugin = { version: PluginVersion; text: string };
+// text is always the original artifact. opened is used only in this process.
+export type CheckedPlugin = { version: PluginVersion; text: string; opened: string };
+const openedFiles = new Map<string, string>();
+
+export function pluginLocked(version: PluginVersion): boolean {
+  return version.encrypted && !openedFiles.has(version.sha256);
+}
+
+export function forgetUnusedSessions(): void {
+  const keep: string[] = [];
+  for (const slot of state.plugins) {
+    if (slot.enabled && slot.active.encrypted) keep.push(slot.active.sha256);
+  }
+  const remove: string[] = [];
+  openedFiles.forEach((_source: string, digest: string) => { if (!keep.includes(digest)) remove.push(digest); });
+  for (const digest of remove) openedFiles.delete(digest);
+}
 
 const HEADER = "/*__QT_PLUGIN__";
 export const MAX_PLUGIN_BYTES = 4194304;
@@ -389,7 +406,7 @@ function versionFrom(o: UTSJSONObject): PluginVersion {
   objectPath(hash);
   const manifest = o.get("manifest") as UTSJSONObject | null;
   if (manifest == null || !manifest.getString("platform") || !manifest.getString("id")) throw new Error("本地插件记录损坏");
-  return { manifest, sha256: hash, size: o.getNumber("size") ?? 0 };
+  return { manifest, sha256: hash, size: o.getNumber("size") ?? 0, encrypted: o.get("encrypted") === true };
 }
 
 function parseState(raw: string): PluginState {
@@ -443,7 +460,7 @@ export function pluginAllowsAccount(platform: string): boolean {
 
 export function pluginReady(platform: string = ""): boolean {
   for (const row of state.plugins) {
-    if (row.enabled && (platform.length == 0 || row.active.manifest.getString("platform") == platform)
+    if (row.enabled && !pluginLocked(row.active) && row.active.manifest.getString("format") != "lx" && (platform.length == 0 || row.active.manifest.getString("platform") == platform)
       && pluginProblem(row.active.manifest.getString("id") ?? "").length == 0) return true;
   }
   return false;
@@ -491,16 +508,33 @@ function fingerprint(text: string): Promise<string> {
   });
 }
 
-export async function inspectPlugin(text: string): Promise<CheckedPlugin> {
+export function sealedPlugin(text: string): boolean { return text.startsWith("QTENC1."); }
+
+export function externalScript(text: string): boolean {
+  const clean = text.trim();
+  if (!clean || clean.startsWith(HEADER) || clean.startsWith("/*__QT_PACK__") || sealedPlugin(clean)) return false;
+  if (!clean.startsWith("{")) return true;
+  try { JSON.parse(clean); return false; } catch (_) { return true; }
+}
+
+export async function inspectPlugin(text: string, opened: string = "", external: UTSJSONObject | null = null): Promise<CheckedPlugin> {
   if (!text || text.length > MAX_PLUGIN_BYTES) throw new Error("请选择不超过 4 MiB 的插件");
-  const script = text.startsWith(HEADER);
-  let header = text.trim();
+  const encrypted = sealedPlugin(text);
+  if (encrypted != (opened.length > 0) || sealedPlugin(opened.trim())) throw new Error("请先解锁加密插件");
+  const payload = encrypted ? opened : text;
+  if (payload.trimStart().startsWith("/*__QT_PACK__")) throw new Error("旧音源包已停用，请从官方目录安装平台插件");
+  const script = payload.startsWith(HEADER);
+  let header = payload.trim();
+  if (external != null) {
+    if (!externalScript(payload)) throw new Error("脚本类型不匹配");
+    header = JSON.stringify(external);
+  }
   if (script) {
-    const end = text.indexOf("\n");
-    if (end < 0 || end > 65536 || !text.substring(0, end).trimEnd().endsWith("*/")) throw new Error("插件首行清单不完整");
-    const check = await verifyOfficialSignature(text);
+    const end = payload.indexOf("\n");
+    if (end < 0 || end > 65536 || !payload.substring(0, end).trimEnd().endsWith("*/")) throw new Error("插件首行清单不完整");
+    const check = await verifyOfficialSignature(payload);
     if (!check.ok) throw new Error(check.message);
-    header = text.substring(HEADER.length, end).trimEnd().slice(0, -2);
+    header = payload.substring(HEADER.length, end).trimEnd().slice(0, -2);
   }
   if (!header.startsWith("{") || header.length > 65536) throw new Error("请选择平台插件或 HTTP 描述文件");
   const manifest = parseJsonToUtso(header);
@@ -510,10 +544,13 @@ export async function inspectPlugin(text: string): Promise<CheckedPlugin> {
   if (manifest.getNumber("apiVersion") != 2 || systems == null || !systems.includes(currentPlatform())) {
     throw new Error("当前系统或插件 API 版本不兼容");
   }
+  const format = manifest.getString("format") ?? "";
+  const validFormat = external != null ? (format == "lx" || format == "musicfree") :
+    (script ? format == "script" && id == "quietmusic." + platform : format == "http");
   if (["local", "podcast", "broadcast", "all", "aggregate", "download", "file"].includes(platform) ||
       !/^[a-z][a-z0-9_-]{0,31}$/.test(platform) || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,79}$/.test(id) ||
-      (script ? manifest.getString("format") != "script" || id != "quietmusic." + platform : manifest.getString("format") != "http")) {
-    throw new Error("仅官方签名的插件可以执行脚本");
+      !validFormat) {
+    throw new Error("插件文件和声明类型不匹配");
   }
   const version = manifest.getNumber("versionCode") ?? 0;
   if (!Number.isSafeInteger(version) || version < 1 || !manifest.getString("versionName")?.trim() ||
@@ -527,13 +564,26 @@ export async function inspectPlugin(text: string): Promise<CheckedPlugin> {
   const address = (await fingerprint(text)).split(":");
   const size = parseInt(address[1], 10);
   if (!(size > 0 && size <= MAX_PLUGIN_BYTES)) throw new Error("插件大小超出限制");
-  if ((script ? parseInt((await fingerprint(header)).split(":")[1], 10) : size) > 65536) throw new Error("清单不能超过 64 KiB");
+  if (parseInt((await fingerprint(header)).split(":")[1], 10) > 65536) throw new Error("清单不能超过 64 KiB");
   objectPath(address[0]);
-  return { version: { manifest, sha256: address[0], size }, text };
+  return { version: { manifest, sha256: address[0], size, encrypted }, text, opened };
+}
+
+export async function readArtifact(version: PluginVersion): Promise<string> {
+  const file = await fsRead(objectPath(version.sha256));
+  const signature = await fingerprint(file);
+  if (sealedPlugin(file) != version.encrypted || signature != version.sha256 + ":" + version.size.toString()) {
+    throw new Error("插件校验失败，请重新安装或回退");
+  }
+  return file;
 }
 
 export async function readVerified(version: PluginVersion): Promise<CheckedPlugin> {
-  const checked = await inspectPlugin(await fsRead(objectPath(version.sha256)));
+  const format = version.manifest.getString("format") ?? "";
+  const external = format == "lx" || format == "musicfree" ? version.manifest : null;
+  const opened = openedFiles.get(version.sha256) ?? "";
+  const checked = await inspectPlugin(await fsRead(objectPath(version.sha256)), opened, external);
+  if (version.encrypted != checked.version.encrypted) throw new Error("插件加密状态已变化");
   if (checked.version.sha256 != version.sha256 || checked.version.size != version.size ||
       ["id", "platform", "format", "versionName", "versionCode"].some(field =>
         version.manifest.get(field) != checked.version.manifest.get(field))) throw new Error("插件校验失败，请重新安装或回退");
@@ -551,17 +601,41 @@ export async function commitPlugins(next: PluginState, file: CheckedPlugin | nul
   await commitPluginFiles(next, file == null ? [] : [file]);
 }
 
-export async function commitPluginFiles(next: PluginState, files: CheckedPlugin[]): Promise<void> {
+// Keep encrypted HTTP request templates out of state.json, including rollback records.
+function redactRules(version: PluginVersion): void {
+  if (!version.encrypted || version.manifest.getString("format") != "http") return;
+  const summary = new UTSJSONObject();
+  for (const key of ["id", "platform", "format", "apiVersion", "name", "versionName", "versionCode", "permissions", "systems"]) {
+    summary.set(key, version.manifest.get(key));
+  }
+  version.manifest = summary;
+}
+
+export async function commitPluginFiles(next: PluginState, files: CheckedPlugin[], lockHash: string = ""): Promise<void> {
   if (next.revision != state.revision) throw new Error("插件状态已变化，请刷新后重试");
   const dir = root();
   if (!(await fsExists(dir)) && !(await fsMkdirs(dir))) throw new Error("创建插件目录失败");
   for (const file of files) {
+    if (file.version.encrypted != sealedPlugin(file.text)) throw new Error("插件加密状态已变化");
     if (!(await fsWriteAtomic(objectPath(file.version.sha256), file.text))) throw new Error("写入插件失败");
   }
   const snapshot = parseState(JSON.stringify(next));
   snapshot.revision += 1;
-  const json = JSON.stringify(snapshot);
+  const disk = parseState(JSON.stringify(snapshot));
+  for (const slot of disk.plugins) {
+    redactRules(slot.active);
+    if (slot.previous != null) redactRules(slot.previous);
+  }
+  const json = JSON.stringify(disk);
   if (json.length > 8388608 || !(await fsWriteAtomic(dir + "/state.json", json))) throw new Error("保存插件状态失败");
+  for (const file of files) {
+    if (file.version.encrypted && file.opened) openedFiles.set(file.version.sha256, file.opened);
+  }
+  if (lockHash) openedFiles.delete(lockHash);
+  for (const slot of snapshot.plugins) {
+    if (!slot.enabled || pluginLocked(slot.active)) redactRules(slot.active);
+    if (slot.previous != null) redactRules(slot.previous);
+  }
   state = snapshot;
   issues.clear();
 }

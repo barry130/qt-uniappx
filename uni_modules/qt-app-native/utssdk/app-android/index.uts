@@ -124,28 +124,15 @@ export const recreateActivity: RecreateActivity = function (): boolean {
 let lastNavInsetLog = "";
 
 /**
- * 底部导航避让高度（px）：只在「窗口真的把内容画到导航键底下」时回非 0。
+ * 返回底部系统区域的完整高度（设备像素）。导航栏、系统按键与屏幕缺口全量避让。
+ * mandatorySystemGestures 还包括可点击的上滑响应区，只为这部分预留最多 20dp。
  *
- * 背景（2026-10-31 用户反馈：安卓机底部 TabBar 压在三键导航上）：安卓这边
- * uni.getWindowInfo().safeAreaInsets.bottom 同样报 0，靠它让位失效。但安卓
- * 不能像鸿蒙那样无条件拿导航栏 inset —— getRootWindowInsets() 上报的是
- * 「相对窗口的」inset，传统布局（applyLegacyInsets 生效 / 系统已给内容区
- * 让位）下它照样等于导航栏高度，直接加内边距会在所有正常机型上重复叠一次，
- * 胶囊悬空过高。
- *
- * 所以这里先用两个独立信号判断窗口是否已让过位：
- *   1) DecorView 直接子 View 的 paddingBottom —— 传统布局下系统把 inset
- *      以 padding 形式打在内容根上；
- *   2) DecorView 与内容根的高度差 —— 有些实现是缩短子 View 而不是加 padding。
- * 任一成立即认为「已让位」，回 0；两个都不成立才是真 edge-to-edge
- * （含 Android 15+ 对 targetSdk 35 强制 e2e、以及运行时把 decorFits 改回
- * false 的情况），回真实导航栏高度。
- *
- * 失败方向刻意选「回 0」：读不到几何时保持现状，宁可少让位也不重复叠。
+ * 内容根已加 padding 或缩短时以负号标记，布局层用同一份窗口尺寸扣减已让出的高度。
+ * 首帧还没收到 WindowInsets 时返回 (0, -1)，等窗口就绪后再读。
  */
 export const readBottomNavInset: ReadBottomNavInset = function (onResult: (px: number, navigationKeys: number) => void): void {
   try {
-    // getRootWindowInsets 需要 API 23+；更低版本保持现状（回 0）
+    // getRootWindowInsets 需要 API 23+。
     if (Build.VERSION.SDK_INT < 23) {
       onResult(0, -1);
       return;
@@ -167,7 +154,7 @@ export const readBottomNavInset: ReadBottomNavInset = function (onResult: (px: n
     }
     const rootInsets: WindowInsets | null = decor.getRootWindowInsets();
     if (rootInsets == null) {
-      // 首帧 inset 尚未分发：回 0，等 App.uvue 的 onShow / 延时重读
+      // 首帧等待 App.uvue 延时重读。
       onResult(0, -1);
       return;
     }
@@ -177,14 +164,11 @@ export const readBottomNavInset: ReadBottomNavInset = function (onResult: (px: n
     // window has already been inset by the system.
     const tappable = compat.getInsets(WindowInsetsCompat.Type.tappableElement());
     const navigationKeys = tappable.bottom > 0 || tappable.left > 0 || tappable.right > 0 ? 1 : 0;
-    // 手势导航（无按键栏）时 navigationBars 的 bottom 恒 0，但屏幕最底下仍有一条
-    // 系统手势指示条区域 —— 2026-10-31 用户反馈「没有下面导航栏的时候，tab 也应该
-    // 保持之前那样上浮一点」：只认 navigationBars 的话手势机让位量回 0，悬浮胶囊
-    // 贴在屏幕最底边。mandatorySystemGestures 表达的正是「系统手势一定要吞掉的底部
-    // 条带」，三键导航下它为 0（已被 navigationBars 覆盖），手势导航下≈指示条高度，
-    // 两者取大即「底部真正不可用的高度」，与鸿蒙 TYPE_NAVIGATION_INDICATOR 选型一致。
+    const cutoutBottom = compat.getInsets(WindowInsetsCompat.Type.displayCutout()).bottom;
+    const systemBottom = Math.max(Math.max(barBottom, tappable.bottom), cutoutBottom);
     const gestureBottom = compat.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()).bottom;
-    const navBottom = barBottom > gestureBottom ? barBottom : gestureBottom;
+    const gestureBufferPx = Math.round(20 * activity.getResources().getDisplayMetrics().density);
+    const navBottom = Math.max(systemBottom, Math.min(gestureBottom, gestureBufferPx));
     if (navBottom <= 0) {
       onResult(0, navigationKeys);
       return;
@@ -200,7 +184,7 @@ export const readBottomNavInset: ReadBottomNavInset = function (onResult: (px: n
     const systemMadeRoom = padBottom >= navBottom - 2 || heightGap >= navBottom - 2;
     // 符号编码（见 interface.uts）：正=需要让位；负=读到了但系统已让过位
     const px = systemMadeRoom ? -navBottom : navBottom;
-    const diag = "bar=" + barBottom + " gesture=" + gestureBottom
+    const diag = "bar=" + barBottom + " gesture=" + gestureBottom + " tappable=" + tappable.bottom + " cutout=" + cutoutBottom
       + " nav=" + navBottom + " padBottom=" + padBottom
       + " decorH=" + decorHeight + " contentH=" + contentRoot.getHeight()
       + " madeRoom=" + systemMadeRoom + " -> " + px;
@@ -1244,8 +1228,8 @@ function readPackDocument(uri: Uri): PickFileResult {
 			cursor?.close();
 		}
 		const lower = name.toLowerCase();
-		if (!(lower.endsWith(".qtplugin") || lower.endsWith(".json"))) {
-			return { ok: false, name: name, content: "", message: "请选择 .qtplugin 或 .json 插件文件" } as PickFileResult;
+		if (!(lower.endsWith(".qtplugin") || lower.endsWith(".json") || lower.endsWith(".js"))) {
+			return { ok: false, name: name, content: "", message: "请选择 .qtplugin、.json 或 .js 插件文件" } as PickFileResult;
 		}
 		const input = resolver.openInputStream(uri);
 		if (input == null) throw new Error("无法打开文件");
@@ -1286,7 +1270,7 @@ class ReadPackTask implements Runnable {
 
 /**
  * 打开系统文件选择器（ACTION_OPEN_DOCUMENT），选中后经 contentResolver 读回
- * UTF-8 全文。自定义扩展缺少统一 MIME，读取前校验 .qtplugin 和 .json 扩展，
+ * UTF-8 全文。自定义扩展缺少统一 MIME，读取前校验 .qtplugin、.json 或 .js 扩展，
  * 避免文件管理器错误归类时读入其他文件。包内容再由上层 installFromText
  * 校验。ACTION_OPEN_DOCUMENT 返回的 content URI 只有
  * 一次性读权限，所以必须在这里把内容读出来回传（不能把 URI 存着以后用）。

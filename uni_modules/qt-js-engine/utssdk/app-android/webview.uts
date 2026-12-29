@@ -14,7 +14,7 @@
  * 3. **求值必须包信封**：evaluateJavascript 不回传异常（回调只拿到 "null"），
  *    所以 bootstrap 里用 __qtEnv 包一层 try/catch + JSON.stringify，原生侧解**两层** JSON。
  * 4. **bundle 不走 evaluateJavascript**：1.7MB 源码过一次 evaluateJavascript 会撞 Binder
- *    事务上限（约 1MB）。改为：原生把源码写进 filesDir，再由 shouldInterceptRequest
+ *    事务上限（约 1MB）。改为：原生将源码留在进程内存，再由 shouldInterceptRequest
  *    以 `https://qt.local/qt-bundle.js` 提供给页面，页面用**动态 import()** 加载。
  *    这同时拿到了「compile-only 闸门」：语法错时 import 的 reject 里 e.name === 'SyntaxError'，
  *    且此时**零副作用**（顶层未执行）。
@@ -48,10 +48,9 @@ import Runnable from 'java.lang.Runnable'
 import CountDownLatch from 'java.util.concurrent.CountDownLatch'
 import TimeUnit from 'java.util.concurrent.TimeUnit'
 import HashMap from 'java.util.HashMap'
-import File from 'java.io.File'
-import FileInputStream from 'java.io.FileInputStream'
+import ConcurrentHashMap from 'java.util.concurrent.ConcurrentHashMap'
 import ByteArrayInputStream from 'java.io.ByteArrayInputStream'
-import FileOutputStream from 'java.io.FileOutputStream'
+import ByteArrayOutputStream from 'java.io.ByteArrayOutputStream'
 import OutputStreamWriter from 'java.io.OutputStreamWriter'
 import { UTSAndroid } from 'io.dcloud.uts'
 import { QT_JS_PRELUDE } from './prelude.uts'
@@ -183,7 +182,7 @@ const QT_V8_BOOTSTRAP = `
   };
 
   // ---------- bundle 模块装载 ----------
-  // bundle 是真正的 ESM（顶层 export），不能当普通脚本求值；源码由原生写进 filesDir，
+  // bundle 是真正的 ESM（顶层 export），不能当普通脚本求值；源码仅在原生内存中暂存，
   // 再由 shouldInterceptRequest 以 https://qt.local/qt-bundle.js 提供，这里动态 import。
   // 说明符必须是**绝对 URL**（占位符在原生侧替换成 V8_BUNDLE_URL）：本脚本由
   // evaluateJavascript 注入，base URL 是 about:blank，根相对写法解析不了。
@@ -246,8 +245,8 @@ let gRenderGone = false
 let gLastEvalError = ''
 /** 正在等回调的那次求值（同一时刻只允许一次，保证串行） */
 let gPendingSlot: V8EvalSlot | null = null
-/** bundle 源码落盘路径（由 shouldInterceptRequest 提供给页面） */
-let gBundlePath = ''
+/** 引擎线程写入、WebView IO 线程取走。解锁后的脚本和接口不能落盘。 */
+const gModules = new ConcurrentHashMap<string, string>()
 
 // ==================== 小工具 ====================
 
@@ -280,25 +279,6 @@ function v8Sleep(ms: number): void {
 	} catch (e) {
 		// 静默：中断即返回（计时到/中断同样视为睡醒）
 	}
-}
-
-/** 应用私有目录下的 bundle 落地文件路径 */
-function bundleFilePath(): string {
-	if (gBundlePath.length > 0) return gBundlePath
-	const ctx = UTSAndroid.getAppContext()
-	if (ctx == null) return ''
-	const dir = ctx.filesDir
-	if (dir == null) return ''
-	gBundlePath = dir.getAbsolutePath() + '/qt-v8-bundle.js'
-	return gBundlePath
-}
-
-/** 把文本写进文件（与 index.uts 的 writeTextFile 同一套 API，避免跨文件循环依赖） */
-function writeText(path: string, text: string): void {
-	const w = new OutputStreamWriter(new FileOutputStream(new File(path)), 'UTF-8')
-	w.write(text)
-	w.flush()
-	w.close()
 }
 
 /**
@@ -543,21 +523,20 @@ class V8Client extends WebViewClient {
 			const p = url.getPath()
 			if (p == null) return blockedResponse()
 			// 只放行已校验的插件宿主模块。
-			let path = ''
-			if (p == V8_BUNDLE_PATH) {
-				path = bundleFilePath()
-			} else {
-				return blockedResponse()
-			}
-			if (path.length == 0) return blockedResponse()
-			const f = new File(path)
-			if (!f.exists()) return blockedResponse()
-			const res = new WebResourceResponse('text/javascript', 'utf-8', new FileInputStream(f))
+			if (p != V8_BUNDLE_PATH || url.toString() != V8_BUNDLE_URL) return blockedResponse()
+			const source = gModules.remove(V8_BUNDLE_URL)
+			if (source == null) return blockedResponse()
+			const bytes = new ByteArrayOutputStream()
+			const writer = new OutputStreamWriter(bytes, 'UTF-8')
+			writer.write(source)
+			writer.close()
+			const res = new WebResourceResponse('text/javascript', 'utf-8', new ByteArrayInputStream(bytes.toByteArray()))
 			// 模块脚本一律以 CORS 模式抓取；evaluateJavascript 注入脚本的 origin 可能是
 			// opaque（null），不给 ACAO 会过不了 CORS 检查。* 同时覆盖 null/opaque origin。
 			const headers = new HashMap<string, string>()
 			headers.put('Access-Control-Allow-Origin', '*')
 			headers.put('Access-Control-Allow-Headers', '*')
+			headers.put('Cache-Control', 'no-store')
 			res.setResponseHeaders(headers)
 			return res
 		} catch (e) {
@@ -780,6 +759,7 @@ function destroyOnMain(): void {
 		console.error('[qt-js-engine/v8] 销毁 WebView 失败:', e)
 	}
 	gHostView = null
+	gModules.clear()
 	gWebView = null
 	gHostAttached = false
 }
@@ -848,7 +828,7 @@ export function v8LastError(): string {
 // ==================== bundle 装载 ====================
 
 /**
- * 装载 bundle：落盘 → 触发动态 import → 轮询装载状态。
+ * 装载 bundle：内存交接 → 触发动态 import → 轮询装载状态。
  * 返回空串表示成功，否则是错误文本。**引擎线程调用**。
  *
  * 装载闸门三步：
@@ -859,13 +839,15 @@ export function v8LastError(): string {
 export function v8LoadBundle(code: string): string {
 	if (gWebView == null) return '引擎未启动'
 	if (gRenderGone) return 'WebView 渲染进程已崩溃，需重启音源引擎'
-	const path = bundleFilePath()
-	if (path.length == 0) return '取不到应用私有目录'
+	gModules.put(V8_BUNDLE_URL, code)
 	try {
-		writeText(path, code)
-	} catch (e) {
-		return 'bundle 落盘失败：' + v8ErrText(e)
+		return importModule()
+	} finally {
+		gModules.clear()
 	}
+}
+
+function importModule(): string {
 	const t0 = Date.now()
 	v8EvalSync('__qtImportBundle()')
 	const deadline = Date.now() + V8_LOAD_TIMEOUT_MS

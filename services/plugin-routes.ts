@@ -1,10 +1,10 @@
-import { currentPlatform, pluginReady, pluginState } from "./plugin-files";
+import { currentPlatform, pluginLocked, pluginProblem, pluginReady, pluginState } from "./plugin-files";
 import { platformRoutes } from "./plugin-catalog";
 import { sourceEnabled } from "./source-policy";
 import { parseJsonToUtso } from "./http";
 
 export type LineItem = {
-  id: string; name: string; platform: string; qualities: string[]; local: boolean;
+  id: string; name: string; platform: string; qualities: string[]; qualityLabels: string[]; local: boolean;
   borrow: boolean; download: boolean; custom: boolean; requiresLogin: boolean;
 };
 export type RuleItem = { id: string; name: string; selected: boolean; issue: string };
@@ -55,17 +55,38 @@ export function moved(list: string[], from: number, delta: number): string[] {
   return next;
 }
 
+export function routeQualityName(manifest: UTSJSONObject, id: string): string {
+  const profile = routeObjects(routeGroup(manifest, "auth"), "officialQualities");
+  const item = profile.find(row => row.getString("id") == id);
+  return item?.getString("name") ?? id;
+}
+
 export function routeLines(manifest: UTSJSONObject, rule: UTSJSONObject, local: boolean, allSystems: boolean = false): LineItem[] {
-  const rows = routeObjects(manifest, "lines").concat(routeObjects(rule, "customLines"));
   const platform = manifest.getString("platform") ?? "";
+  const rows = routeObjects(manifest, "lines").slice();
+  if (manifest.getString("format") == "script") {
+    for (const slot of pluginState().plugins) {
+      const source = slot.active.manifest;
+      if (!slot.enabled || pluginLocked(slot.active) || source.getString("format") != "lx" || pluginProblem(source.getString("id") ?? "")) continue;
+      for (const line of routeObjects(source, "lines")) {
+        if (line.getString("targetPlatform") == platform) rows.push(line);
+      }
+    }
+  }
+  rows.push(...routeObjects(rule, "customLines"));
   const items: LineItem[] = [];
+  const profile = routeObjects(routeGroup(manifest, "auth"), "officialQualities");
   for (const line of rows) {
     const id = line.getString("id") ?? "";
     const systems = line.get("systems") as number[] | null;
     if (!allSystems && systems != null && !systems.includes(currentPlatform())) continue;
-    items.push({ id, name: line.getString("name") ?? id, qualities: routeList(line, "qualities"),
+    const requiresLogin = line.get("requiresLogin") === true;
+    const supported = routeList(line, "qualities");
+    const qualities = requiresLogin && profile.length > 0 ? profile.map(item => item.getString("id") ?? "").filter(key => supported.includes(key)) : supported;
+    const qualityLabels = requiresLogin ? qualities.map(key => routeQualityName(manifest, key)) : qualities;
+    items.push({ id, name: line.getString("name") ?? id, qualities, qualityLabels,
       platform, local, borrow: line.get("borrow") !== false, download: line.get("download") !== false,
-      requiresLogin: line.get("requiresLogin") === true, custom: id.startsWith("user:") && routeObjects(rule, "customLines").some(item => item.getString("id") == id) });
+      requiresLogin, custom: id.startsWith("user:") && routeObjects(rule, "customLines").some(item => item.getString("id") == id) });
   }
   return items;
 }
@@ -136,6 +157,7 @@ export function updateRules(route: UTSJSONObject, platform: string, kind: string
 }
 
 export function supportsData(meta: UTSJSONObject, feature: string): boolean {
+  if (meta.getString("format") == "lx") return false;
   if (meta.getString("format") == "http") return routeGroup(meta, "data").get(feature) != null;
   if (feature == "account") return meta.get("auth") != null;
   return routeGroup(meta, "features").get(feature) !== false;
@@ -151,6 +173,7 @@ export function ruleChoices(platform: string, route: UTSJSONObject, kind: string
   const localKeys: string[] = [];
   for (const row of pluginState().plugins) {
     const meta = row.active.manifest;
+    if (meta.getString("format") == "lx" || pluginLocked(row.active)) continue;
     const id = meta.getString("platform") ?? "";
     const local = platform == id;
     if (!local && (id == "bili" || platform == "bili")) continue;

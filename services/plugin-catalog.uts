@@ -1,10 +1,10 @@
 import { apiRequest, downloadExternalFile, parseJsonToUtso } from "@/services/http";
 import { getCurrentVersionCode } from "@/services/app-version";
-import { ensureDataEngine, invokeSource, lastEngineError, validatePluginConfig } from "@/services/source-engine";
+import { ensureDataEngine, importPluginPayload, invokeSource, lastEngineError, validatePluginConfig } from "@/services/source-engine";
 import { addFirstPlugin, collectUnusedPlugins, commitPluginFiles, commitPlugins, copyPluginState, currentPlatform,
-  ensureLocalStateRestored, markLegacyHandled, pendingLegacyPlatforms,
+  ensureLocalStateRestored, externalScript, forgetUnusedSessions, markLegacyHandled, pendingLegacyPlatforms,
   inspectPlugin, MAX_PLUGIN_BYTES, pluginProblem, pluginRevision, pluginSlot, pluginState, PLUGINS_CHANGED_EVENT,
-  readTextFileAt, readVerified, removeFileAt, versionRevoked, pluginRevoked } from "@/services/plugin-files";
+  pluginLocked, readArtifact, readTextFileAt, readVerified, removeFileAt, sealedPlugin, versionRevoked, pluginRevoked } from "@/services/plugin-files";
 import type { CheckedPlugin, PluginState, PluginVersion } from "@/services/plugin-files";
 import { logWarn } from "@/services/logger";
 
@@ -92,7 +92,8 @@ function parseCatalog(data: UTSJSONObject, official: boolean): PluginOffer[] {
       format: row.getString("format") ?? "", official
     };
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(offer.platform) || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,79}$/.test(offer.id)
-        || !["script", "http"].includes(offer.format) || !Number.isSafeInteger(offer.size)
+        || !["script", "http", "lx", "musicfree"].includes(offer.format) || !Number.isSafeInteger(offer.size)
+        || (offer.format != "script" && (permissions.length != 1 || permissions[0] != "network"))
         || (official && (offer.format != "script" || offer.id != "quietmusic." + offer.platform))
         || !offer.name || !offer.version || !validLink(offer.url) || !/^[a-f0-9]{64}$/.test(offer.sha256)
         || !Number.isSafeInteger(offer.code) || offer.code < 1 || offer.size < 1 || offer.size > MAX_PLUGIN_BYTES
@@ -291,13 +292,35 @@ function checkVersion(file: CheckedPlugin, recovery: boolean): void {
   const code = meta.getNumber("versionCode") ?? 0;
   const old = current.active.manifest.getNumber("versionCode") ?? 0;
   if (pluginRevoked(id) && !recovery) throw new Error("请从官方目录选择恢复版本");
-  if ((code < old && !recovery) || (code == old && current.active.sha256 != file.version.sha256)) throw new Error("更新版本号必须递增，请使用回退切换旧版");
+  const external = meta.getString("format") == "lx" || meta.getString("format") == "musicfree";
+  if ((code < old && !recovery) || (!external && code == old && current.active.sha256 != file.version.sha256)) {
+    throw new Error("更新版本号必须递增，请使用回退切换旧版");
+  }
 }
 
-export async function previewPlugin(text: string, offer: PluginOffer | null = null): Promise<PluginPreview> {
+async function checkedArtifact(text: string, code: string): Promise<CheckedPlugin> {
+  if (!text || text.length > MAX_PLUGIN_BYTES) throw new Error("请选择不超过 4 MiB 的插件");
+  const sealed = sealedPlugin(text);
+  if (sealed && !code.trim()) throw new Error("请输入作者提供的解锁码");
+  const opened = sealed ? await importPluginPayload(text, code.trim()) : "";
+  const payload = sealed ? opened : text;
+  const external = externalScript(payload) ? parseJsonToUtso(await importPluginPayload(payload, "")) : null;
+  return await inspectPlugin(text, opened, external);
+}
+
+function sameArtifact(expected: PluginVersion, actual: PluginVersion): boolean {
+  if (expected.sha256 != actual.sha256 || expected.size != actual.size || expected.encrypted != actual.encrypted) return false;
+  for (const key of ["id", "platform", "format", "versionCode", "versionName", "permissions"]) {
+    if (JSON.stringify(expected.manifest.get(key)) != JSON.stringify(actual.manifest.get(key))) return false;
+  }
+  return true;
+}
+
+export async function previewPlugin(text: string, offer: PluginOffer | null = null, code: string = ""): Promise<PluginPreview> {
   await ensureLocalStateRestored();
   const revision = pluginRevision();
-  const file = await inspectPlugin(text);
+  const file = await checkedArtifact(text, code);
+  file.opened = "";
   const v = file.version;
   const meta = v.manifest;
   if (offer != null && (v.sha256 != offer.sha256 || v.size != offer.size || meta.getString("id") != offer.id ||
@@ -324,16 +347,16 @@ function report(version: PluginVersion, ok: boolean): void {
   void apiRequest("app/source/report", body, "POST").catch(() => {});
 }
 
-async function publishBatch(next: PluginState, files: CheckedPlugin[], checkIds: string[]): Promise<void> {
+async function publishBatch(next: PluginState, files: CheckedPlugin[], checkIds: string[], lockHash: string = ""): Promise<void> {
   const old = copyPluginState();
-  await commitPluginFiles(next, files);
+  await commitPluginFiles(next, files, lockHash);
   let error = "";
   const checked: PluginVersion[] = [];
   try {
     if (!(await ensureDataEngine())) throw new Error(lastEngineError());
     for (const id of checkIds) {
       const target = pluginSlot(id, next);
-      if (target == null || !target.enabled) continue;
+      if (target == null || !target.enabled || pluginLocked(target.active)) continue;
       try {
         if (pluginProblem(id).length > 0) throw new Error(pluginProblem(id));
         const args = new UTSJSONObject();
@@ -354,6 +377,7 @@ async function publishBatch(next: PluginState, files: CheckedPlugin[], checkIds:
     const restored = await ensureDataEngine();
     error = (restored ? "加载失败，已恢复之前的配置。" : "已恢复之前的配置，插件引擎暂不可用。") + String(e);
   } finally {
+    forgetUnusedSessions();
     uni.$emit(PLUGINS_CHANGED_EVENT, pluginRevision());
     uni.$emit(PLUGIN_BADGE_EVENT);
     try { await collectUnusedPlugins(); } catch (_) { logWarn("PluginCatalog", "下次更新时继续清理旧版本"); }
@@ -365,11 +389,11 @@ async function publish(next: PluginState, file: CheckedPlugin | null, checkId: s
   await publishBatch(next, file == null ? [] : [file], checkId.length > 0 ? [checkId] : []);
 }
 
-export function installPlugin(preview: PluginPreview): Promise<void> {
+export function installPlugin(preview: PluginPreview, code: string = ""): Promise<void> {
   return serialized(async () => {
     if (preview.revision != pluginRevision() || Date.now() > preview.expires) throw new Error("插件已变化，请重新预览");
-    const file = await inspectPlugin(preview.file.text);
-    if (file.version.sha256 != preview.file.version.sha256) throw new Error("安装预览已失效");
+    const file = await checkedArtifact(preview.file.text, code);
+    if (!sameArtifact(preview.file.version, file.version)) throw new Error("安装预览已失效");
     const id = file.version.manifest.getString("id") ?? "";
     const recovery = pluginRevoked(id);
     if (recovery) {
@@ -395,7 +419,7 @@ export function installPlugin(preview: PluginPreview): Promise<void> {
       else if (slot.previous != null && (slot.previous.sha256 == file.version.sha256 ||
         versionRevoked(id, slot.previous.manifest.getNumber("versionCode") ?? 0))) slot.previous = null;
       slot.active = file.version;
-    }
+    } else if (file.version.encrypted) slot.active = file.version;
     await publish(next, file, id);
   });
 }
@@ -405,17 +429,41 @@ export async function installOffer(offer: PluginOffer): Promise<void> {
   await installPlugin(await previewPlugin(text, offer));
 }
 
+export function unlockPlugin(id: string, code: string, expected: number): Promise<void> {
+  return serialized(async () => {
+    const next = copyPluginState();
+    const slot = pluginSlot(id, next);
+    if (next.revision != expected || slot == null || !pluginLocked(slot.active) || slot.active.manifest.getString("id") != id) {
+      throw new Error("插件已变化，请重新解锁");
+    }
+    if (pluginRevoked(id)) throw new Error("请先从官方目录恢复已撤销的插件");
+    const file = await checkedArtifact(await readArtifact(slot.active), code);
+    if (!sameArtifact(slot.active, file.version)) throw new Error("插件身份不匹配，请重新安装");
+    const meta = file.version.manifest;
+    await validatePluginConfig(meta, platformRoutes(meta.getString("platform") ?? ""));
+    slot.active = file.version;
+    slot.enabled = true;
+    await publish(next, file, id);
+  });
+}
+
 export function changePlugin(id: string, action: string, expected: number): Promise<void> {
   return serialized(async () => {
     const next = copyPluginState();
     const slot = pluginSlot(id, next);
     if (next.revision != expected || slot == null) throw new Error("插件已变化，请刷新后重试");
     if ((action == "enable" || action == "rollback") && pluginRevoked(id)) throw new Error("请从官方目录恢复已撤销的插件");
+    if (action == "lock") {
+      if (!slot.active.encrypted) throw new Error("插件未加密");
+      await publishBatch(next, [], [], slot.active.sha256);
+      return;
+    }
     if (action == "rollback") {
       const previous = slot.previous;
       if (previous == null || previous.manifest.getString("id") != id ||
           previous.manifest.getString("platform") != slot.active.manifest.getString("platform")) throw new Error("没有可用的上一版");
-      await readVerified(previous);
+      if (previous.encrypted) await readArtifact(previous);
+      else await readVerified(previous);
       slot.previous = slot.active;
       slot.active = previous;
       slot.pinned = true;
