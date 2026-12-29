@@ -1,9 +1,9 @@
 name: Validate plugins
 on:
   push:
-    branches: [ci/plugins-next-mobile-20261228]
+    branches: [ci/musicfree-sub-20261229]
 permissions:
-  contents: write
+  contents: read
 jobs:
   validate:
     runs-on: ubuntu-24.04
@@ -14,6 +14,8 @@ jobs:
       NO_COLOR: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26.15.1'
@@ -212,30 +214,10 @@ jobs:
             node --check tools/diag-lyric-times.mjs
             node --check tools/plugin-lines.mjs
           ) 2>&1 | tee "$RUNNER_TEMP/step-6.log"
-      - name: Send validation summary
+      - name: Summarize checks
         if: always()
-        shell: bash
-        env:
-          QA_RESULT: ${{ job.status }}
         run: |
-          set -eu
-          echo "$GITHUB_SHA $QA_RESULT $GITHUB_RUN_ID" > "$RUNNER_TEMP/report.txt"
-          for step in "$RUNNER_TEMP"/step-*.log; do
-            if [ -f "$step" ]; then
-              echo "== $(basename "$step")" >> "$RUNNER_TEMP/report.txt"
-              sed -E 's/\x1b\[[0-9;]*m//g' "$step" | grep -viE '(^|[^a-z])(cookie|token|privatekey|authorization|secret|signing.key|bearer)[ :=]|https?://' | cut -c1-260 | tail -150 >> "$RUNNER_TEMP/report.txt" || true
-            fi
+          for log in "$RUNNER_TEMP"/step-*.log; do
+            grep -E '^(Scripts |Mobile checks|TV checks|FAIL |.*type errors|TypeScript|[0-9]+ diagnostics)' "$log" | cut -c1-300 | sed 's/^/::notice::/' || true
+            tail -n 3 "$log" | cut -c1-260 | sed 's/^/::notice::/'
           done
-          export GIT_INDEX_FILE="$RUNNER_TEMP/results.index"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git read-tree --empty
-          git update-index --add --cacheinfo 100644,"$(git hash-object -w "$RUNNER_TEMP/report.txt")",report.txt
-          ref=refs/heads/ci/results-plugins-next-mobile-20261228
-          parent=()
-          if git ls-remote --exit-code origin "$ref" >/dev/null; then
-            git fetch --no-tags origin "$ref"
-            parent=(-p FETCH_HEAD)
-          fi
-          report=$(git commit-tree "$(git write-tree)" "${parent[@]}" -m "ci: results for $GITHUB_SHA")
-          git push origin "$report:$ref"

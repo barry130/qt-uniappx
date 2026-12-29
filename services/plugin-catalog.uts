@@ -3,7 +3,7 @@ import { getCurrentVersionCode } from "@/services/app-version";
 import { ensureDataEngine, importPluginPayload, invokeSource, lastEngineError, validatePluginConfig } from "@/services/source-engine";
 import { addFirstPlugin, collectUnusedPlugins, commitPluginFiles, commitPlugins, copyPluginState, currentPlatform,
   ensureLocalStateRestored, externalScript, forgetUnusedSessions, markLegacyHandled, pendingLegacyPlatforms,
-  inspectPlugin, MAX_PLUGIN_BYTES, pluginProblem, pluginRevision, pluginSlot, pluginState, PLUGINS_CHANGED_EVENT,
+  fingerprint, inspectPlugin, MAX_PLUGIN_BYTES, pluginProblem, pluginRevision, pluginSlot, pluginState, PLUGINS_CHANGED_EVENT,
   pluginLocked, readArtifact, readTextFileAt, readVerified, removeFileAt, sealedPlugin, versionRevoked, pluginRevoked } from "@/services/plugin-files";
 import type { CheckedPlugin, PluginState, PluginVersion } from "@/services/plugin-files";
 import { logWarn } from "@/services/logger";
@@ -11,7 +11,7 @@ import { logWarn } from "@/services/logger";
 export type PluginOffer = {
   id: string; name: string; platform: string; code: number; version: string;
   size: number; sha256: string; url: string; permissions: string[]; notes: string;
-  format: string; official: boolean;
+  format: string; official: boolean; subscription?: boolean;
 };
 export type PluginPreview = { file: CheckedPlugin; revision: number; expires: number; recoveryUrl: string };
 export const PLUGIN_BADGE_EVENT = "qt-plugin-update-badge";
@@ -69,6 +69,48 @@ export async function downloadPlugin(url: string): Promise<string> {
     if (link != null && link[1] != url) return await downloadOnce(link[1].replace(/&amp;/g, "&"));
   }
   return text;
+}
+
+// A MusicFree feed describes downloads, not identities. Obtain the real ID and
+// capabilities only from the selected file in the isolated compatibility host.
+function musicFreeItems(data: UTSJSONObject): PluginOffer[] | null {
+  const fields = UTSJSONObject.keys(data);
+  if (fields.includes("schema") || fields.includes("hostApiVersion") || fields.includes("apiVersion") ||
+      fields.includes("format") || !fields.includes("plugins")) return null;
+  const items = data.get("plugins") as UTSJSONObject[] | null;
+  if (items == null || !Array.isArray(items) || items.length == 0 || items.length > 128) {
+    throw new Error("MusicFree 订阅需包含 1 至 128 个插件");
+  }
+  const result: PluginOffer[] = [];
+  for (const row of items) {
+    if (row == null || typeof row != "object" || Array.isArray(row)) throw new Error("MusicFree 订阅条目无效");
+    const keys = UTSJSONObject.keys(row);
+    if (typeof row.get("name") != "string" || typeof row.get("url") != "string" ||
+        (keys.includes("version") && typeof row.get("version") != "string")) throw new Error("MusicFree 订阅条目无效");
+    const name = (row.getString("name") ?? "").trim();
+    const url = (row.getString("url") ?? "").trim();
+    const version = (row.getString("version") ?? "").trim();
+    if (!name || name.length > 120 || version.length > 64 || url.length > 4096 || !validLink(url)) {
+      throw new Error("MusicFree 订阅中的名称、版本或 HTTPS 地址无效");
+    }
+    const digest = row.get("sha256");
+    if (keys.includes("sha256") && (typeof digest != "string" || !/^[a-f0-9]{64}$/i.test(digest as string))) {
+      throw new Error("MusicFree 订阅中的 SHA-256 无效");
+    }
+    if (result.some(item => item.url == url)) continue;
+    const sha256 = (row.getString("sha256") ?? "").toLowerCase();
+    result.push({ subscription: true, id: "", platform: "", name, url, version, sha256, size: 0, code: 0,
+      format: "musicfree", permissions: ["network"], official: false, notes: "" });
+  }
+  return result;
+}
+
+export function musicFreeSubscription(text: string): PluginOffer[] | null {
+  const raw = text.trimStart();
+  if (!raw.startsWith("{")) return null;
+  let data: UTSJSONObject;
+  try { data = parseJsonToUtso(raw); } catch (_) { return null; }
+  return musicFreeItems(data);
 }
 
 function parseCatalog(data: UTSJSONObject, official: boolean): PluginOffer[] {
@@ -150,7 +192,10 @@ async function officialCatalog(): Promise<PluginOffer[]> {
 }
 
 export async function discoverPlugins(force: boolean = false, address: string = ""): Promise<PluginOffer[]> {
-  if (address.length > 0) return parseCatalog(parseJsonToUtso(await downloadPlugin(address)), false).filter(item => !versionRevoked(item.id, item.code));
+  if (address.length > 0) {
+    const data = parseJsonToUtso((await downloadPlugin(address)).trimStart());
+    return musicFreeItems(data) ?? parseCatalog(data, false).filter(item => !versionRevoked(item.id, item.code));
+  }
   if (!force && lastCheck > 0 && Date.now() - lastCheck < CHECK_INTERVAL) return catalog;
   if (discovery != null) return await discovery;
   const task = officialCatalog();
@@ -319,11 +364,21 @@ function sameArtifact(expected: PluginVersion, actual: PluginVersion): boolean {
 export async function previewPlugin(text: string, offer: PluginOffer | null = null, code: string = ""): Promise<PluginPreview> {
   await ensureLocalStateRestored();
   const revision = pluginRevision();
+  if (offer?.subscription === true) {
+    if (offer.sha256 && !(await fingerprint(text)).startsWith(offer.sha256 + ":")) {
+      throw new Error("文件与 MusicFree 订阅中的 SHA-256 不一致，请刷新订阅");
+    }
+    if (!externalScript(text) && !sealedPlugin(text)) throw new Error("订阅条目必须指向 MusicFree 脚本");
+  }
   const file = await checkedArtifact(text, code);
   file.opened = "";
   const v = file.version;
   const meta = v.manifest;
-  if (offer != null && (v.sha256 != offer.sha256 || v.size != offer.size || meta.getString("id") != offer.id ||
+  if (offer?.subscription === true) {
+    if (meta.getString("format") != "musicfree" || (offer.version && meta.getString("versionName") != offer.version)) {
+      throw new Error("MusicFree 插件类型或版本与订阅不一致，请刷新订阅");
+    }
+  } else if (offer != null && (v.sha256 != offer.sha256 || v.size != offer.size || meta.getString("id") != offer.id ||
       meta.getNumber("versionCode") != offer.code || meta.getString("platform") != offer.platform ||
       meta.getString("format") != offer.format || meta.getString("versionName") != offer.version || JSON.stringify(meta.get("permissions")) != JSON.stringify(offer.permissions))) {
     throw new Error("下载内容与插件目录不一致");
