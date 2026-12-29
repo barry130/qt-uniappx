@@ -489,6 +489,39 @@ function seal(source) {
 }
 {
   const d = diskFixture();
+  const url = 'https://plugins.example.org/sub/main.json';
+  const script = 'module.exports={platform:"qq",version:"1.9.67",search(){return {data:[]}},getMediaSource(){return {}}}';
+  const hash = createHash('sha256').update(script).digest('hex');
+  const row = { name:'QQ音乐', url:'https://plugins.example.org/qq.js', version:'1.9.67', sha256:hash.toUpperCase() };
+  const feed = '\ufeff' + JSON.stringify({desc:'MusicFree',plugins:[row,row]});
+  d.downloads.set(url,feed);
+  d.downloads.set(row.url,script);
+  const entries = await d.catalog.discoverPlugins(true,url);
+  assert.equal(entries.length,1);
+  assert.equal(entries[0].official,false);
+  assert.equal(entries[0].subscription,true);
+  assert.equal(entries[0].sha256,hash);
+  assert.equal(d.catalog.musicFreeSubscription(feed)[0].url,row.url);
+  assert.equal(d.catalog.musicFreeSubscription(JSON.stringify({format:'http',plugins:[row]})),null);
+  assert.deepEqual(d.requests,[url]);
+  assert.equal(d.store.pluginState().plugins.length,0);
+  for(const change of [{url:'http://plugins.example.org/music.js'},{url:'https://127.0.0.1/x.js'},
+      {url:'https://someone@plugins.example.org/x.js'},{sha256:''},{sha256:'fake'}]){
+    assert.throws(()=>d.catalog.musicFreeSubscription(JSON.stringify({plugins:[{...row,...change}]})),/MusicFree/);
+  }
+  assert.throws(()=>d.catalog.musicFreeSubscription(JSON.stringify({plugins:Array(129).fill(row)})),/128/);
+  const file = await d.catalog.downloadPlugin(entries[0].url);
+  await assert.rejects(d.catalog.previewPlugin(file+'!',entries[0]),/SHA-256/);
+  await assert.rejects(d.catalog.previewPlugin(file,{...entries[0],version:'9.0.0'}),/版本/);
+  const preview = await d.catalog.previewPlugin(file,entries[0]);
+  assert.equal(preview.file.version.manifest.format,'musicfree');
+  await d.catalog.installPlugin(preview);
+  assert.equal(d.store.pluginState().plugins[0].active.sha256,hash);
+  assert.equal(d.catalog.pluginUpdates().length,0);
+  pass('MusicFree subscription, selected digest and version, isolated preview and explicit install');
+}
+{
+  const d = diskFixture();
   const script = '/*' + 'x'.repeat(24573) + '🎬*/\n' + [
     'if (typeof window !== "undefined" || typeof __qtHost !== "undefined") throw new Error("host exposed");',
     'module.exports = {platform:"独立演示",version:"1.0.1",author:"示例",',
