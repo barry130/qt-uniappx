@@ -47,7 +47,7 @@
             <QtButton v-if="customCatalog" class="plugin-action" label="返回官方目录" variant="ghost" size="sm" @click="useOfficial" />
           </view>
           <text v-if="catalogError" class="plugin-note" :style="danger">{{ catalogError }}</text>
-          <text v-else-if="!checking && offers.length == 0" class="plugin-note" :style="muted">目录暂时没有适配当前系统的插件。</text>
+          <text v-else-if="catalogReady && offers.length == 0" class="plugin-note" :style="muted">目录暂时没有适配当前系统和版本的插件。</text>
           <view v-for="item in visibleOffers" :key="item.offer.id" class="plugin-entry" :style="divider">
             <text :style="heading">{{ item.offer.name }} · {{ item.offer.version }}</text>
             <text class="plugin-note" :style="muted">{{ item.description }}</text>
@@ -131,6 +131,7 @@ const tick = ref(0);
 const selected = ref("");
 const busy = ref(false);
 const checking = ref(false);
+const catalogReady = ref(false);
 const catalogError = ref("");
 const offers = ref<PluginOffer[]>([]);
 const customCatalog = ref("");
@@ -160,7 +161,14 @@ let pasteToken = 0;
 const intro = computed((): string => {
   if (!store.migration) return "每个平台独立提供歌曲数据与播放线路。可设置优先级、下载权限和跨平台换源。";
   if (store.migrating) return "正在安装 " + store.pendingCount + " 个官方平台插件，原有账号、歌单、收藏和播放历史会保留。";
-  if (store.pendingCount > 0) return "还有 " + store.pendingCount + " 个平台待迁移。联网后会重试，也可以从文件安装官方插件。";
+  if (store.pendingCount > 0) {
+    const pending = "还有 " + store.pendingCount + " 个平台待迁移。";
+    if (customCatalog.value) return pending + "自动迁移使用官方目录。";
+    if (checking.value) return pending + "正在读取官方目录…";
+    if (catalogError.value) return pending + "官方目录读取失败，请重试。";
+    if (catalogReady.value && offers.value.length == 0) return pending + "官方目录暂无适用的插件，请稍后再试。";
+    return pending;
+  }
   return "原有账号、歌单、收藏和播放历史已保留。";
 });
 const resumeTrack = computed((): string => {
@@ -279,10 +287,14 @@ onUnload(() => {
 async function refreshCatalog(force: boolean): Promise<void> {
   const token = ++sequence;
   checking.value = true;
+  catalogReady.value = false;
   catalogError.value = "";
   try {
     const rows = await discoverPlugins(force, customCatalog.value);
-    if (alive && token == sequence) offers.value = rows;
+    if (alive && token == sequence) {
+      offers.value = rows;
+      catalogReady.value = true;
+    }
   } catch (e) {
     if (alive && token == sequence) catalogError.value = clean(e);
   } finally {

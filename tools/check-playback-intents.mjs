@@ -280,6 +280,46 @@ await check('verification settles even when the native bridge never calls back',
   assert.equal(thrown.ok, false);
   assert.ok(String(thrown.message).includes('bridge exploded'));
 });
+await check('migration distinguishes an empty official catalog from a failed or stale request', async () => {
+  const page = read('pages/source-pack/index.uvue');
+  const pending = [];
+  const env = {
+    store: { migration: true, pendingCount: 8, migrating: false },
+    checking: { value: false }, catalogReady: { value: false }, catalogError: { value: '' },
+    customCatalog: { value: '' }, offers: { value: [] },
+    computed: fn => ({ get value() { return fn(); } }),
+    discoverPlugins: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+    refreshState: noop, clean: String,
+  };
+  const src = 'let alive = true, sequence = 0;\n' +
+    between(page, 'const intro = computed(', 'const resumeTrack = computed(') +
+    between(page, 'async function refreshCatalog(', 'function useOfficial(');
+  const { intro, refreshCatalog } = load(src, ['intro', 'refreshCatalog'], env);
+  assert.doesNotMatch(intro.value, /暂无|失败/);
+  const stale = refreshCatalog(false);
+  const current = refreshCatalog(true);
+  assert.match(intro.value, /正在读取/);
+  pending[1].resolve([]);
+  await current;
+  pending[0].reject(new Error('old request'));
+  await stale;
+  assert.match(intro.value, /官方目录暂无/);
+  assert.equal(env.catalogError.value, '');
+  const retry = refreshCatalog(true);
+  pending[2].reject(new Error('network'));
+  await retry;
+  assert.match(intro.value, /官方目录读取失败/);
+  assert.equal(env.catalogReady.value, false);
+  const restored = refreshCatalog(true);
+  pending[3].resolve([{ id: 'quietmusic.wyy' }]);
+  await restored;
+  assert.doesNotMatch(intro.value, /暂无|失败/);
+  env.customCatalog.value = 'https://example.invalid/plugins.json';
+  const custom = refreshCatalog(true);
+  pending[4].resolve([]);
+  await custom;
+  assert.doesNotMatch(intro.value, /暂无|失败/);
+});
 await check('plugin preview is exclusive, releases loading on failure and ignores late verification', async () => {
   const page = read('pages/source-pack/index.uvue');
   for (const action of ['install', 'close', 'expire']) {
