@@ -282,15 +282,20 @@ await check('verification settles even when the native bridge never calls back',
 });
 await check('plugin preview is exclusive, releases loading on failure and ignores late verification', async () => {
   const page = read('pages/source-pack/index.uvue');
-  for (const close of [false, true]) {
+  for (const action of ['install', 'close', 'expire']) {
+    const close = action === 'close';
+    const timers = new Map();
     const pending = [], installed = [], errors = [], finished = [];
     const env = { busy:{value:false}, alive:true, reviewOpen:{value:false}, reviewTitle:{}, reviewDetails:{}, reviewHash:{},
       beginLoading:()=>1,finishLoading:id=>finished.push(id), toast:x=>errors.push(x), clean:String,
       routeList:()=>[], routeObjects:()=>[],describePermissions:()=>'',pluginSlot:()=>null,refreshState:noop,
+      sealedPlugin:()=>false, clearKey:noop, pluginKind:()=>'HTTP',
+      setTimeout(fn, delay) { timers.set(1, { fn, delay }); return 1; },
+      clearTimeout(id) { timers.delete(id); },
       previewPlugin: (text) => new Promise((resolve, reject)=>pending.push({text,resolve,reject})),
       installPlugin: async p=>installed.push(p.file.text),
     };
-    const code = 'let preview = null;\n' + between(page, 'function clearPreview()', 'function choose(') +
+    const code = 'let preview = null, previewTimer = 0, previewCode = "";\n' + between(page, 'function clearPreview()', 'function choose(') +
       between(page, 'async function review(', 'async function operate(') + '\nfunction dispose(){ alive = false; }';
     const api = load(code, ['review','confirmInstall','dispose'], env);
     const first = api.review('',null,'plugin-A');
@@ -300,13 +305,23 @@ await check('plugin preview is exclusive, releases loading on failure and ignore
     await first;
     assert.equal(finished.length,1);
     assert.equal(env.reviewOpen.value,false);
+    assert.equal(timers.size, 0);
+    assert.match(errors[0], /transient/);
     const second = api.review('',null,'plugin-A');
     if (close) api.dispose();
     pending[1].resolve({file:{text:pending[1].text,version:{manifest:{getString:()=>''},sha256:'digest'}}});
     await second;
     assert.equal(env.reviewOpen.value,!close);
+    if (close) assert.equal(timers.size, 0);
+    else assert.equal(timers.get(1)?.delay, 600000);
+    if (action === 'expire') {
+      timers.get(1).fn();
+      assert.equal(env.reviewOpen.value, false);
+      assert.match(errors.at(-1), /过期/);
+    }
     await Promise.all([api.confirmInstall(),api.confirmInstall()]);
-    assert.deepEqual(installed,close ? [] : ['plugin-A']);
+    assert.deepEqual(installed, action === 'install' ? ['plugin-A'] : []);
+    assert.equal(timers.size, 0);
     assert.equal(env.busy.value,false);
   }
 });

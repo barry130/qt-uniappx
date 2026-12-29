@@ -67,6 +67,7 @@ const mods = {
   },
   "@/services/plugin-files": pluginFixture(),
   "@/services/plugin-host": pluginFixture(),
+  "@/services/plugin-compat": pluginFixture(),
   "@/services/http": {
     parseJsonToUtso: text => {
       const data = JSON.parse(text);
