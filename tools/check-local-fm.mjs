@@ -35,7 +35,7 @@ vm.runInContext(compile(read('services/local-first.ts'))+'\n'+compile(read('stor
 const {LocalAudioLookup,PlayerStore}=context.api;
 let groups=0;
 const check=async(name,fn)=>{await fn();groups++;console.log('PASS '+name);};
-const host=()=>Object.assign(Object.create(PlayerStore.prototype),{radioActive:false,radioBackup:'',current:null,queue:[],mode:'random',quality:'320',progress:0,duration:0,lockedNextMid:'',playCounts:new Map(),playing:false,playSeq:0,
+const host=()=>Object.assign(Object.create(PlayerStore.prototype),{radioActive:false,radioBackup:'',current:null,queue:[],timelineSongs:[],mode:'random',quality:'320',progress:0,duration:0,lockedNextMid:'',playCounts:new Map(),playing:false,playSeq:0,
   localFirstFailed:new Map(),localFirstUsed:new Map(),localPathByMid:new Map(),resolvedUrlMap:new Map(),localFirstTick:0,policyBlockedMap:new Map(),
   persist(){this.saveState();},effQualityOf:()=> '320',listenSession:{start:noop},stopProgressClock:noop,markProgress(p){this.progress=p;},resume(){this.playing=true;}});
 

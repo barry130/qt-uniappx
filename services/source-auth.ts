@@ -95,6 +95,8 @@ export type SourceAuthAccount = {
    *  credential 下发，校验时原样透传回包入口供 refreshCredential 使用。
    *  "" = 旧记录或该源无副键，向后兼容。 */
   extrasJson: string;
+  /** 只在平台明确判定登录失效时写入，旧记录默认可用。 */
+  expired?: boolean;
 };
 
 /** 账号条目（source = 源 id；数组形状便于页面直接 v-for） */
@@ -181,18 +183,29 @@ export function sourceAuthRevision(source: string): number {
 }
 // Only a definitive authUser response invalidates a session. Keep stored accounts for re-login.
 const expiredSources = new Set<string>();
-export function sourceAccountExpired(source: string): boolean { return expiredSources.has(source); }
+let expiryLoaded = false;
+export function sourceAccountExpired(source: string): boolean {
+  if (!expiryLoaded) readSourceAuthEntries();
+  return expiredSources.has(source);
+}
 export function canUseSourceAccount(source: string): boolean {
   return sourceEnabled(source) && pluginAllowsAccount(source) && !sourceAccountExpired(source);
 }
 export async function markSourceAccountExpired(source: string, account: SourceAuthAccount, revision: number): Promise<void> {
-  if (!sourceAuthAccountMatches(source, account, revision)) return;
+  const entries = readAccountEntries(true);
+  const current = matchingAccount(entries, source, account, revision);
+  if (current == null) return;
   invalidateSourceAuth(source);
   expiredSources.add(source);
+  current.expired = true;
+  try {
+    writeEntries(entries);
+  } catch (_) {
+    // 存储暂不可写时，仍撤销两面的凭据，下一次账号写入会一并保存过期标志。
+  }
   await applySourceAuthForSource(source);
 }
 function invalidateSourceAuth(source: string): void {
-  expiredSources.delete(source);
   accountRevisions.set(source, sourceAuthRevision(source) + 1);
   metaAccountSnapshots.delete(source);
   metaAppliedAuth.delete(source);
@@ -200,13 +213,18 @@ function invalidateSourceAuth(source: string): void {
 
 /** Compare both lifetime and stored identity, including delete→relogin with the same cookie. */
 export function sourceAuthAccountMatches(source: string, expected: SourceAuthAccount, revision: number): boolean {
-  if (sourceAuthRevision(source) != revision) return false;
-  const entries = readSourceAuthEntries();
-  for (let i = 0; i < entries.length; i++) {
-    const e = entries[i];
-    if (e.source == source) return e.account.cookie == expected.cookie && e.account.savedAt == expected.savedAt && e.account.extrasJson == expected.extrasJson && e.account.user.id == expected.user.id;
+  return matchingAccount(readSourceAuthEntries(), source, expected, revision) != null;
+}
+
+function matchingAccount(entries: SourceAuthEntry[], source: string, expected: SourceAuthAccount, revision: number): SourceAuthAccount | null {
+  if (sourceAuthRevision(source) != revision || expected.expired === true) return null;
+  for (const entry of entries) {
+    const current = entry.account;
+    if (entry.source == source && current.expired !== true && current.cookie == expected.cookie
+      && current.savedAt == expected.savedAt && current.extrasJson == expected.extrasJson
+      && current.user.id == expected.user.id) return current;
   }
-  return false;
+  return null;
 }
 
 /** Opaque session tokens are generated independently of credential values, never hashes of them. */
@@ -218,7 +236,7 @@ export function readSourceMetaAuthIdentity(source: string): SourceMetaAuthIdenti
   }
   if (account == null || sourceAccountExpired(source)) return null;
   let snapshot = metaAccountSnapshots.get(source);
-  if (snapshot == null || !sourceAuthAccountMatches(source, snapshot.account, snapshot.revision)) {
+  if (snapshot == null || matchingAccount(entries, source, snapshot.account, snapshot.revision) == null) {
     accountSessionSequence++;
     snapshot = { account, revision: sourceAuthRevision(source), session: AUTH_PROCESS_EPOCH + ":" + accountSessionSequence };
     metaAccountSnapshots.set(source, snapshot);
@@ -297,11 +315,20 @@ function normalizeUser(raw: UTSJSONObject | null): SourceAuthUser | null {
  * 「已登录的源」全部掉登录态，更不能因此抛错打断页面。
  */
 export function readSourceAuthEntries(): SourceAuthEntry[] {
+  return readAccountEntries(false);
+}
+
+/** 修改前必须成功读完整张表，避免把一次存储异常当成空表覆盖其他平台。 */
+function readAccountEntries(forWrite: boolean): SourceAuthEntry[] {
   const out: SourceAuthEntry[] = [];
   try {
-    const text = storageText(ACCOUNTS_KEY);
-    if (text == null || text.length == 0) return out;
-    const obj = parseJsonToUtso(text);
+    const text = uni.getStorageSync(ACCOUNTS_KEY);
+    if (text == null || text === "") {
+      expiryLoaded = true;
+      return out;
+    }
+    if (typeof text != "string") throw new Error("登录记录格式异常");
+    const obj = parseJsonToUtso(text as string);
     // UTSJSONObject 取键用静态 keys()（全仓同款）；实例 .keys() 编译期不保证存在
     const keys = UTSJSONObject.keys(obj);
     for (let i = 0; i < keys.length; i++) {
@@ -324,10 +351,14 @@ export function readSourceAuthEntries(): SourceAuthEntry[] {
           extrasJson: extras == null ? "" : JSON.stringify(extras),
         },
       });
+      if (raw.get("expired") === true) expiredSources.add(source);
+      if (expiredSources.has(source)) out[out.length - 1].account.expired = true;
       if (out.length >= MAX_ACCOUNTS) break;
     }
+    expiryLoaded = true;
     return out;
   } catch (_) {
+    if (forWrite) throw new Error("无法读取本地登录记录，请稍后重试");
     return out;
   }
 }
@@ -346,13 +377,14 @@ function writeEntries(entries: SourceAuthEntry[]): void {
     account.set("cookie", e.account.cookie);
     account.set("user", user);
     account.set("savedAt", e.account.savedAt);
+    if (e.account.expired === true) account.set("expired", true);
     // extras：空串不写键，账号记录形状与旧版本保持一致（解析侧同样口径）
     if (e.account.extrasJson.length > 0) {
       account.set("extras", parseJsonToUtso(e.account.extrasJson));
     }
     obj.set(e.source, account);
   }
-  storageWrite(ACCOUNTS_KEY, JSON.stringify(obj));
+  uni.setStorageSync(ACCOUNTS_KEY, JSON.stringify(obj));
 }
 
 // ---------- 持久层：按源开关表 ----------
@@ -451,7 +483,7 @@ export async function saveSourceAuthAccount(
 ): Promise<void> {
   invalidateSourceAuth(source);
   const account: SourceAuthAccount = { cookie: cookie, user: user, savedAt: nowIso(), extrasJson: extrasJson };
-  const entries = readSourceAuthEntries();
+  const entries = readAccountEntries(true);
   const next: SourceAuthEntry[] = [];
   let replaced = false;
   for (let i = 0; i < entries.length; i++) {
@@ -462,8 +494,12 @@ export async function saveSourceAuthAccount(
       next.push(entries[i]);
     }
   }
-  if (!replaced) next.push({ source: source, account: account });
+  if (!replaced) {
+    if (next.length >= MAX_ACCOUNTS) throw new Error("已达到账号数量上限");
+    next.push({ source: source, account: account });
+  }
   writeEntries(next);
+  expiredSources.delete(source);
   // 刚登录成功：该源开关未物化时按解析链初始化（旧全局继承 → 缺省数据开/播放关）
   const map = readTogglesMapObj();
   if (map.get(source) == null) {
@@ -481,7 +517,7 @@ export async function saveSourceAuthAccount(
  *  重新登录后还原用户之前的开关习惯。 */
 export async function removeSourceAuthAccount(source: string): Promise<void> {
   invalidateSourceAuth(source);
-  const entries = readSourceAuthEntries();
+  const entries = readAccountEntries(true);
   const next: SourceAuthEntry[] = [];
   let found = false;
   for (let i = 0; i < entries.length; i++) {
@@ -491,8 +527,9 @@ export async function removeSourceAuthAccount(source: string): Promise<void> {
       next.push(entries[i]);
     }
   }
+  if (found) writeEntries(next);
+  expiredSources.delete(source);
   if (!found) return;
-  writeEntries(next);
   uni.$emit(SOURCE_AUTH_CHANGED_EVENT);
   try {
     await applySourceAuthForSource(source);
@@ -556,7 +593,7 @@ export function sourcePlayLoginActive(source: string): boolean {
   const entries = readSourceAuthEntries();
   for (let i = 0; i < entries.length; i++) {
     if (entries[i].source == source) {
-      return readSourceAuthTogglesFor(source).usePlay;
+      return entries[i].account.expired !== true && canUseSourceAccount(source) && readSourceAuthTogglesFor(source).usePlay;
     }
   }
   return false;
@@ -573,6 +610,7 @@ export function sourceVipTierOf(source: string): string | null {
   const entries = readSourceAuthEntries();
   for (let i = 0; i < entries.length; i++) {
     if (entries[i].source == source) {
+      if (entries[i].account.expired === true || !canUseSourceAccount(source)) return null;
       const label = entries[i].account.user.vipLabel;
       if (label == "黑胶SVIP") return "svip";
       if (label == "黑胶VIP" || entries[i].account.user.vip) return "vip";
@@ -890,9 +928,11 @@ async function applyLatestSourceAuth(source: string): Promise<void> {
   }
   if (account == null || sourceAccountExpired(source)) {
     metaAppliedAuth.delete(source);
-    await authClearCredential("meta", source);
-    if (sourceAuthRevision(source) != revision) return;
-    await authClearCredential("play", source);
+    try {
+      await authClearCredential("meta", source);
+    } finally {
+      if (sourceAuthRevision(source) == revision) await authClearCredential("play", source);
+    }
     return;
   }
   const identity = readSourceMetaAuthIdentity(source);
@@ -916,7 +956,7 @@ async function applyLatestSourceAuth(source: string): Promise<void> {
 export async function ensureSourceAuthInjected(): Promise<void> {
   const entries = readSourceAuthEntries();
   for (const entry of entries) {
-    if (!canUseSourceAccount(entry.source)) continue;
+    if (!sourceEnabled(entry.source) || !pluginAllowsAccount(entry.source)) continue;
     try { await applySourceAuthForSource(entry.source); }
     catch (_) { continue; }
   }
@@ -934,8 +974,7 @@ let keepaliveInFlight: Promise<KeepaliveStats> | null = null;
  * 查登录态；包侧轮换出新 cookie 时经 saveSourceAuthAccount 落库（引擎内存副本
  * 随保存同步注入），其余情况跳过不动：
  * - 未轮换（credential 为空）：凭据仍有效，不写库；
- * - ok=false（凭据失效）：跳过且**不删账号**——绝不自动退出，账号页会标
- *   「凭据已过期」引导用户自行重新登录；
+ * - ok=false（凭据失效）：保留账号、持久标记过期并撤销两面的登录态，等待重新登录；
  * - 单源失败（网络/旧包缺入口）只静默跳过，不影响其余源。
  */
 export function refreshAllSourceAccounts(reason: string): Promise<KeepaliveStats> {

@@ -28,11 +28,12 @@ function setup() {
   const resetClass = stripTypeScriptTypes('class Player {\n' + resetMethod + '\n}\nPlayer;');
   const Player = vm.runInContext(resetClass, playerContext);
   const player = Object.assign(new Player(), {
-    playing: false, mode: 'single', quality: 'flac', defaultFavPlaylistId: 'favorite',
+    playing: false, mode: 'random', quality: 'flac', defaultFavPlaylistId: 'favorite',
     likedSongs: ['like'], history: ['song'], savedPlaylists: ['saved'], localPlaylists: ['local'],
     stop() { this.current = null; this.queue = []; this.playing = false; },
     resetLikeSync() { calls.push('likes:reset'); },
     persist() { calls.push('persist'); saved.set('player', JSON.stringify(this)); },
+    syncTimeline() { calls.push('timeline:' + this.mode); },
     syncRepeatMode() { calls.push('repeat'); },
     setQuality(q) { this.quality = q; this.persist(); },
     setSleep(minutes) { calls.push('sleep:' + minutes); },
@@ -97,6 +98,7 @@ assert.equal(settings.downloads.customDir, '');
 assert.equal(settings.downloads.downloadQuality, '320');
 assert.equal(settings.player.quality, '320');
 assert.equal(JSON.parse(settings.saved.get('player')).mode, 'sequence');
+assert.deepEqual(settings.calls.filter(name => name.startsWith('timeline:') || name === 'repeat'), ['timeline:sequence', 'repeat']);
 assert.ok(settings.calls.includes('setFontSp') && settings.calls.includes('setBackgroundMode'));
 console.log('✓ 设置恢复即时更新播放器及原生歌词，同时保留下载、账号和音乐数据');
 

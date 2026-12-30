@@ -135,11 +135,8 @@ onLaunch(() => {
   useThemeStore().init()
   // 尽早确定宽窄屏状态（qt-page-frame / 各组件的响应式判断都依赖它）
   refreshQtLayout(720)
-  // 底部导航避让高度：只有原生窗口信息可信（uni 的 safeAreaInsets 底部在鸿蒙
-  // 三键机型实测恒 0；安卓同一字段也不报真值，2026-10-31 真机反馈 TabBar 压在
-  // 三键导航上）。原生侧按平台语义各取「窗口自己让过位没有」：鸿蒙读窗口避让区
-  // （非沉浸式时自动回 0），安卓比对 DecorView 与内容根的 padding/高度差，只在
-  // 真 edge-to-edge 时回导航栏高度，避免正常机型重复叠一次。iOS 恒回 0。
+  // 安卓按完整导航高度和当前窗口已让出的高度计算剩余避让。
+  // 鸿蒙读窗口避让区，iOS 使用运行时安全区。
   refreshBottomNavInset()
   // 启动点读到的可能是首帧前的空 geometry（inset 未分发 / DecorView 未布局），
   // 延时再读一次；之后每次回前台由 onShow 兜底。
@@ -324,6 +321,7 @@ onShow(() => {
   checkInForeground = true
   appShowCount += 1
   const isResume = appShowCount > 1
+  if (isResume) usePlayerStore().syncProgressNow()
   if (checkInShowTimer != null) {
     clearTimeout(checkInShowTimer)
     checkInShowTimer = null
@@ -566,9 +564,7 @@ async function runStartup(): Promise<void> {
   //    确认后原地下载/安装，不再跳转 我的 → 关于 页面）
   try {
     const info = await checkAppUpdate()
-    if (info != null && info.updateType == '1') {
-      setPendingUpdate(info)
-    }
+    if (info != null) setPendingUpdate(info)
   } catch (e) {
     logMsgErr('[App] 检查更新异常', e)
   }

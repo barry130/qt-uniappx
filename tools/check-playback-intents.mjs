@@ -119,6 +119,243 @@ await check('phone playback retries a truncated stream at its breakpoint twice, 
     assert.equal(completed('B'), 1);
   } finally { await host.close(); }
 });
+async function androidQueue() {
+  const host = await listFixture({ initialStorage: { 'qt-gapless': false }, apiOverrides: { invalidatePlayUrl: noop } });
+  host.player.restore();
+  host.audio.audioPlayer.setGapless(false);
+  host.player.mode = 'sequence';
+  const songs = ['A', 'B', 'C'].map(id => ({ ...song(id), duration: 60 }));
+  await host.player.play(songs[0], songs);
+  await host.flush();
+  const playback = host.audioBoundary.playback = {
+    mediaId: 'wyy:A', index: 0, position: 12, duration: 60, intending: true, ready: true, errorCode: 0,
+    transitionId: 1, naturalEnd: false, previousMediaId: '', previousPosition: 0, ended: false,
+  };
+  const calls = name => host.nativeCalls.filter(call => call.name === name);
+  const notify = (name, ...args) => calls(name).at(-1).args[0](...args);
+  host.clock.advance(1000);
+  notify('audioOnTimeUpdate', 12, 60);
+  return { ...host, playback, calls, notify };
+}
+await check('a frozen progress callback cannot pull a finished track back over the next one', async () => {
+  const h = await androidQueue();
+  try {
+    h.clock.advance(48000);
+    Object.assign(h.playback, { mediaId: 'wyy:B', index: 1, position: 2, transitionId: 2,
+      naturalEnd: true, previousMediaId: 'wyy:A', previousPosition: 60 });
+    h.notify('audioOnTrackChanged', 'wyy:B', true);
+    await h.flush();
+    assert.equal(h.player.current.id, 'B');
+    assert.equal(h.calls('audioSetPlaylist').length, 1);
+    assert.equal(h.calls('audioEvictSongCache').length, 0);
+    assert.equal(h.player.progress, 2);
+    h.clock.advance(1000);
+    Object.assign(h.playback, { position: 3, duration: 0, ready: false });
+    h.notify('audioOnTimeUpdate', 3, 0);
+    assert.equal(h.player.duration, 60, 'unknown buffering duration preserves seek range');
+    h.player.seek(39);
+    assert.equal(h.calls('audioSeek').at(-1).args[0], 39);
+    h.player.syncProgressNow();
+    assert.equal(h.player.progress, 39, 'foreground sync does not override a pending seek');
+  } finally { await h.close(); }
+});
+await check('a real truncated transition retries from the native endpoint, not the last UI sample', async () => {
+  const h = await androidQueue();
+  try {
+    h.clock.advance(8000);
+    Object.assign(h.playback, { mediaId: 'wyy:B', index: 1, position: 0, transitionId: 2,
+      naturalEnd: true, previousMediaId: 'wyy:A', previousPosition: 20 });
+    h.notify('audioOnTrackChanged', 'wyy:B', true);
+    await h.flush();
+    assert.equal(h.player.current.id, 'A');
+    assert.equal(h.calls('audioSetPlaylist').at(-1).args[3], 20);
+    assert.equal(h.calls('audioEvictSongCache').length, 1);
+  } finally { await h.close(); }
+});
+await check('foreground and clock catch up with missed media keys, repeat and seek without replaying old audio', async () => {
+  const h = await androidQueue();
+  try {
+    h.clock.advance(90000);
+    Object.assign(h.playback, { mediaId: 'wyy:C', index: 2, position: 34, duration: 63, intending: false, transitionId: 3 });
+    h.player.syncProgressNow();
+    assert.equal(h.player.current.id, 'C');
+    assert.equal(h.player.progress, 34);
+    assert.equal(h.player.duration, 63);
+    assert.equal(h.player.playing, false);
+    h.clock.advance(2000);
+    Object.assign(h.playback, { mediaId: 'wyy:A', index: 0, position: 21, intending: true, transitionId: 4 });
+    await h.clock.runTimers(100);
+    assert.equal(h.player.current.id, 'A');
+    assert.equal(h.player.playing, true);
+    assert.equal(h.player.progress, 21);
+    h.clock.advance(2000);
+    h.playback.position = 4;
+    await h.clock.runTimers(100);
+    assert.equal(h.player.progress, 4, 'backward seek from lock screen');
+    h.clock.advance(60000);
+    Object.assign(h.playback, { position: 1, transitionId: 5, naturalEnd: true, previousMediaId: 'wyy:A', previousPosition: 63 });
+    h.player.syncProgressNow();
+    h.notify('audioOnTrackChanged', 'wyy:A', true);
+    assert.equal(h.player.progress, 1, 'delayed repeat callback is idempotent');
+    assert.equal(h.calls('audioSetPlaylist').length, 1);
+    assert.equal(h.calls('audioOnTimeUpdate').length, 1, 'one persistent native subscription');
+  } finally { await h.close(); }
+});
+for (const command of ['next', 'previous', 'playNext', 'keepCurrentOnly']) {
+  await check(command + ' uses the audible track when the lock-screen transition has not reached JS', async () => {
+    const h = await androidQueue();
+    try {
+      Object.assign(h.playback, { mediaId: 'wyy:B', index: 1, position: 1, transitionId: 2,
+        naturalEnd: true, previousMediaId: 'wyy:A', previousPosition: 20 });
+      if (command === 'playNext') h.player.playNext(song('D'));
+      else h.player[command]();
+      await h.flush();
+      const expected = { next: 'C', previous: 'A', playNext: 'B', keepCurrentOnly: 'B' };
+      assert.equal(h.player.current.id, expected[command]);
+      assert.equal(h.calls('audioEvictSongCache').length, 0, 'the manual request takes priority over a stale retry');
+      if (command === 'playNext' || command === 'keepCurrentOnly') {
+        const ids = command === 'playNext' ? ['A', 'B', 'D', 'C'] : ['B'];
+        assert.deepEqual(Array.from(h.player.queue, item => item.id), ids);
+        assert.deepEqual(Array.from(h.calls('audioSyncTimeline').at(-1).args[0], item => item.mediaId), ids.map(id => 'wyy:' + id));
+        assert.equal(h.player.progress, 1);
+      }
+    } finally { await h.close(); }
+  });
+}
+await check('pause, resume and seek during a missed media change stay with the selected native track', async () => {
+  const h = await androidQueue();
+  try {
+    Object.assign(h.playback, { mediaId: 'wyy:B', index: 1, position: 9, transitionId: 2 });
+    h.player.pause();
+    assert.equal(h.player.current.id, 'B');
+    assert.equal(h.player.progress, 9);
+    assert.equal(h.player.playing, false);
+    Object.assign(h.playback, { mediaId: 'wyy:C', index: 2, position: 0, intending: false, transitionId: 3 });
+    h.player.toggle();
+    assert.equal(h.player.current.id, 'C');
+    assert.equal(h.player.playing, true);
+    assert.equal(h.calls('audioResume').length, 1);
+    Object.assign(h.playback, { mediaId: 'wyy:A', index: 0, position: 3, intending: true, transitionId: 4 });
+    h.player.seek(41);
+    assert.equal(h.player.current.id, 'A');
+    assert.equal(h.player.progress, 41);
+    assert.equal(h.calls('audioSeek').at(-1).args[0], 41);
+    assert.equal(h.calls('audioSetPlaylist').length, 1);
+  } finally { await h.close(); }
+});
+await check('a delayed error cannot interrupt a ready, buffering or paused song, and only the failed song retries', async () => {
+  const h = await androidQueue();
+  try {
+    const fail = () => h.notify('audioOnError', '播放出错 errorCode=2004');
+    Object.assign(h.playback, { mediaId: 'wyy:B', index: 1, position: 9, transitionId: 2 });
+    fail();
+    assert.equal(h.player.current.id, 'B');
+    assert.equal(h.calls('audioSetPlaylist').length, 1);
+    h.playback.ready = false;
+    fail();
+    Object.assign(h.playback, { intending: false, errorCode: 2004 });
+    fail();
+    assert.equal(h.calls('audioEvictSongCache').length, 0);
+    assert.equal(h.calls('audioSetPlaylist').length, 1);
+    Object.assign(h.playback, { mediaId: 'wyy:C', index: 2, position: 7, transitionId: 3, intending: true });
+    fail();
+    assert.equal(h.player.current.id, 'C');
+    assert.deepEqual(h.calls('audioEvictSongCache').map(call => call.args[0]), ['wyy:C']);
+    assert.equal(h.calls('audioSetPlaylist').length, 2);
+    const [items, index, autoplay, resumeAt] = h.calls('audioSetPlaylist').at(-1).args;
+    assert.deepEqual([items[index].mediaId, autoplay, resumeAt], ['wyy:C', true, 7]);
+  } finally { await h.close(); }
+});
+await check('a pending network retry respects a lock-screen pause, recovery or a different native track', async () => {
+  const h = await androidQueue();
+  try {
+    for (const scenario of ['paused', 'recovered', 'skipped', 'offline']) {
+      Object.assign(h.playback, { intending: true, ready: false, errorCode: 2002 });
+      h.notify('audioOnError', '播放出错 errorCode=2002');
+      if (scenario === 'paused') h.playback.intending = false;
+      if (scenario === 'recovered') Object.assign(h.playback, { ready: true, errorCode: 0 });
+      if (scenario === 'skipped') {
+        Object.assign(h.playback, { mediaId: 'wyy:B', index: 1, transitionId: 2, position: 3, ready: true, errorCode: 0 });
+      }
+      h.clock.advance(15000);
+      await h.clock.runTimers(100);
+      assert.equal(h.calls('audioSetPlaylist').length, scenario === 'offline' ? 2 : 1, scenario);
+    }
+    assert.equal(h.player.current.id, 'B');
+    const [items, index, autoplay, resumeAt] = h.calls('audioSetPlaylist').at(-1).args;
+    assert.deepEqual([items[index].mediaId, autoplay, resumeAt], ['wyy:B', true, 3]);
+  } finally { await h.close(); }
+});
+await check('a late natural end respects pause and the next track already playing for five seconds', async () => {
+  for (const intending of [false, true]) {
+    const h = await androidQueue();
+    try {
+      Object.assign(h.playback, { mediaId: 'wyy:B', index: 1, position: intending ? 5 : 0, intending, transitionId: 2,
+        naturalEnd: true, previousMediaId: 'wyy:A', previousPosition: 20 });
+      h.player.syncProgressNow();
+      assert.equal(h.player.current.id, 'B');
+      assert.equal(h.player.playing, intending);
+      assert.equal(h.calls('audioSetPlaylist').length, 1);
+    } finally { await h.close(); }
+  }
+});
+await check('an ended callback uses the last native occurrence, and a paused endpoint never auto-advances', async () => {
+  const h = await androidQueue();
+  try {
+    const songs = ['A', 'B', 'A', 'C'].map(id => ({ ...song(id), duration: 60 }));
+    await h.player.play(songs[0], songs);
+    Object.assign(h.playback, { index: 2, position: 60, transitionId: 4, ready: false, ended: true, intending: false });
+    h.notify('audioOnEnded');
+    assert.equal(h.calls('audioSetPlaylist').length, 2);
+    h.playback.intending = true;
+    h.notify('audioOnEnded');
+    await h.flush();
+    assert.equal(h.player.current.id, 'C');
+  } finally { await h.close(); }
+});
+await check('changing modes reorders the live timeline and a one-shot next restores repeat-one', async () => {
+  const h = await androidQueue();
+  try {
+    const ids = () => Array.from(h.calls('audioSyncTimeline').at(-1).args[0], item => item.mediaId);
+    Object.assign(h.playback, { mediaId: 'wyy:B', index: 1, position: 19, transitionId: 2 });
+    h.notify('audioOnTrackChanged', 'wyy:B', false);
+    assert.equal(h.player.cycleMode(), 'random');
+    assert.equal(ids()[0], 'wyy:B', 'shuffle starts at the currently playing track');
+    assert.equal(h.player.cycleMode(), 'single');
+    assert.equal(h.player.cycleMode(), 'sequence');
+    assert.deepEqual(ids(), ['wyy:A', 'wyy:B', 'wyy:C']);
+    assert.equal(h.player.progress, 19);
+    assert.equal(h.calls('audioSetPlaylist').length, 1);
+    assert.equal(h.calls('audioSeek').length, 0);
+    h.player.cycleMode();
+    h.player.cycleMode();
+    h.player.playNext({ ...song('D'), duration: 60 });
+    assert.deepEqual(ids(), ['wyy:A', 'wyy:B', 'wyy:D', 'wyy:C']);
+    assert.equal(h.calls('audioSetRepeatMode').at(-1).args[0], 2);
+    Object.assign(h.playback, { mediaId: 'wyy:D', index: 2, position: 0, naturalEnd: true,
+      previousMediaId: 'wyy:B', previousPosition: 60, transitionId: 3 });
+    h.notify('audioOnTrackChanged', 'wyy:D', true);
+    assert.equal(h.calls('audioSetRepeatMode').at(-1).args[0], 1);
+  } finally { await h.close(); }
+});
+await check('sequence navigation follows the actual queue occurrence after a native transition', async () => {
+  const h = await androidQueue();
+  try {
+    const songs = ['A', 'B', 'A', 'C'].map(id => ({ ...song(id), duration: 60 }));
+    await h.player.play(songs[1], songs);
+    Object.assign(h.playback, { mediaId: 'wyy:A', index: 2, position: 1, naturalEnd: true,
+      previousMediaId: 'wyy:B', previousPosition: 60, transitionId: 3 });
+    h.notify('audioOnTrackChanged', 'wyy:A', true);
+    assert.equal(h.player.currentIndex(), 2);
+    h.player.next();
+    await h.flush();
+    assert.equal(h.player.current.id, 'C');
+    await h.player.play(songs[2], songs);
+    h.player.previous();
+    await h.flush();
+    assert.equal(h.player.current.id, 'B');
+  } finally { await h.close(); }
+});
 await check('restored current is the exact saved queue occurrence', () => {
   const restore = between(playerSource, '      const queueArr = obj.get("queue")', '\n      const progress = obj.get("progress")');
   const { restoreCurrent } = load('function restoreCurrent(obj: any) {' + restore + '}', ['restoreCurrent'], { songFromJson: text => JSON.parse(text) });

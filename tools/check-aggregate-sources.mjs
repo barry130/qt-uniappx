@@ -34,7 +34,8 @@ function musicRuntime({ legacy = false, installed = true, initial = '', result =
     if (name === 'searchMerged') return JSON.stringify({ list: [{ source: 'qq', song }], full: true });
     throw new Error('unexpected native aggregate entry: ' + name);
   };
-  const merge = actual('services/aggregate-merge.ts', ['mergeAggregateSongs'], {});
+  const ranking = actual('services/aggregate-ranking.ts', ['searchRecording'], {});
+  const merge = actual('services/aggregate-merge.ts', ['mergeAggregateSongs'], ranking);
   const { MusicApi } = actual('services/music-api.ts', ['MusicApi'], {
     uni: b.uni, ...b.api, ...merge, invokeSource,
     ...pluginFixture(() => { state.packageReads++; return installed ? { versionCode: 1 } : null; },
@@ -48,6 +49,19 @@ function musicRuntime({ legacy = false, installed = true, initial = '', result =
 export async function runAggregateChecks() {
   let passed = 0;
   const check = async (name, run) => { await run(); passed++; console.log('  PASS ' + name); };
+
+  await check('fallback and pagination distinguish recordings but merge equivalent version labels', () => {
+    const ranking = actual('services/aggregate-ranking.ts', ['searchRecording'], {});
+    const { aggregateSongKey, mergeAggregateSongs } = actual('services/aggregate-merge.ts',
+      ['aggregateSongKey', 'mergeAggregateSongs'], ranking);
+    const studio = { id: 'a', name: '晴天', singer: '周杰伦', platform: 'wyy', album: '叶惠美', interval: 230 };
+    const live = { ...studio, id: 'b', version: 'Live' };
+    const alternate = { ...studio, id: 'c', name: '晴天（演唱会版）' };
+    assert.equal(aggregateSongKey(live), aggregateSongKey(alternate));
+    assert.notEqual(aggregateSongKey(studio), aggregateSongKey(live));
+    const batch = { source: 'wyy', songs: [live, alternate, studio] };
+    assert.equal(mergeAggregateSongs([batch], '晴天', 'wyy').length, 2);
+  });
 
   await check('AG-01 saving explicit none survives reload while legacy empty remains default', () => {
     const b = preferences();
@@ -199,6 +213,15 @@ export async function runAggregateChecks() {
     assert.equal(track.album, 'Rock & Roll 🎵');
     assert.equal(album.artist, 'A B &lt; &unknown;');
     assert.ok(state.calls.every(call => call.args.keyword === keyword));
+  });
+
+  await check('AG-11 current and legacy bundles cannot return a source excluded from the search', async () => {
+    for (const legacy of [false, true]) {
+      const { music } = musicRuntime({ legacy });
+      const merged = await music.searchMerged('Owned song', 1, 1, ['kw'], 'wyy');
+      assert.deepEqual(plain(merged.songs), []);
+      assert.deepEqual(plain(await music.allSearchBatches('Owned song', 1, 1, ['kw'])), []);
+    }
   });
 
   console.log('aggregate-sources: ' + passed + ' passed; owned offline seams only');

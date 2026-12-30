@@ -1,5 +1,5 @@
 <template>
-  <view v-if="visible && info != null" class="up-mask qt-tv-skip" :style="maskStyle" @click="onMaskTap">
+  <view v-if="visible && info != null" class="up-mask qt-tv-skip" :style="maskStyle" @click="cancel">
     <view ref="tvPanel" class="up-card qt-tv-skip" :class="[layout.isWide ? 'up-card-wide' : '', bodyReady ? '' : 'up-card-pending']" :style="cardStyle" @click.stop>
       <view class="up-header" :class="[layout.isWide ? 'up-header-wide' : '', shortWide ? 'up-header-short' : '']">
         <image class="up-icon" :class="layout.isWide ? 'up-icon-wide' : ''" src="/static/icon/xxxhdpi.png" mode="aspectFill" />
@@ -58,7 +58,7 @@ import { qtPopupHeightPx } from "@/uni_modules/qt-ui/composables/qt-sheet-metric
 import QtButton from "@/uni_modules/qt-ui/components/qt-button/qt-button.uvue";
 import QtRichText from "@/uni_modules/qt-ui/components/qt-rich-text/qt-rich-text.uvue";
 import type { AppUpdateInfo } from "@/services/upgrade";
-import { formatFileSize, resolveDownloadUrl } from "@/services/upgrade";
+import { deferAppUpdate, formatFileSize, resolveDownloadUrl } from "@/services/upgrade";
 import { qtFixedPaneStyle, useQtLayout, qtStatusBarPx, qtRpx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { qtSheetWidth } from "@/uni_modules/qt-ui/composables/use-qt-widths";
 import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
@@ -158,7 +158,7 @@ const emit = defineEmits<{
   closed: [];
 }>();
 // Back shares the existing force permission and download/probe busy guard.
-useQtTvModal(tvPanel, (): boolean => props.visible && props.info != null, (): void => onMaskTap(), 1800);
+useQtTvModal(tvPanel, (): boolean => props.visible && props.info != null, cancel, 1800);
 
 const downloading = ref(false);
 const progress = ref(0);
@@ -194,10 +194,6 @@ const showCancelBtn = computed(
     !probing.value &&
     (props.info == null || !props.info.isForce || escapeAllowed.value)
 );
-/** 强制更新时点遮罩不关闭；仅在下载失败/无法拉起安装时放行，避免完全卡死 */
-const maskClosable = computed(
-  () => props.info == null || !props.info.isForce || escapeAllowed.value
-);
 
 const primaryBtnText = computed(() => {
   if (probing.value) return "测速中...";
@@ -214,14 +210,10 @@ function closeSelf(): void {
 }
 
 function cancel(): void {
-  if (downloading.value || probing.value) return;
+  if (!showCancelBtn.value) return;
+  const deferred = props.info != null && deferAppUpdate(props.info);
   closeSelf();
-}
-
-function onMaskTap(): void {
-  // 强制更新时点击遮罩不关闭（下载失败后除外）
-  if (!maskClosable.value) return;
-  cancel();
+  if (deferred) qtShowToast({ title: "7 天内暂停普通更新提醒", icon: "none" });
 }
 
 /** 浏览器下载：打开 browserUrl（双链接方案的浏览器分支） */

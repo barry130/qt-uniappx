@@ -189,6 +189,7 @@ async function dlnaCase() {
     b.transport.connectResult = true; await b.remote('ok');
     assert.equal(service.dlnaUiState().visible.value, false, 'successful public connect closes via the real service');
     service.openDlna(); b.transport.discovery.at(-1)([], '搜索失败'); await b.flush();
+    assert.equal(b.transport.stateListeners.size, 1, 'reopening the sheet reuses the Android state subscription');
     assert.ok(b.text().includes('搜索失败'), 'native discovery failure follows original error presentation');
     await b.focus(b.button('切回本机')); await b.remote('ok');
     assert.deepEqual(b.transport.calls.at(-1), ['disconnect', true], 'return-to-local keeps the original true native argument');

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
+import { preprocessPlatform } from './platform-preprocess.mjs';
 
 // Run the public production APIs with synthetic window/timer boundaries only.
 // A tiny cached consumer models reactive invalidation; this is not a Vapor build.
@@ -30,7 +31,7 @@ function harness() {
       return true;
     },
   });
-  const androidLayout = read('uni_modules/qt-ui/composables/use-qt-layout.ts').replace(/\/\/ #ifdef APP-IOS[\s\S]*?\/\/ #endif/g, '');
+  const androidLayout = preprocessPlatform(read('uni_modules/qt-ui/composables/use-qt-layout.ts'), 'APP-ANDROID');
   const api = runInNewContext(runnable(androidLayout) + '\n({ useQtLayout, refreshQtLayout, qtLayout, qtRpx, qtRailWidth, qtTabBarFloatGapPx, qtTabBarHeightPx, qtPlayerBarHeightPx, pauseQtLayoutWatcher, resumeQtLayoutWatcher, applyQtNativeSafeBottom, applyQtFoldGeometry, qtFixedPaneStyle });', {
     qtSafePane, reactive, console: { log() {} },
     uni: { getSystemInfoSync: () => systemWindow ?? window, getWindowInfo: () => {
@@ -344,16 +345,112 @@ test('page-entry-inset-stability', () => {
   assert.equal(dock.qtMiniDockTopPx(false),originalTop+42,'removing system keys genuinely releases their height');
   h.api.pauseQtLayoutWatcher();
 });
-test('native-unknown-inset', () => {
-  const source = read('services/app-native.uts');
-  const adapter = source.match(/export function readBottomNavInset\([\s\S]*?\n\}/)[0];
-  const outputs = [];
-  let sample = [42,1];
-  const api = runInNewContext(runnable(adapter)+'\nreadBottomNavInset;', {
-    readBottomNavInsetNative: callback => callback(...sample),devicePxToLogical: px => px,logErrV(){},
+function appInsetReader(platform, uni, readBottomNavInsetNative) {
+  const source = preprocessPlatform(read('services/app-native.uts'), platform);
+  return runInNewContext(runnable(source) + '\nreadBottomNavInset;', {
+    uni, readBottomNavInsetNative, logErrV(_scope, _operation, error) { throw error; },
   });
-  for (sample of [[42,1],[0,-1],[-42,1],[0,0]]) api((...value)=>outputs.push(value));
-  assert.deepEqual(outputs,[[42,1],[-42,1],[0,0]],'unknown Android Activity insets must not overwrite a known bottom with zero');
+}
+function playerMetrics() {
+  const trackMetrics = runInNewContext(runnable(read('uni_modules/qt-ui/composables/playing-track-metrics.ts'))+'\n({playingTrackMetrics});');
+  return runInNewContext(runnable(read('uni_modules/qt-ui/composables/player-presentation.ts'))+'\n({portraitPlayerMetrics,widePlayerMetrics});', trackMetrics);
+}
+test('android-gesture-bottom-spacing', () => {
+  const source = read('uni_modules/qt-app-native/utssdk/app-android/index.uts');
+  const callback = source.match(/export const readBottomNavInset:[\s\S]*?\n\};/)[0];
+  const display = { density: 3 };
+  let insets, consumedPx;
+  const content = { getPaddingBottom: () => 0, getHeight: () => 2800 - consumedPx };
+  const decor = { getRootWindowInsets: () => insets, getHeight: () => 2800, getChildAt: () => content };
+  const activity = {
+    getWindow: () => ({ getDecorView: () => decor }),
+    getResources: () => ({ getDisplayMetrics: () => display }),
+  };
+  const types = ['navigationBars', 'tappableElement', 'mandatorySystemGestures', 'displayCutout'];
+  const native = runInNewContext(runnable(callback) + '\nreadBottomNavInset;', {
+    Build: { VERSION: { SDK_INT: 37 } }, UTSAndroid: { getUniActivity: () => activity },
+    WindowInsetsCompat: {
+      Type: Object.fromEntries(types.map(type => [type, () => type])),
+      toWindowInsetsCompat: values => ({ getInsets: type => ({ bottom: values[type], left: 0, right: 0 }) }),
+    },
+    console: { log() {} }, lastNavInsetLog: '',
+  });
+  const readInset = appInsetReader('APP-ANDROID', { getWindowInfo: () => ({ pixelRatio: display.density }) }, native);
+  const h = harness();
+  const layout = h.api.useQtLayout();
+  const { portraitPlayerMetrics } = playerMetrics();
+  // All native insets are physical pixels. The final row models a 40dp gesture area at 1272x2800.
+  for (const { density = 3, bar = 0, taps = 0, gesture = 0, cutout = 0, expected } of [
+    { gesture: 141, expected: 20 }, { bar: 72, gesture: 141, expected: 24 },
+    { gesture: 48, expected: 16 }, { bar: 126, taps: 126, gesture: 141, expected: 42 },
+    { taps: 126, gesture: 141, expected: 42 }, { cutout: 96, gesture: 141, expected: 32 },
+    { expected: 0 }, { density: 3.5, gesture: 140, expected: 20 },
+  ]) {
+    display.density = density;
+    insets = { navigationBars: bar, tappableElement: taps, mandatorySystemGestures: gesture, displayCutout: cutout };
+    const screenHeight = 2800 / density;
+    for (const consumed of new Set([0, expected / 2, expected])) {
+      consumedPx = consumed * density;
+      h.setWindow({ windowWidth: 1272 / density, screenHeight, windowHeight: screenHeight - consumed });
+      let result;
+      readInset((px, keys) => { result = [px, keys]; });
+      const signed = consumed > 0 && consumed == expected ? -expected : expected;
+      assert.deepEqual(result, [signed, taps ? 1 : 0], JSON.stringify(insets));
+      h.api.applyQtNativeSafeBottom(...result);
+      assert.equal(layout.safeBottomPx, expected - consumed);
+      assert.equal(layout.navigationInsetPx, expected);
+      for (const joined of [false, true]) {
+        const gap = h.api.qtTabBarHeightPx(joined) - h.api.qtRpx(joined ? 88 : 120) + consumed;
+        assert.ok(Math.abs(gap - (expected || h.api.qtRpx(24))) < 0.001, 'ordinary and joined tabs consume the inset once');
+      }
+      const player = portraitPlayerMetrics(layout.windowWidth, layout.windowHeight, 38, layout.safeBottomPx, 1);
+      const toolsBottom = h.api.qtRpx(player.discRpx + player.reservedRpx) - player.padBottomPx;
+      assert.equal(Math.round((screenHeight - toolsBottom) * density), (expected + 6) * density);
+      assert.ok(player.toolRowPx >= 44);
+    }
+  }
+  h.api.pauseQtLayoutWatcher();
+});
+test('native-unknown-inset', () => {
+  const uni = {
+    getWindowInfo: () => ({ pixelRatio: 3.75 }),
+    getDeviceInfo: () => ({ devicePixelRatio: 3.5 }),
+  };
+  function sampleReader(platform) {
+    let sample;
+    const readInset = appInsetReader(platform, uni, callback => callback(...sample));
+    return (px, keys) => {
+      sample = [px, keys];
+      const results = [];
+      readInset((...value) => results.push(value));
+      return results;
+    };
+  }
+  const android = sampleReader('APP-ANDROID');
+  assert.deepEqual(android(158, 1), [[42.13, 1]], 'use the active window density first');
+  assert.deepEqual(android(0, -1), [], 'unknown Activity insets must not clear the last safe edge');
+  assert.deepEqual(android(-158, 1), [[-42.13, 1]]);
+  for (const pixelRatio of [undefined, 0, NaN, Infinity]) {
+    uni.getWindowInfo = () => ({ pixelRatio });
+    assert.deepEqual(android(70, 0), [[20, 0]], 'use device density for window ratio ' + pixelRatio);
+    assert.deepEqual(android(-147, 1), [[-42, 1]]);
+  }
+  uni.getWindowInfo = () => { throw new Error('window not attached'); };
+  assert.deepEqual(android(70, 0), [[20, 0]]);
+  uni.getDeviceInfo = () => ({});
+  assert.deepEqual(android(70, 0), [], 'do not treat physical pixels as logical pixels');
+  uni.getDeviceInfo = () => { throw new Error('device info unavailable'); };
+  assert.deepEqual(android(-147, 1), []);
+  assert.deepEqual(android(0, 0), [[0, 0]], 'an explicit zero is valid at any density');
+  uni.getWindowInfo = () => ({ pixelRatio: 3.5 });
+  assert.deepEqual(android(147, 1), [[42, 1]], 'a later window sample can restore the navigation keys');
+
+  const harmony = sampleReader('APP-HARMONY');
+  assert.deepEqual(harmony(0, -1), []);
+  assert.deepEqual(harmony(70, 2), [[20, 0]]);
+  assert.deepEqual(harmony(147, 2), [[42, 1]]);
+  assert.deepEqual(harmony(0, 2), [[0, 0]]);
+  assert.deepEqual(sampleReader('APP-IOS')(70, 0), [], 'iOS uses its own safe area');
 });
 test('frame-and-dock-inset-handoff', () => {
   const h = harness();
@@ -445,8 +542,7 @@ test('immersive-player-inset-handoff', () => {
     selfHeader:{value:false},qtStatusBarPx:()=>41,
   });
   const stageBinding = playerSource.match(/const portraitStageStyle = computed\([^\n]+/)[0];
-  const trackMetrics = runInNewContext(runnable(read('uni_modules/qt-ui/composables/playing-track-metrics.ts'))+'\n({playingTrackMetrics});');
-  const metrics = runInNewContext(runnable(read('uni_modules/qt-ui/composables/player-presentation.ts'))+'\n({portraitPlayerMetrics,widePlayerMetrics});', trackMetrics);
+  const metrics = playerMetrics();
   const portraitMetrics = computed(() => metrics.portraitPlayerMetrics(layout.windowWidth, layout.windowHeight, 41, layout.safeBottomPx, 1));
   const stage = runInNewContext(runnable(stageBinding)+'\nportraitStageStyle;', {computed,layout,portraitMetrics});
   const px = (style,key) => Number(style.match(new RegExp('(?:^|;)'+key+':([\\d.]+)px;'))?.[1] ?? 0);
@@ -463,6 +559,8 @@ test('immersive-player-inset-handoff', () => {
       const m = metrics.portraitPlayerMetrics(layout.windowWidth,layout.windowHeight,41,layout.safeBottomPx,scale);
       assert.ok(Math.abs((m.discRpx+m.reservedRpx)*unit-stageBottom(nativeHeight))<0.001,'classic/gallery geometry must fit the actual parent, not just an independent height estimate');
       const bottomPadding = m.padBottomPx;
+      assert.ok(bottomPadding >= 0 && bottomPadding <= 6, 'portrait tools need only a small gap above the safe edge');
+      assert.equal(px(stage.value,'padding-bottom'),bottomPadding);
       const toolsBottom = (m.discRpx+m.reservedRpx)*unit-bottomPadding;
       assert.ok(toolsBottom<=Math.min(stageBottom(nativeHeight),nativeHeight),'the complete bottom toolbar must remain above the native clipping edge');
     }

@@ -9,7 +9,7 @@
  *       含 上一首/播放暂停/下一首 按钮，单曲也显示前后按钮）。
  */
 
-import type { AudioPlayerVoidCallback, AudioPlayerTimeCallback, AudioPlayerErrorCallback, AudioPlayerStateCallback, EnsureNotificationPermission, AudioPlaylistItem, AudioResolveRequestCallback, AudioTrackChangedCallback, AudioRatingRequestCallback } from '../interface.uts'
+import type { AudioPlayerVoidCallback, AudioPlayerTimeCallback, AudioPlayerErrorCallback, AudioPlayerStateCallback, EnsureNotificationPermission, AudioPlaylistItem, AudioPlaybackSnapshot, AudioResolveRequestCallback, AudioTrackChangedCallback, AudioRatingRequestCallback } from '../interface.uts'
 import { parseCarLyric, carLyricAt, carLyricFields, nextCarLyricDelay } from '../car-lyric.uts'
 import type { CarLyricLine } from '../car-lyric.uts'
 import { radioPlay, radioPause, radioResume, radioDestroy, radioSetVolume, radioPlaybackState } from './broadcast.uts'
@@ -95,6 +95,7 @@ import QtAudioDspProcessor from 'uts.sdk.modules.qtAudioPlayer.QtAudioDspProcess
 import PlaybackPcmSource from 'uts.sdk.modules.qtAudioPlayer.PlaybackPcmSource'
 import AudioSink from 'androidx.media3.exoplayer.audio.AudioSink'
 import QtPlaybackPolicy from 'uts.sdk.modules.qtAudioPlayer.QtPlaybackPolicy'
+import QtLocalSessionPlayer from 'uts.sdk.modules.qtAudioPlayer.QtLocalSessionPlayer'
 import CacheDataSource from 'androidx.media3.datasource.cache.CacheDataSource'
 import ContentMetadata from 'androidx.media3.datasource.cache.ContentMetadata'
 import LeastRecentlyUsedCacheEvictor from 'androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor'
@@ -148,6 +149,7 @@ const REFERER: string = 'https://music.163.com/'
 
 let sharedPlayer: QtAudioPlayer | null = null
 let gMediaPlayer: ExoPlayer | null = null
+let gLocalSessionPlayer: QtLocalSessionPlayer | null = null
 let gMediaSession3: MediaSession | null = null
 let gDlnaSessionPlayer: DlnaSessionPlayer | null = null
 let gDlnaReturnRevision: number = 0
@@ -759,6 +761,7 @@ const RESOLVE_TIMEOUT_SECONDS: Long = 15
 class PendingResolve {
   latch: CountDownLatch
   url: string = ''
+  fetchedAt: number = 0
   ok: boolean = false
   requestId: string
   waiters: number = 1
@@ -781,12 +784,16 @@ const gResolveSequence = new AtomicInteger(0)
 // （refetch 流程要拿新地址，靠 setPlaylist 清）。
 // 同样三线程并发（loader get/put、JS 桥 put/remove、主线程 clear），必须
 // ConcurrentHashMap：普通 HashMap 并发扩容会坏表
+// 与 music-api.ts 的 PLAY_URL_TTL 一致，从首次取到签名地址开始计时，预热命中不续期。
+const RESOLVED_URL_TTL_MS = 10 * 60 * 1000
 class ResolvedAudioUrl {
   url: string
+  fetchedAt: number
   generation: Int
   reloadVersion: Int
-  constructor(url: string, generation: Int, reloadVersion: Int) {
+  constructor(url: string, generation: Int, reloadVersion: Int, fetchedAt: number) {
     this.url = url
+    this.fetchedAt = fetchedAt
     this.generation = generation
     this.reloadVersion = reloadVersion
   }
@@ -913,8 +920,10 @@ class QtResolveResolver implements ResolvingDataSource.Resolver {
     // seek/断点续传等重开场景：直接复用上次的解析结果，零等待零竞态
     const memo = gResolvedUrls.get(mediaId)
     if (memo != null && memo.generation == policyGeneration && memo.reloadVersion == reloadVersion && memo.url.length > 0) {
-      console.log('[QT Audio] resolve 复用记忆: ' + mediaId + ' pos=' + dataSpec.position.toString())
-      return QtPlaybackPolicy.applyResolvedUrl(dataSpec, memo.url, gResolveReferers.get(mediaId))
+      const age = Date.now() - memo.fetchedAt
+      if (age >= 0 && age <= RESOLVED_URL_TTL_MS) {
+        return QtPlaybackPolicy.applyResolvedUrl(dataSpec, memo.url, gResolveReferers.get(mediaId))
+      }
     }
     console.log('[QT Audio] resolve 请求: ' + mediaId + ' pos=' + dataSpec.position.toString())
     const req = acquireResolve(mediaId, policyGeneration, reloadVersion)
@@ -945,23 +954,25 @@ class QtResolveResolver implements ResolvingDataSource.Resolver {
     }
     // Keep the generation on each entry too: a concurrent clear between the
     // check above and this put must not revive an address on the next open.
-    gResolvedUrls.put(mediaId, new ResolvedAudioUrl(req.url, policyGeneration, reloadVersion))
+    gResolvedUrls.put(mediaId, new ResolvedAudioUrl(req.url, policyGeneration, reloadVersion, req.fetchedAt))
     // 位置/长度/请求头等参数原样保留，仅替换真实地址（若本音源有专属 Referer 则一并写入）
     return QtPlaybackPolicy.applyResolvedUrl(dataSpec, req.url, gResolveReferers.get(mediaId))
   }
 }
 
 /** JS 注册解析处理器：收到 mediaId 后取真实地址，回 audioResolveDone / audioResolveFail */
+@UTSJS.keepAlive
 export function audioOnResolveRequest(callback: AudioResolveRequestCallback | null): void {
   cbResolveRequest = callback
 }
 
 /** JS 回填解析结果（成功）：native loader 线程被 latch 释放后继续加载真实地址 */
-export function audioResolveDone(mediaId: string, url: string, requestId: string): void {
+export function audioResolveDone(mediaId: string, url: string, requestId: string, fetchedAt: number = 0): void {
   const req = gPendingResolves.get(mediaId)
   console.log('[QT Audio] resolveDone: ' + mediaId + ' 命中=' + (req != null ? 'true' : 'false'))
   if (req == null || req.requestId != requestId) return
   req.url = nativeMediaUri(url)
+  req.fetchedAt = fetchedAt > 0 ? fetchedAt : Date.now()
   req.ok = true
   req.latch.countDown()
 }
@@ -1069,6 +1080,7 @@ export function audioPreloadTrack(uri: string): void {
 }
 
 /** JS 注册切歌事件：原生自动切歌 / seekTo 定位都会触发，参数 = 新条目 mediaId + 是否自然播到头引发 */
+@UTSJS.keepAlive
 export function audioOnTrackChanged(callback: AudioTrackChangedCallback | null): void {
   cbTrackChanged = callback
 }
@@ -1207,6 +1219,8 @@ export function audioSetPlaylist(items: AudioPlaylistItem[], startIndex: number,
     if (start < 0) return
     const posSec = startPositionSec > 0 ? startPositionSec : 0
     const posMs: Long = (posSec * 1000).toLong()
+    // 更换播放列表会沿用旧的 playWhenReady，暂停意图必须先于列表切换生效。
+    if (!autoPlay) mp.pause()
     mp.setMediaItems(list, start, posMs)
     applySpeed(mp)
     gAwaitPrepare = true
@@ -1291,63 +1305,49 @@ export function audioTimelineSize(): Int {
 }
 
 /**
- * 队列编辑（追加/删除/排序）后的无损同步：按 mediaId 把原生时间线对齐到 items 的顺序。
- * 只用 addMediaItems/removeMediaItem/moveMediaItem 做差量调整，当前条目不受影响，
- * 正在播的歌不重新加载、进度不动。expectedCurrentMid 与实际加载条目对不上时直接放弃
- * （说明 JS 与原生已脱钩，下次 play() 的整条重推才是权威）。播放器未创建时静默忽略。
+ * 保留正在播的 MediaItem（包括 UID 和位置），只替换它右侧、左侧的变化区间。
+ * 同一 mediaId 可在队列出现多次，必须按当前条目的目标下标对齐。
  */
-export function audioSyncTimeline(items: AudioPlaylistItem[], expectedCurrentMid: string): void {
-  gLastTimelineItems = items.slice()
-  if (dlnaActive()) { dlnaPlayerSyncTimeline(items, expectedCurrentMid); gDlnaSessionPlayer?.refresh(); return }
+export function audioSyncTimeline(items: AudioPlaylistItem[], expectedCurrentMid: string, expectedCurrentIndex: number = -1): boolean {
+  let target = expectedCurrentIndex.toInt()
+  if (target < 0 || target >= items.length || items[target].mediaId != expectedCurrentMid) {
+    target = items.findIndex((item: AudioPlaylistItem): boolean => item.mediaId == expectedCurrentMid).toInt()
+  }
+  if (target < 0) return false
+  if (dlnaActive()) {
+    dlnaPlayerSyncTimeline(items, expectedCurrentMid)
+    gLastTimelineItems = items.slice()
+    gLastTimelineIndex = target.toDouble()
+    gDlnaSessionPlayer?.refresh()
+    return true
+  }
   const mp = gMediaPlayer
-  if (mp == null) return
+  if (mp == null || mp.getCurrentMediaItem()?.mediaId != expectedCurrentMid) return false
   try {
-    const curItem = mp.getCurrentMediaItem()
-    if (curItem == null || curItem.mediaId != expectedCurrentMid) return
-    // 期望列表必须包含当前曲目：否则下面的差量删除会把正在播的条目删掉，
-    // media3 自动跳条目造成一次计划外的 trackChanged，「无损同步」被打破。
-    // JS 侧 syncTimeline 已兜底追加当前曲，这里是原生侧的最后防线
-    let containsCurrent = false
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].mediaId == expectedCurrentMid) {
-        containsCurrent = true
-        break
-      }
+    const selected = mp.getCurrentMediaItemIndex()
+    const sameItem = (oldIndex: Int, newIndex: Int): boolean => {
+      return oldIndex < gLastTimelineItems.length && mp.getMediaItemAt(oldIndex).mediaId == items[newIndex].mediaId
+        && gLastTimelineItems[oldIndex].uri == items[newIndex].uri
     }
-    if (!containsCurrent) return
-    // 1) 删除：从后往前删掉「期望列表里不存在」的条目（倒序删不影响未处理下标）
-    for (let i = mp.getMediaItemCount() - 1; i >= 0; i--) {
-      const it = mp.getMediaItemAt(i.toInt())
-      let wanted = false
-      for (let j = 0; j < items.length; j++) {
-        if (items[j].mediaId == it.mediaId) {
-          wanted = true
-          break
-        }
-      }
-      if (!wanted) mp.removeMediaItem(i.toInt())
+    // 先改右侧，左侧和当前项的原下标仍可用。相同前后缀保留已预加载的资源。
+    for (let side = 0; side < 2; side++) {
+      let start = side == 0 ? selected + 1 : 0
+      let end = side == 0 ? mp.getMediaItemCount() : selected
+      let from = side == 0 ? target + 1 : 0
+      let to = side == 0 ? items.length.toInt() : target
+      while (start < end && from < to && sameItem(start.toInt(), from.toInt())) { start++; from++ }
+      while (start < end && from < to && sameItem((end - 1).toInt(), (to - 1).toInt())) { end--; to-- }
+      if (start == end && from == to) continue
+      const list = new ArrayList<MediaItem>()
+      for (let i = from; i < to; i++) list.add(buildPlaylistMediaItem(items[i]))
+      mp.replaceMediaItems(start.toInt(), end.toInt(), list)
     }
-    // 2) 增/移：把期望顺序逐位对齐 —— 期望位 want 的条目在原生时间线 want 之后
-    //    找不到就在该位插入，找到但不在该位就移动过去
-    for (let want = 0; want < items.length; want++) {
-      const mid = items[want].mediaId
-      let found = -1
-      for (let i = want; i < mp.getMediaItemCount(); i++) {
-        if (mp.getMediaItemAt(i.toInt()).mediaId == mid) {
-          found = i.toInt()
-          break
-        }
-      }
-      if (found < 0) {
-        const list = new ArrayList<MediaItem>()
-        list.add(buildPlaylistMediaItem(items[want]))
-        mp.addMediaItems(want.toInt(), list)
-      } else if (found != want) {
-        mp.moveMediaItem(found.toInt(), want.toInt())
-      }
-    }
+    gLastTimelineItems = items.slice()
+    gLastTimelineIndex = target.toDouble()
+    return true
   } catch (e) {
     fireError('同步播放队列失败: ' + (e != null ? e.toString() : 'unknown'))
+    return false
   }
 }
 
@@ -1357,7 +1357,16 @@ function attachPlayerListener(exo: ExoPlayer): void {
   exo.addListener(new QtPlayerListener())
 }
 
+// Media3 先报告位置跳变，再报告条目切换。保留最近一次切换的证据供延迟回调和前台恢复共用。
+let gTransitionId: number = 0
+let gNaturalEnd = false
+let gPreviousMediaId = ''
+let gPreviousPosition: number = 0
+
 class QtPlayerListener extends Player.Listener {
+  private endedMediaId = ''
+  private endedPosition: number = 0
+
   override onPlaybackStateChanged(state: Int): void {
     if (dlnaActive()) return
     if (state == Player.STATE_READY) {
@@ -1410,6 +1419,12 @@ class QtPlayerListener extends Player.Listener {
     // JS 靠它识别「内容提前结束」：截断流/坏缓存时 media3 视为正常播完，无错误事件
     const naturalEnd = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
       || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+    gTransitionId++
+    gNaturalEnd = naturalEnd
+    gPreviousMediaId = naturalEnd ? this.endedMediaId : ''
+    gPreviousPosition = naturalEnd ? this.endedPosition : 0
+    this.endedMediaId = ''
+    this.endedPosition = 0
     fireTrackChanged(mid, naturalEnd)
     // 桌面小部件跟随切歌刷新标题/歌手/封面
     updateWidgetFromPlayer()
@@ -1500,7 +1515,18 @@ class QtPlayerListener extends Player.Listener {
   override onPlayerErrorChanged(error: PlaybackException | null): void {}
   @Suppress("OVERRIDE_DEPRECATION")
   override onPositionDiscontinuity(reason: Int): void {}
-  override onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int): void { PlaybackPcmSource.invalidate(); scheduleWidgetLyric() }
+  override onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int): void {
+    PlaybackPcmSource.invalidate()
+    scheduleWidgetLyric()
+    const previous = oldPosition.mediaItem
+    if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION && previous != null) {
+      this.endedMediaId = previous.mediaId
+      this.endedPosition = oldPosition.positionMs / 1000.0
+    } else {
+      this.endedMediaId = ''
+      this.endedPosition = 0
+    }
+  }
   override onPlaybackParametersChanged(playbackParameters: PlaybackParameters): void { scheduleWidgetLyric() }
   override onSeekBackIncrementChanged(seekBackIncrementMs: Long): void {}
   override onSeekForwardIncrementChanged(seekForwardIncrementMs: Long): void {}
@@ -1950,17 +1976,14 @@ class QtSessionCallback extends MediaSession.Callback {
     playerCommands: Player.Commands
   ): void {}
 
-  // 媒体键（通知栏/耳机/车机）不再手动解析 KeyEvent：队列迁移后 media3 按 timeline
-  // 原生路由 KEYCODE_MEDIA_NEXT/PREVIOUS → seekToNext/PreviousMediaItem（真实语义），
-  // 切歌事实经 onMediaItemTransition 回 JS。此前 super 不路由的坑只在「无 timeline +
-  // ForwardingPlayer 假命令」的旧架构下存在。
+  // Media3 统一把系统卡片、耳机和车机的切歌命令交给会话播放器。
 }
 
 function ensureMediaSession(): void {
   const appContext = UTSAndroid.getAppContext()
   if (appContext == null) return
   if (gMediaSession3 != null) return
-  const player: Player | null = dlnaActive() ? gDlnaSessionPlayer : gMediaPlayer
+  const player: Player | null = dlnaActive() ? gDlnaSessionPlayer : gLocalSessionPlayer
   if (player == null) return
   try {
     // MediaSession 由服务的 onGetSession 返回给系统；播放后 MediaSessionService 自动发布媒体通知。
@@ -2236,6 +2259,7 @@ function teardownPlayerForRebuild(): void {
       // 静默：释放失败交给 GC
     }
     gMediaPlayer = null
+    gLocalSessionPlayer = null
   }
   // 效果器也跟着播放器走：新会话的 audioSessionId 变了，旧效果器挂不住
   releaseEqualizer()
@@ -2303,7 +2327,7 @@ function buildPlayerOnce(): void {
   // 音量同理：ExoPlayer 新建后增益回到 1.0，用户设定值存在模块级 gUserVolume 里，
   // 不重新下发的话「停止后再播」就会把用户音量悄悄重置成满音量
   applyVolume(exo)
-  // 队列迁移后播放器直接进会话（无 ForwardingPlayer 包装），媒体键由 media3 原生路由
+  gLocalSessionPlayer = new QtLocalSessionPlayer(exo)
   ensureMediaSession()
 }
 
@@ -2454,6 +2478,7 @@ function nativeStop(): void {
       // 静默：释放失败对象交给 GC，下次播放重建
     }
     gMediaPlayer = null
+    gLocalSessionPlayer = null
   }
   // EQ / 音量增强随播放器销毁：释放原生音效资源并复位挂载标志（下次建播放器重挂新 session）
   releaseEqualizer()
@@ -2819,6 +2844,7 @@ class QtAudioService extends MediaSessionService {
         // 静默：服务销毁路径，释放失败交给系统进程回收
       }
       gMediaPlayer = null
+      gLocalSessionPlayer = null
     }
     gPrepared = false
     gAwaitPrepare = false
@@ -2900,6 +2926,11 @@ export function audioResume(): void {
   try {
     if (!mp.isPlaying()) {
       requestAudioFocusIfNeeded()
+      // 暂停期间加载失败会退到 IDLE，单独 play() 只改播放意图。
+      if (mp.getPlaybackState() == Player.STATE_IDLE && mp.getMediaItemCount() > 0) {
+        gAwaitPrepare = true
+        mp.prepare()
+      }
       mp.play()
     }
     startProgressPolling()
@@ -3319,31 +3350,29 @@ function widgetTogglePlay(): void {
   // 进程被杀后点按钮：receiver 拉活进程但播放器已没建，把冻结的播放态先复位
   if (mp == null) { resetWidgetToIdle(); return }
   try {
-    if (mp.getPlayWhenReady()) {
+    if (mp.getPlayWhenReady() && mp.getPlayerError() == null) {
       nativePause()
     } else {
-      requestAudioFocusIfNeeded()
-      mp.play()
-      startProgressPolling()
+      audioResume()
     }
   } catch (e) {
     console.log('[QT Widget] 播放暂停失败: ' + (e != null ? e.toString() : 'unknown'))
   }
 }
 
-/** 小部件上一首/下一首：按时间线下标定位，越界忽略 */
+/** 小部件与通知、蓝牙共用同一个本地切歌入口。 */
 function widgetStep(delta: Int): void {
   if (dlnaActive()) { if (delta > 0) fireNext(); else firePrev(); return }
   const mp = gMediaPlayer
   // 进程被杀后点按钮：receiver 拉活进程但播放器已没建，把冻结的播放态先复位
   if (mp == null) { resetWidgetToIdle(); return }
   try {
-    const target = mp.getCurrentMediaItemIndex() + delta
-    if (target < 0 || target >= mp.getMediaItemCount()) return
-    const zeroMs: Long = 0
-    mp.seekTo(target, zeroMs)
-    mp.play()
-    startProgressPolling()
+    const sessionPlayer = gLocalSessionPlayer
+    const command = delta > 0 ? Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM : Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
+    if (sessionPlayer == null || !sessionPlayer.isCommandAvailable(command)) return
+    if (delta > 0) sessionPlayer.seekToNextMediaItem()
+    else sessionPlayer.seekToPreviousMediaItem()
+    audioResume()
   } catch (e) {
     console.log('[QT Widget] 切歌失败: ' + (e != null ? e.toString() : 'unknown'))
   }
@@ -3419,17 +3448,28 @@ class QtWidgetToggleProvider extends AppWidgetProvider {
 }
 
 // ---- 事件回调（模块级全局，重复设置覆盖，传 null 清除） ----
+@UTSJS.keepAlive
 export function audioOnPlay(callback: AudioPlayerVoidCallback | null): void { cbPlay = callback }
+@UTSJS.keepAlive
 export function audioOnPause(callback: AudioPlayerVoidCallback | null): void { cbPause = callback }
+@UTSJS.keepAlive
 export function audioOnStop(callback: AudioPlayerVoidCallback | null): void { cbStop = callback }
+@UTSJS.keepAlive
 export function audioOnEnded(callback: AudioPlayerVoidCallback | null): void { cbEnded = callback }
+@UTSJS.keepAlive
 export function audioOnCanplay(callback: AudioPlayerVoidCallback | null): void { cbCanplay = callback }
+@UTSJS.keepAlive
 export function audioOnWaiting(callback: AudioPlayerVoidCallback | null): void { cbWaiting = callback }
+@UTSJS.keepAlive
 export function audioOnTimeUpdate(callback: AudioPlayerTimeCallback | null): void { cbTime = callback }
+@UTSJS.keepAlive
 export function audioOnError(callback: AudioPlayerErrorCallback | null): void { cbError = callback }
+@UTSJS.keepAlive
 export function audioOnPrev(callback: AudioPlayerVoidCallback | null): void { cbPrev = callback }
+@UTSJS.keepAlive
 export function audioOnNext(callback: AudioPlayerVoidCallback | null): void { cbNext = callback }
 /** 桌面歌词悬浮窗显隐回调（通知栏开关 / 应用内开关都会 fire；参数 = 当前是否显示） */
+@UTSJS.keepAlive
 export function audioOnLyricWindowChanged(callback: AudioPlayerStateCallback | null): void { cbLyricWindow = callback }
 
 // ---- 桌面歌词悬浮窗 ----
@@ -3545,6 +3585,7 @@ const _forceWidgetProviderToggle: QtWidgetToggleProvider = new QtWidgetTogglePro
  * 注册系统收藏请求回调：通知栏/系统媒体卡片/车机/原子随身听的 ♡ 被点击时触发，
  * 参数 = 目标条目 mediaId + 客户端想要的新状态（true 收藏 / false 取消）。
  */
+@UTSJS.keepAlive
 export function audioOnSetRating(callback: AudioRatingRequestCallback | null): void { cbRating = callback }
 
 /**
@@ -3951,7 +3992,9 @@ export function audioDlnaSupported(): boolean { return true }
 export function audioDlnaActive(): boolean { return dlnaActive() }
 export function audioDlnaState(): AudioDlnaState { return dlnaState() }
 export function audioDlnaDiscover(callback: AudioDlnaDiscoverCallback): void { dlnaDiscover(callback) }
+@UTSJS.keepAlive
 export function audioDlnaOnState(callback: AudioDlnaStateCallback | null): void { dlnaOnState(callback) }
+@UTSJS.keepAlive
 export function audioDlnaOnResolveRequest(callback: AudioDlnaResolveCallback | null): void { dlnaOnResolve(callback) }
 export function audioDlnaResolveDone(mediaId: string, uri: string, referer: string, generation: number): void { dlnaResolveDone(mediaId, nativeMediaUri(uri), referer, generation) }
 export function audioDlnaResolveFail(mediaId: string, generation: number): void { dlnaResolveFailed(mediaId, generation) }
@@ -3994,7 +4037,8 @@ export function audioDlnaDisconnect(returnToLocal: boolean): void {
     audioSetRepeatMode(gLastRepeatMode)
   })
   const mp = gMediaPlayer
-  if (mp != null) { gMediaSession3?.setPlayer(mp); mp.pause(); mp.stop(); mp.clearMediaItems() }
+  if (gLocalSessionPlayer != null) gMediaSession3?.setPlayer(gLocalSessionPlayer!!)
+  if (mp != null) { mp.pause(); mp.stop(); mp.clearMediaItems() }
   firePause()
 }
 
@@ -4259,4 +4303,30 @@ export function audioExportCachedTrack(
   } catch (_) {
     onDone(false)
   }
+}
+
+/** 一次过桥读取同一条目的位置、时长和播放意图。新导出追加到末尾以保留既有代理编号。 */
+export function audioPlaybackSnapshot(): AudioPlaybackSnapshot | null {
+  if (dlnaActive()) return null
+  const mp = gMediaPlayer
+  if (mp == null) return null
+  const item = mp.getCurrentMediaItem()
+  if (item == null || item.mediaId.length == 0) return null
+  const state = mp.getPlaybackState()
+  const duration = mp.getDuration()
+  const error = mp.getPlayerError()
+  return {
+    mediaId: item.mediaId,
+    index: mp.getCurrentMediaItemIndex().toDouble(),
+    position: mp.getCurrentPosition() / 1000.0,
+    duration: duration > 0 ? duration / 1000.0 : 0.0,
+    intending: mp.getPlayWhenReady(),
+    ready: state == Player.STATE_READY,
+    ended: state == Player.STATE_ENDED,
+    errorCode: error != null ? error.errorCode.toDouble() : 0.0,
+    transitionId: gTransitionId,
+    naturalEnd: gNaturalEnd,
+    previousMediaId: gPreviousMediaId,
+    previousPosition: gPreviousPosition,
+  } as AudioPlaybackSnapshot
 }

@@ -153,7 +153,7 @@ export function radioFixture({ choice = { origin: 'account', sourceId: 'wyy' }, 
   const ordinary = [track('ordinary-1'), track('ordinary-2')];
   const player = Object.assign(Object.create(PlayerStore.prototype), {
     radioActive: false, radioBackup: '', current: ordinary[1], queue: ordinary.slice(), mode: 'random', quality: '320', progress: 37.5, duration: 200,
-    playing: ordinaryPlaying, playSeq: 0, lockedNextMid: 'wyy:ordinary-1', timelineIds: [], playCounts: new Map(),
+    playing: ordinaryPlaying, playSeq: 0, lockedNextMid: 'wyy:ordinary-1', timelineSongs: [], playCounts: new Map(),
     listenSession: { start: noop }, stopProgressClock: noop, markProgress(value) { this.progress = value; }, resume() { this.playing = true; },
     persist() { this.saveState(); }, pause() { playerCalls.push(['pause']); this.playing = false; },
     syncTimeline() { playerCalls.push(['timeline']); if (this.timelineError) throw this.timelineError; },

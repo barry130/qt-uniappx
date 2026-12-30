@@ -37,12 +37,81 @@ function loadUpdateService(vueRuntime = { ref: value => ({ value }) }) {
   vm.runInNewContext("(function(require,module,exports){" + compile(source) + "\n})(require,module,exports)", context);
   return moduleBox.exports;
 }
+function upgradeFixture(storage = new Map(), clock = { now: Date.now() }, loadUpdate = null) {
+  const code = fs.readFileSync(path.join(appRoot, "services", "upgrade.ts"), "utf8");
+  const latest = { versionCode: 31, versionName: "B" };
+  const modules = {
+    vue, "@/services/http": {}, "@/services/logger": { logWarnV() {}, logErrV() {} },
+    "@/services/app-version": { getCurrentVersionCode: () => 29 },
+    "@/services/music-api": { accountApi: { appUpdate: loadUpdate ?? (async () => new Map(Object.entries(latest))) } },
+  };
+  const exports = {};
+  vm.runInNewContext(compile(code), {
+    require: id => modules[id], exports, Date: { now: () => clock.now },
+    uni: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value) },
+  });
+  return exports;
+}
+
 function update(versionCode, versionName) {
   return {
     versionCode, versionName, updateNotes: "notes-" + versionName, isForce: false,
     downloadUrl: "https://example.invalid/" + versionName + ".apk",
   };
 }
+
+await checkAsync("Check distinguishes offline and old versions, forced updates bypass silent policy", async () => {
+  const latest = { versionName: "A", versionCode: "29", updateType: 2, isForce: "0" };
+  const api = upgradeFixture(undefined, undefined, async () => new Map(Object.entries(latest)));
+  for (const code of ["28", "29", "invalid", "30.5"]) {
+    latest.versionCode = code;
+    assert.equal(await api.checkAppUpdate(), null);
+  }
+  latest.versionCode = "30";
+  const optional = await api.checkAppUpdate();
+  assert.equal(optional.versionCode, 30);
+  assert.equal(optional.updateType, "2");
+  api.setPendingUpdate(optional);
+  assert.equal(api.consumePendingUpdate(), null);
+  latest.updateType = 3;
+  latest.isForce = "1";
+  api.setPendingUpdate(await api.checkAppUpdate());
+  api.setPendingUpdate(update(31, "B"));
+  assert.equal(api.consumePendingUpdate().isForce, true);
+  const offline = upgradeFixture(undefined, undefined, async () => { throw new Error("offline"); });
+  await assert.rejects(offline.checkAppUpdate(), /offline/);
+});
+
+await checkAsync("Later defers automatic prompts across versions and restarts for seven days", async () => {
+  const storage = new Map(), clock = { now: 1800000000000 };
+  const first = upgradeFixture(storage, clock);
+  first.setPendingUpdate(update(30, "A"));
+  first.deferAppUpdate(update(30, "A"));
+  assert.equal(first.consumePendingUpdate(), null);
+  const next = upgradeFixture(storage, clock);
+  const optional = update(31, "B"), forced = { ...optional, isForce: true };
+  clock.now += 7 * 86400000 - 1;
+  next.setPendingUpdate(optional);
+  assert.equal(next.consumePendingUpdate(), null);
+  assert.equal((await next.checkAppUpdate()).versionCode, 31, "manual check remains available");
+  next.setPendingUpdate(forced);
+  assert.equal(next.consumePendingUpdate().isForce, true);
+  next.deferAppUpdate(forced);
+  clock.now++;
+  next.setPendingUpdate(optional);
+  assert.equal(next.consumePendingUpdate().versionCode, 31, "cooldown expires at the original deadline");
+  clock.now -= 8 * 86400000;
+  assert.equal(next.isAppUpdateDeferred(optional), false, "a future timestamp cannot suppress updates");
+});
+
+check("a failed preference write lets the current session finish deferring", () => {
+  const api = upgradeFixture({ get: () => "invalid", set: () => { throw new Error("full"); } });
+  const info = update(31, "B");
+  assert.equal(api.isAppUpdateDeferred(info), false);
+  api.deferAppUpdate(info);
+  assert.equal(api.isAppUpdateDeferred(info), true);
+  assert.equal(api.isAppUpdateDeferred({ ...info, isForce: true }), false);
+});
 
 check("same-version publication and dismiss preserve public state", () => {
   const api = loadUpdateService();
@@ -89,7 +158,7 @@ function homeSource() {
   return fs.readFileSync(path.join(appRoot, "pages", "home", "index.uvue"), "utf8");
 }
 // Integration seam agreed for Home: real production update functions/watchers,
-// real Vue scheduling and app-update service; pending delivery/notice data are fixtures.
+// real Vue scheduling and both update services with owned storage and notice data.
 function homeFlowFixture() {
   const source = homeSource();
   const start = source.indexOf("const upgradeVisible = ref(false);");
@@ -97,31 +166,41 @@ function homeFlowFixture() {
   assert.ok(start >= 0 && end > start, "missing Home update declarations and watchers");
   const api = loadUpdateService(vue);
   const state = api.appUpdateState();
-  const pendingUpdateRef = vue.ref(null);
+  const upgrade = upgradeFixture();
   const noticeStore = vue.reactive({ loaded: true, splashNotice: null });
   const scope = vue.effectScope();
   const context = {
     ref: vue.ref, computed: vue.computed, watch: vue.watch,
-    appUpdateVisible: state.visible, pendingUpdateRef, noticeStore,
+    appUpdateVisible: state.visible, noticeStore, ...upgrade,
     publishAppUpdate: api.publishAppUpdate,
-    consumePendingUpdate() {
-      const pending = pendingUpdateRef.value;
-      pendingUpdateRef.value = null;
-      return pending;
-    },
   };
   const program = source.slice(start, end) + "\n" +
     extractBalanced(source, "watch(appUpdateVisible,", "(", ")");
   scope.run(() => vm.runInNewContext(compile(program), context));
   return {
     state,
-    async deliver(info) { pendingUpdateRef.value = info; await vue.nextTick(); },
+    async deliver(info) { upgrade.setPendingUpdate(info); await vue.nextTick(); },
+    defer: upgrade.deferAppUpdate,
     async close() { api.dismissAppUpdate(); await vue.nextTick(); },
     async noticeBusy(busy) { noticeStore.splashNotice = busy ? {} : null; await vue.nextTick(); },
     async publishElsewhere(info) { api.publishAppUpdate(info); await vue.nextTick(); },
     stop() { scope.stop(); },
   };
 }
+
+await checkAsync("Later also suppresses an optional update already waiting behind the popup", async () => {
+  for (const isForce of [false, true]) {
+    const fixture = homeFlowFixture();
+    try {
+      await fixture.deliver(update(30, "A"));
+      await fixture.deliver({ ...update(31, "B"), isForce });
+      fixture.defer(fixture.state.info.value);
+      await fixture.close();
+      assert.equal(fixture.state.visible.value, isForce);
+      if (isForce) assert.equal(fixture.state.info.value.versionCode, 31);
+    } finally { fixture.stop(); }
+  }
+});
 
 await checkAsync("Home-owned A close publishes queued B instead of dropping it", async () => {
   const fixture = homeFlowFixture();
@@ -223,6 +302,7 @@ function homeOpenFixture(globalVisible) {
     upgradeVisible: { value: false },
     upgradeHold: { value: false },
     appUpdateVisible: { value: globalVisible },
+    isAppUpdateDeferred: () => false,
     published: 0,
     publishAppUpdate() { context.published++; },
   };

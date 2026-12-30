@@ -1,6 +1,6 @@
 import type { Song } from "@/types/music";
 // #ifdef APP-ANDROID
-import { audioSetPitch, audioSetReplayGainEnabled } from "@/uni_modules/qt-audio-player";
+import { audioPlaybackSnapshot, audioSetPitch, audioSetReplayGainEnabled } from "@/uni_modules/qt-audio-player";
 // #endif
 import { logInfo, logErrV, logWarnV } from "@/services/logger";
 // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
@@ -82,7 +82,7 @@ import {
   audioExportCachedTrack,
 } from "@/uni_modules/qt-audio-player";
 // #endif
-import type { AudioPlaylistItem, AudioResolveRequestCallback, AudioTrackChangedCallback, AudioRatingRequestCallback } from "@/uni_modules/qt-audio-player";
+import type { AudioPlaylistItem, AudioPlaybackSnapshot, AudioResolveRequestCallback, AudioTrackChangedCallback, AudioRatingRequestCallback } from "@/uni_modules/qt-audio-player";
 // 轻提示：不能放进条件编译块，play() 的 #ifndef 分支也要用
 import { qtShowToast } from "@/services/toast";
 
@@ -198,7 +198,7 @@ export class AudioPlayer {
   private onError: ErrorListener | null = null;
   private onState: PlayStateListener | null = null;
   private nextListener: (() => void) | null = null;
-  /** 解析桥回调（持有以便 ensureNativeBound 每次重注册，防 UTS 回调断链） */
+  /** 解析桥回调。Android 由模块级 keepAlive 订阅持有，其他端沿用原有重绑定。 */
   private resolveCb: AudioResolveRequestCallback | null = null;
   private trackCb: AudioTrackChangedCallback | null = null;
   /** 系统收藏（♡）请求回调（通知栏/车机点击），同样持有以便重注册 */
@@ -462,18 +462,13 @@ export class AudioPlayer {
     // #endif
   }
 
-  /**
-   * 把 JS 侧监听器绑到原生模块的模块级回调（Android）。
-   * 每次调用都幂等重注册一遍：曾经只在首次注册，一旦某次注册中断，
-   * cbNext/cbPrev 永久缺失，通知栏下一首/上一首就静默失灵且无法自愈（UTS 日志
-   * 有「通知栏/媒体键 → 下一首」但 JS 全无响应就是这个形态）。重注册只是覆盖
-   * 等价闭包，代价可忽略；闭包引用 this 的监听器字段，bind() 换监听器不需要重绑。
-   * 桌面歌词窗接口由 desktop-lyric.uts 直接 import 模块函数调用，不再经由本类转发。
-   */
+  /** Android 保活回调只注册一次，全部注册成功后才置位。bind() 可随时替换监听器。 */
   // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
   private ensureNativeBound(): void {
+    // #ifdef APP-ANDROID
+    if (this.nativeBound) return;
+    // #endif
     if (!this.nativeBound) {
-      this.nativeBound = true;
       logInfo("QT Audio", "首次绑定原生回调（play/pause/stop/ended/time/error/next/prev）");
     }
     audioOnPlay(() => {
@@ -511,15 +506,14 @@ export class AudioPlayer {
       if (this.prevListener != null) this.prevListener();
       else logWarnV("QT Audio", "onPrev 已到达但 prevListener 未绑定", "");
     });
-    // 解析桥/切歌对账回调与其它回调同样「每次调用重注册」：一次性注册曾因
-    // UTS 回调断链丢失（cbNext 事故），症状是解析请求无人应答、loader 等 15s
-    // 超时、播放静默卡死
+    // Android 的解析、切歌和收藏由各自的 onXxx 入口直接注册。
+    // #ifndef APP-ANDROID
     audioOnResolveRequest(this.resolveCb);
     audioOnTrackChanged(this.trackCb);
     audioOnSetRating(this.ratingCb);
-    // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
     audioDlnaOnResolveRequest(this.dlnaResolveCb);
     // #endif
+    this.nativeBound = true;
   }
   // #endif
 
@@ -599,6 +593,16 @@ export class AudioPlayer {
     return this.getManager().currentTime;
     // #endif
     // #endif
+    // #endif
+  }
+
+  playbackSnapshot(): AudioPlaybackSnapshot | null {
+    // #ifdef APP-ANDROID
+    const state = audioPlaybackSnapshot();
+    return state != null && state.mediaId != null ? state : null;
+    // #endif
+    // #ifndef APP-ANDROID
+    return null;
     // #endif
   }
 
@@ -1193,18 +1197,25 @@ export class AudioPlayer {
   }
 
   /** 队列编辑后的无损同步（增/删/移差量对齐，不打断当前播放） */
-  syncTimeline(items: AudioPlaylistItem[], expectedCurrentMid: string): void {
+  syncTimeline(items: AudioPlaylistItem[], expectedCurrentMid: string, expectedCurrentIndex: number = -1): boolean {
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
     this.ensureNativeBound();
+    // #endif
+    // #ifdef APP-ANDROID
+    return audioSyncTimeline(items, expectedCurrentMid, expectedCurrentIndex);
+    // #endif
+    // #ifdef APP-HARMONY || APP-IOS
     audioSyncTimeline(items, expectedCurrentMid);
+    return true;
     // #endif
     // #ifndef APP-ANDROID
     // #ifndef APP-HARMONY
     // #ifndef APP-IOS
     const index = items.findIndex((item: AudioPlaylistItem): boolean => item.mediaId == expectedCurrentMid);
-    if (index < 0 || this.currentMediaId() != expectedCurrentMid) return;
+    if (index < 0 || this.currentMediaId() != expectedCurrentMid) return false;
     this.fallbackItems = items.slice();
     this.fallbackIndex = index;
+    return true;
     // #endif
     // #endif
     // #endif
@@ -1268,7 +1279,7 @@ export class AudioPlayer {
   }
 
   /** 回填解析结果（成功）：URL 会先过 facade 的地址规范化 */
-  resolveDone(mediaId: string, url: string, dlnaGeneration: number, referer: string, requestId: string): void {
+  resolveDone(mediaId: string, url: string, dlnaGeneration: number, referer: string, requestId: string, fetchedAt: number = 0): void {
     // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
     if (dlnaGeneration > 0) { audioDlnaResolveDone(mediaId, this.toPlayableUrl(url), referer, dlnaGeneration); return; }
     if (audioDlnaActive()) return;
@@ -1276,7 +1287,10 @@ export class AudioPlayer {
     // #ifdef APP-ANDROID || APP-IOS
     audioSetResolveReferer(mediaId, referer, requestId);
     // #endif
-    // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+    // #ifdef APP-ANDROID
+    audioResolveDone(mediaId, this.toPlayableUrl(url), requestId, fetchedAt);
+    // #endif
+    // #ifdef APP-HARMONY || APP-IOS
     audioResolveDone(mediaId, this.toPlayableUrl(url), requestId);
     // #endif
     // #ifndef APP-ANDROID

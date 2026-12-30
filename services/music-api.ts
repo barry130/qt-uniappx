@@ -123,6 +123,12 @@ function isRemotePlayUrl(url: string | null): boolean {
   return lower.indexOf("http://") == 0 || lower.indexOf("https://") == 0;
 }
 
+function expiredPlayUrl(at: number | null | undefined): boolean {
+  if (at == null || at <= 0) return true;
+  const age = Date.now() - at;
+  return age < 0 || age > PLAY_URL_TTL;
+}
+
 export type RouteOption = { platform: string; lineId: string; platformName: string; name: string; quality: string };
 
 function playIdentity(song: Song): string {
@@ -146,9 +152,7 @@ export function isPlayUrlStale(song: Song): boolean {
   if (url == null || url.length == 0) return true;
   if (!isRemotePlayUrl(url)) return false;
   if (song.platform != "podcast" && song.urlSourcePolicy != playIdentity(song)) return true;
-  const at = song.urlFetchedAt;
-  if (at == null || at <= 0) return true;
-  return Date.now() - at > PLAY_URL_TTL;
+  return expiredPlayUrl(song.urlFetchedAt);
 }
 
 /**
@@ -184,6 +188,8 @@ export type RegistrySource = {
   color: string;
   latestUsesOffset?: boolean;
   searchPageMax?: number;
+  /** 综合插件搜索能力和平台「隐藏聚合」的实际参与资格。 */
+  aggregateSearch?: boolean;
   referer?: string;
   /** 功能面：该源有没有排行榜（v4 起下发；未声明 = 支持） */
   charts?: boolean;
@@ -514,9 +520,7 @@ export class MusicApi {
   private urlCacheGet(key: string): string {
     const cached = this.cacheGet(this.urlCache, key);
     if (cached.length == 0) return "";
-    const at = this.urlCacheAt.get(key);
-    const ts = at != null ? at : 0;
-    if (ts <= 0 || Date.now() - ts > PLAY_URL_TTL) {
+    if (expiredPlayUrl(this.urlCacheAt.get(key))) {
       this.urlCacheRemove(key);
       return "";
     }
@@ -675,9 +679,10 @@ export class MusicApi {
         if (max > 0 && max <= 10000) src.searchPageMax = Math.floor(max);
         const referer = this.strOf(item.get("referer"));
         if (referer.length > 0) src.referer = referer;
-        // 功能面自述（v4 契约起下发，嵌套对象 charts/playlists/artist/album/latest）：
-        // 旧包没有 features 时五项保持 undefined，调用方按「支持」兜底（不隐藏入口）。
+        // 旧插件缺少 features 时按支持处理。聚合范围与插件宿主的 batches 一致。
         const rawFeatures = item.get("features") as UTSJSONObject | null;
+        const route = pluginState().routes.get(src.id) as UTSJSONObject | null;
+        src.aggregateSearch = rawFeatures?.get("search") !== false && route?.get("hideAggregate") !== true;
         if (rawFeatures != null) {
           const charts = rawFeatures.get("charts");
           if (charts != null) src.charts = charts.toString() == "true";
@@ -1537,7 +1542,7 @@ export class MusicApi {
       const batch = rawBatches[i] as UTSJSONObject;
       const platform = this.strOf(batch.get("source"));
       if (platform.length == 0) continue;
-      if (!sourceEnabled(platform)) continue;
+      if (!sourceEnabled(platform) || (sources != null && sources.indexOf(platform) < 0)) continue;
       const raw = batch.get("list") as UTSJSONObject[] | null;
       const songs: Song[] = [];
       if (raw != null) {
@@ -1588,6 +1593,7 @@ export class MusicApi {
             const songRaw = item.get("song") as UTSJSONObject | null;
             if (songRaw == null) continue;
             const songSource = itemSource.length > 0 ? itemSource : preferSource;
+            if (!sourceEnabled(songSource) || (sources != null && sources.indexOf(songSource) < 0)) continue;
             songs.push(this.songFromContract(songRaw, songSource));
           }
         }

@@ -613,7 +613,11 @@ async function aboutCase() {
     updateMode = 'new'; await b.remote('ok'); assert.ok(b.text().includes('原更新说明')); assert.ok(b.button('浏览器下载'));
     await b.remote('back', 1); assert.equal(b.byClass('up-card').length, 1, 'held Back preserves the original nonforce modal');
     await b.remote('back'); assert.equal(b.byClass('up-card').length, 0); assert.ok(b.text().includes('点击检查'), 'real popup closed event restores original update label');
-    updateMode = 'fail'; await b.dispatch(b.cell('检查更新')); assert.ok(b.text().includes('已是最新版本'), 'original service returns null on offline update; no new blocking flow');
+    updateMode = 'fail'; await b.dispatch(b.cell('检查更新'));
+    assert.equal(b.toastCalls.at(-1).title, '检查更新失败');
+    assert.ok(b.text().includes('点击检查') && !b.text().includes('已是最新版本'), 'offline check can be retried');
+    updateMode = 'none'; await b.dispatch(b.cell('检查更新'));
+    assert.ok(b.text().includes('已是最新版本'));
     await b.dispatch(b.cell('使用前请先阅读')); const disclaimer = b.load('stores/disclaimer.ts').useDisclaimerStore();
     assert.equal(disclaimer.reopened, true); assert.equal(disclaimer.notice.title, '原只读声明'); assert.equal(b.storage.get('qt-disclaimer-accepted'), accepted, 'reopening is view-only and never changes the original acceptance');
     b.fonts.useFontScaleStore().setTier('huge'); await b.flush(); assert.equal(b.css(b.cell('检查更新'))['min-height'], '76px');

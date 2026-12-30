@@ -141,9 +141,12 @@ export async function tvListHostFixture({ width = 1280, height = 720, platform =
       nativeCalls.push({ name:String(name), args });
       if (name === 'audioDlnaActive') return audioBoundary.dlna;
       if (name === 'audioEffectsSupported' || name === 'audioLyricHasOverlayPermission') return true;
-      if (name === 'audioCurrentMediaId') return '';
-      if (name === 'audioGetCurrentTime' || name === 'audioCacheSize' || name === 'audioCarLyricToken') return 0;
-      if (name === 'audioIsIntendingToPlay' || name === 'audioLyricIsShowing') return false;
+      if (name === 'audioPlaybackSnapshot') return audioBoundary.playback ?? null;
+      if (name === 'audioCurrentMediaId') return audioBoundary.playback?.mediaId ?? '';
+      if (name === 'audioGetCurrentTime') return audioBoundary.playback?.position ?? 0;
+      if (name === 'audioIsIntendingToPlay') return audioBoundary.playback?.intending ?? false;
+      if (name === 'audioCacheSize' || name === 'audioCarLyricToken') return 0;
+      if (name === 'audioLyricIsShowing') return false;
       return true;
     };
   } });
@@ -244,7 +247,7 @@ export async function listFixture({ width = 1280, height = 720, platform = 'APP-
     readEmbeddedTags: () => null,
     readTextFile: (_path, reply) => reply(false, '', 'fixture file absent'),
     exists: (_path, reply) => reply(true, '0', ''),
-    start: () => false, isRunning: () => false, isHealthy: () => false };
+    start: (_options, done) => done(null, 'fixture engine unavailable'), isRunning: () => false, isHealthy: () => false };
   const api = { availableQualities: () => ['320'], lyric: async () => null,
     lyrics: async () => null, cachedLyricWordByWord: () => '',
     latest: async (...args) => { network.push({ name:'latest', args }); return data; },
@@ -255,7 +258,7 @@ export async function listFixture({ width = 1280, height = 720, platform = 'APP-
     'stores/source': undefined, 'stores/source-registry': undefined,
     'services/platform': undefined,
     'services/music-api': { musicApi:api, isContentFailError: () => false },
-    'services/logger': { logWarn:noop, logWarnV:noop, logErrV:noop, logInfo:noop, logMsg:noop, logMsgErr:noop, logMsgWarn:noop, logSupported: () => false, logBytes:async () => 0 },
+    'services/logger': { logWarn:noop, logWarnV:noop, logErr:noop, logErrV:noop, logInfo:noop, logMsg:noop, logMsgErr:noop, logMsgWarn:noop, logSupported: () => false, logBytes:async () => 0 },
     'uni_modules/qt-js-engine':sdk, 'uni_modules/qt-app-native':sdk,
     ...options.boundaryOverrides,
   } });
@@ -686,7 +689,85 @@ async function searchReturnCase() {
     assert.equal(fixture.player.queue.length, 2);
   } finally { await fixture.close(); }
 }
+async function searchTitleCase(width) {
+  const calls = [], merged = [];
+  let registryReady;
+  const ready = new Promise(resolve => { registryReady = resolve; });
+  let pageMax = 50;
+  const near = Array.from({ length:21 }, (_, i) => track('near-' + i, '我祝你快乐 ' + i));
+  const exact = { ...track('exact', '我祝你'), platform:'wyy' };
+  const other = { ...track('other', '另一首歌'), platform:'qq' };
+  const b = await listFixture({ width, height:720, savedMode:'touch', realFrame:true,
+    boundaryOverrides:searchPackages,
+    apiOverrides:{
+      allHotWords:async () => [], searchPageMaxOf:() => pageMax,
+      search:async (text, source, kind, page, size) => {
+        calls.push([text, source, page, size]);
+        if (text === '我祝你') return [...near, exact, exact];
+        return text === '另一首歌' ? near : [];
+      },
+      searchMerged:async (text, page, size, sources) => {
+        merged.push([text, page, size, plain(sources)]);
+        return { songs:[...near, other], full:false };
+      },
+      searchPlaylists:async () => [], searchArtists:async () => [], searchAlbums:async () => [],
+    },
+  });
+  const input = () => b.byClass(width === 360 ? 'qt-page-frame-search-input' : 'input')[0];
+  const submit = async value => {
+    await b.dispatch(input(), 'input', { value });
+    await b.dispatch(input(), 'confirm');
+  };
+  const retry = () => b.button('开启聚合搜索再试');
+  const setSources = async ids => {
+    b.load('services/aggregate-sources.ts').saveAggregateSources(ids);
+    b.uni.$emit('qt-aggregate-sources-changed');
+    await b.flush();
+  };
+  try {
+    const registry = b.load('stores/source-registry.ts').useSourceRegistryStore();
+    registry.ensure = async () => {
+      await ready;
+      pageMax = 30;
+      registry.sources = [{ id:'wyy', searchPageMax:30 }, { id:'qq', searchPageMax:20 }, { id:'kw', searchPageMax:10 }];
+    };
+    await b.mount('pages/search/index.uvue');
+    await submit('旧关键词');
+    await submit('《我祝你》');
+    registryReady();
+    await b.flush();
+    assert.deepEqual(calls, [['我祝你', 'wyy', 1, 30]], 'wait for source page limits, discard superseded searches');
+    assert.equal(b.byClass('lite-row').length, 20);
+    assert.match(textOf(b.byClass('lite-row')[0]), /我祝你(?!快乐)/, 'match beyond the preview is visible');
+    assert.ok(!retry());
+    b.audio.audioPlayer.setGapless(false);
+    await b.dispatch(b.byClass('lite-row')[0]);
+    assert.equal(b.player.current.id, 'exact');
+    await submit('缺歌');
+    assert.ok(retry(), 'zero hits offer an explicit retry');
+    for (const ids of [[], ['wyy', 'orphan']]) {
+      await setSources(ids);
+      assert.ok(!retry(), 'no eligible alternative');
+    }
+    await setSources(['qq']);
+    await submit('另一首歌');
+    assert.ok(retry(), 'only similar results offer the same retry');
+    await b.dispatch(b.byClass('seg-item').find(node => textOf(node) === '歌曲'));
+    await b.dispatch(input(), 'input', { value:'草稿' });
+    assert.ok(!retry());
+    await b.dispatch(input(), 'input', { value:'另一首歌' });
+    assert.equal(merged.length, 0, 'single-source mode waits for an explicit switch');
+    await b.dispatch(retry());
+    assert.deepEqual(merged, [['另一首歌', 1, 20, ['qq']]]);
+    assert.ok(!retry());
+    await b.dispatch(b.byClass('lite-row')[0]);
+    assert.equal(b.player.current.id, 'other');
+    assert.equal(b.player.current.platform, 'qq');
+  } finally { await b.close(); }
+}
+
 async function searchNetworkCase() {
+  for (const width of [360, 1280]) await searchTitleCase(width);
   const calls = [], pending = [];
   const albumCalls = [];
   let networkChanged;

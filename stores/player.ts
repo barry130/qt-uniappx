@@ -14,7 +14,7 @@ import { pluginReady, pluginRevision, PLUGINS_CHANGED_EVENT } from "@/services/p
 import { findSubstituteSong, localFileFor, localFirstEnabled, LocalAudioLookup, isLocalAudioPath } from "@/services/local-first";
 import { readSongEmbedded, rejectLocalMedia } from "@/services/local-media";
 import { cacheCoverFile, cachedCoverFile, invalidateCachedCover } from "@/services/cover-disk-cache";
-import type { AudioPlaylistItem } from "@/uni_modules/qt-audio-player";
+import type { AudioPlaybackSnapshot, AudioPlaylistItem } from "@/uni_modules/qt-audio-player";
 import type { LocalAudioItem } from "@/uni_modules/qt-app-native";
 import { statLocalFile } from "@/uni_modules/qt-app-native";
 import type { EmbeddedReadResult } from "@/uni_modules/qt-app-native";
@@ -219,7 +219,7 @@ class PlayerStore {
       this.playing = false;
       this.current = null;
       this.queue = [];
-      this.timelineIds = [];
+      this.timelineSongs = [];
       this.lockedNextMid = "";
       this.playRequestedAt = 0;
       this.resolveInFlightMid = "";
@@ -318,8 +318,7 @@ class PlayerStore {
   private substituteKey = "";
   private substituteAt = 0;
   /** 「提前结束」自愈已重试过的歌曲（platform:id）：流被截断/缓存内容异常时
-   *  media3 会把条目当成正常播完并无缝切下一首（全程无错误事件）。每首只
-   *  自愈重试一次，防止试听片段类内容反复拉回原地；重放仍提前结束就放行衔接 */
+   *  media3 会把条目当成正常播完并无缝切下一首（全程无错误事件）。同一断点限两次。 */
   private earlyEosKey = "";
   /** 同一断点已自愈重放的次数（上限 2 次）与上次提前结束时的位置（秒） */
   private earlyEosCount = 0;
@@ -401,8 +400,10 @@ class PlayerStore {
     return this.playing && this.current != null && this.slowResolveRequest > 0 &&
       this.resolveRequests.get(this.mediaIdOf(this.current)) == this.slowResolveRequest;
   }
-  /** media3 时间线里的条目顺序（mediaId 列表）：时间线下标 ≠ 展示队列下标，定位用 */
-  private timelineIds: string[] = [];
+  /** 保存原生顺序中的队列条目引用。同曲可能出现多次，mediaId 无法区分它们。 */
+  private timelineSongs: Song[] = [];
+  /** 进度时钟、回前台、原生事件可能观察到同一次切歌，簿记和截断恢复只执行一次。 */
+  private lastNativeTransition = -1;
   /** 「下一首播放」在随机模式下锁定的曲目 mediaId（空 = 没锁，2026-10-30）。
       随机模式的播放顺序是洗好的乱序时间线，队列里插到当前曲后面并不等于接下来
       真会播它（原生按时间线顺序衔接）。所以锁一个 mediaId：pushTimeline 洗牌后
@@ -512,16 +513,17 @@ class PlayerStore {
             this.idleProbeAt = now;
             // 身份对账用 mediaId：队列在 media3 上，条目地址是懒解析的占位符，
             // 比地址没有意义，比「时间线当前条目是不是这首歌」（stop 后为空串，探测自然失效）
-            const cur = this.current;
-            const curMid = cur != null ? this.mediaIdOf(cur) : "";
-            if (curMid.length > 0 && audioPlayer.currentMediaId() == curMid) {
-              const t = audioPlayer.currentTime();
+            const curMid = this.mediaIdOf(this.current);
+            const state = audioPlayer.playbackSnapshot();
+            if (state != null && this.syncNativeTransition(state)) return;
+            if ((state?.mediaId ?? audioPlayer.currentMediaId()) == curMid) {
+              const t = state?.position ?? audioPlayer.currentTime();
               if (t > 0 && Math.abs(t - this.idleProbePos) > 0.3) {
                 this.idleProbePos = t;
                 // 只有底层「意图播放」（playWhenReady）才自愈。刚显式暂停时底层意图
                 // 已是 false，位置残余前移只是缓冲余量/暂停未落地——若拉回在播，会跟
                 // 下方「向下对账」打架，造成「暂停图标 → 播放 → 暂停」来回跳。
-                if (!audioPlayer.isNativeIntendingToPlay()) {
+                if (!(state?.intending ?? audioPlayer.isNativeIntendingToPlay())) {
                   return;
                 }
                 logMsg("[QT Player] 状态自愈：底层在播而 store 认为暂停，位置 " + t.toFixed(1));
@@ -553,7 +555,9 @@ class PlayerStore {
         const inPlayGrace =
           resolving ||
           (this.playRequestedAt > 0 && now - this.playRequestedAt < PLAY_START_GRACE_MS);
-        const nativeIntending = audioPlayer.isNativeIntendingToPlay();
+        const state = audioPlayer.playbackSnapshot();
+        if (state != null && this.syncNativeTransition(state)) return;
+        const nativeIntending = state?.intending ?? audioPlayer.isNativeIntendingToPlay();
         if (nativeIntending) {
           // 底层已经真正置起播意图：宽限使命完成，清掉以免长期压制对账
           this.playRequestedAt = 0;
@@ -563,7 +567,7 @@ class PlayerStore {
           !inPlayGrace &&
           !nativeIntending &&
           curMid.length > 0 &&
-          audioPlayer.currentMediaId() == curMid
+          (state?.mediaId ?? audioPlayer.currentMediaId()) == curMid
         ) {
           this.activeProbeMisses++;
           if (this.activeProbeMisses >= 3) {
@@ -579,7 +583,15 @@ class PlayerStore {
           this.activeProbeMisses = 0;
         }
         if (now >= this.seekFreezeUntil) {
-          const t = audioPlayer.currentTime();
+          const t = state?.position ?? audioPlayer.currentTime();
+          if (state != null && state.duration > 0) this.duration = state.duration;
+          // 系统媒体控件的向后拖动不经过 store.seek()。只接受同一条目就绪后的实时位置。
+          if (state?.ready && t < this.progress - 0.5) {
+            this.listenSession.resetSample();
+            this.markProgress(t);
+            this.lastPersistAt = t;
+            this.saveProgressLight();
+          }
           // 单曲循环由原生 REPEAT_ONE 完成：循环重启那一刻位置从末尾跳回 0，
           // 而「已在歌里（markValue>0）读到 0 视为无效」的兜底会把进度永久冻在
           // 上一轮的末尾 —— 循环回跳是合法回退，重置基准放行
@@ -598,7 +610,7 @@ class PlayerStore {
             this.markValue = t;
             this.markAt = now;
             if (nativeIntending && cur != null && (now < this.lastListenSampleAt || now - this.lastListenSampleAt >= 800)) {
-              this.sampleListening(cur, t, this.duration, now, true);
+              this.sampleListening(cur, t, this.duration, now, true, state?.mediaId);
             }
             if (this.desktopLyricHook != null) this.desktopLyricHook(t);
             // 节流持久化进度（约每 5 秒一次），原生回调不送达时也能记住位置
@@ -620,6 +632,8 @@ class PlayerStore {
               this.endGuardArmed &&
               this.stuckSince > 0 &&
               now - this.stuckSince > 2500 &&
+              nativeIntending &&
+              (state == null || state.ready || state.ended) &&
               this.duration > 0 &&
               t >= this.duration - 1.5
             ) {
@@ -627,7 +641,7 @@ class PlayerStore {
               this.stuckSince = 0;
               logMsg("[QT Player] 进度在末尾停住，补一次自动切歌");
               this.finishListenSession();
-        this.next(true);
+              this.next(true);
               return;
             }
             return;
@@ -729,8 +743,15 @@ class PlayerStore {
           this.listenSession.resetSample();
           return;
         }
+        const state = audioPlayer.playbackSnapshot();
+        if (state != null) {
+          if (this.syncNativeTransition(state)) return;
+          // 锁屏期间积压的回调可能来自旧曲，位置和时长必须一起取自当前条目。
+          time = state.position;
+          duration = state.duration;
+        }
         const listenSong = this.current;
-        if (listenSong != null) this.sampleListening(listenSong, time, duration, Date.now(), false);
+        if (listenSong != null) this.sampleListening(listenSong, time, duration, Date.now(), false, state?.mediaId);
         // 「真的在播」的判据：位置连续小步前进（200ms 一次的回调里每次约 0.2 秒）。
         // 三类位移不算「前进」：拖动进度条/切歌的大跳（>5 秒）、重推时间线后跳到新
         // 起播点的位移（抑制窗口内），以及加载失败时冻住不动（位移≈0）。
@@ -749,7 +770,7 @@ class PlayerStore {
           this.markProgress(time);
           if (this.desktopLyricHook != null) this.desktopLyricHook(time);
         }
-        this.duration = duration;
+        if (duration > 0) this.duration = duration;
         // 只有「连续前进满 3 秒且已过 3 秒」才算地址有效，清掉「重取地址」标记，
         // 下次失效时可再重试一次；同时重开自动切歌熔断。
         if (this.healthyRun >= 3 && time > 3) {
@@ -783,7 +804,13 @@ class PlayerStore {
       },
       () => {
         const now = Date.now();
-        if (this.skipNextEndedAt > 0 && now - this.skipNextEndedAt < 2000) {
+        const state = audioPlayer.playbackSnapshot();
+        if (state != null) {
+          if (!state.ended || !state.intending) return;
+          this.syncNativeTransition(state, false);
+          if (!this.isCurrentSnapshot(state)) return;
+          this.markProgress(state.position);
+        } else if (this.skipNextEndedAt > 0 && now - this.skipNextEndedAt < 2000) {
           this.skipNextEndedAt = 0;
           return;
         }
@@ -930,7 +957,7 @@ class PlayerStore {
               // 取链慢时 playRequestedAt 可能已过期：这里以「交地址给底层」为新起点
               // 重置宽限，否则解析完到 prepared 之间那段仍会被误判成真暂停
               if (this.playing) this.playRequestedAt = Date.now();
-              audioPlayer.resolveDone(mediaId, res.url, dlnaGeneration, musicApi.playRefererOf(song, reqQuality), requestId);
+              audioPlayer.resolveDone(mediaId, res.url, dlnaGeneration, musicApi.playRefererOf(song, reqQuality), requestId, song.urlFetchedAt ?? 0);
             } else {
               if (res.policyError == null && !res.stalled && this.current != null && this.mediaIdOf(this.current) == mediaId && this.pauseIntentAt == 0 && !pluginReady(song.platform)) {
                 this.missingPluginRevision = this.playSeq;
@@ -1010,6 +1037,11 @@ class PlayerStore {
     // 原生切歌无声，这里立即停播退出，听感就是「这首歌放完就停」。
     // 回调第二参 naturalEnd = 切换由「条目自然播到头」引发，用于提前结束自愈。
     audioPlayer.onTrackChanged((mediaId: string, naturalEnd: boolean) => {
+      const state = audioPlayer.playbackSnapshot();
+      if (state != null) {
+        if (state.mediaId == mediaId) this.syncNativeTransition(state);
+        return;
+      }
       this.onNativeTrackChanged(mediaId, naturalEnd);
     });
     // 通知栏/系统媒体卡片/车机/原子随身听的收藏 ♡：落到「默认收藏歌单」
@@ -1090,13 +1122,9 @@ class PlayerStore {
   /** 播放模式切换后立即同步循环模式给 media3（否则要等下一次推时间线才生效：
       播放中把顺序切成单曲循环，当前这首播完就该重头而不是进下一首） */
   syncRepeatMode(): void {
-    audioPlayer.setRepeatMode(this.radioActive ? 0 : this.mode == "single" ? 1 : 2);
-    // 「下一首播放」锁在单曲循环下必须走得过去：REPEAT_ONE 是原地重播，永远到不了
-    // 插进来的那首，所以锁定期间临时放开成列表环绕，播到后由 onNativeTrackChanged
-    // 收回（2026-10-30）
-    if (this.mode == "single" && this.lockedNextMid.length > 0) {
-      audioPlayer.setRepeatMode(2);
-    }
+    // 单曲模式的「下一首播放」只临时放开一次循环，消费或取消后恢复。
+    const repeatOne = this.mode == "single" && this.lockedNextMid.length == 0;
+    audioPlayer.setRepeatMode(this.radioActive ? 0 : repeatOne ? 1 : 2);
   }
 
   setSleep(minutes: number): boolean {
@@ -1510,15 +1538,23 @@ class PlayerStore {
     // 播放全部/外部队列：先剔除被屏蔽的歌（点播的 song 永远保留——
     // 屏蔽语义是「别自动出现」，不是「禁止聆听」）。无规则时原样返回不复制
     if (queue.length > 0) {
-      this.queue = useDislikesStore().filterQueue(queue, song);
+      const entries = useDislikesStore().filterQueue(queue, song);
+      // 同一对象也可能被加入两次，给后面的条目独立引用以便定位。
+      const seen = new Set<Song>();
+      this.queue = entries.map((entry: Song): Song => {
+        if (seen.has(entry)) return { ...entry };
+        seen.add(entry);
+        return entry;
+      });
     }
     // Explicit podcast resume belongs to this new timeline, never a delayed page seek.
     const requestedPosition = Number.isFinite(initialPosition) ? Math.max(0, initialPosition) : 0;
     const resumeAt = restorePosition && this.progress > 0 ? this.progress
       : (song.duration ?? 0) > 0 ? Math.min(requestedPosition, Math.max(0, song.duration! - 0.01)) : requestedPosition;
     const prev = this.current;
-    const switched =
-      prev == null || prev.id != song.id || prev.platform != song.platform;
+    const selected = prev !== song && !restorePosition && queue.length == 0 ? this.queue.indexOf(song) : -1;
+    const switched = prev == null || prev.id != song.id || prev.platform != song.platform ||
+      (selected >= 0 && selected != this.queue.indexOf(prev));
     // 「下一首播放」是一次性指示：真换歌就作废（播到了算完成，被手动切走算过期），
     // 与 qt-pc 的 Queue::commit_index 同口径 —— 不清的话旧锁可能在后来的某次
     // 「下一首」上凑巧复活，把用户没指定过的歌顶上来（2026-10-30）
@@ -1641,19 +1677,18 @@ class PlayerStore {
     if (!audioPlayer.getGapless()) return;
     if (!this.playing) return;
     const cur = this.current;
-    if (cur == null || this.timelineIds.length < 2) return;
+    if (cur == null || this.timelineSongs.length < 2) return;
     // 播完就停 / 单曲循环都不会走到下一首，没必要取链
     if (this.sleepStopAfterCurrent) return;
-    if (this.mode == "single") return;
-    const idx = this.timelineIndexOf(cur);
+    if (this.mode == "single" && this.lockedNextMid.length == 0) return;
+    const idx = this.timelineSongs.indexOf(cur);
     if (idx < 0) return;
-    const nextMid = this.timelineIds[(idx + 1) % this.timelineIds.length];
+    const song = this.timelineSongs[(idx + 1) % this.timelineSongs.length];
+    const nextMid = this.mediaIdOf(song);
     // 队列里只有这一首（时间线首尾同一曲）时无事可做
     if (nextMid == this.mediaIdOf(cur)) return;
     // 同一首刚预热过就不重复取（地址 TTL 10 分钟，这里留 5 分钟余量）
     if (nextMid == this.preloadMid && Date.now() - this.preloadAt < PRELOAD_TTL_MS) return;
-    const song = this.findSongByMediaId(nextMid);
-    if (song == null) return;
     // 本地歌直接推 content:// 播放，不经过取链，无需预热
     if (song.platform == "local") return;
     // 时间线已直推磁盘路径的在线歌同理（见 refreshLocalPathIndex）：预热在线
@@ -1824,15 +1859,6 @@ class PlayerStore {
     return null;
   }
 
-  /** 歌曲在 media3 时间线里的下标（找不到返回 -1） */
-  private timelineIndexOf(song: Song): number {
-    const mid = this.mediaIdOf(song);
-    for (let i = 0; i < this.timelineIds.length; i++) {
-      if (this.timelineIds[i] == mid) return i;
-    }
-    return -1;
-  }
-
   /**
    * 重建本地优先直推索引：下载账本（完成品）逐条原生 stat 确认在盘。
    * 账本一般几条到几十条，stat 是同步本地调用，切歌路径上的开销可忽略。
@@ -1941,168 +1967,69 @@ class PlayerStore {
     // 懒解析/准备窗口内放行（见 PLAY_START_GRACE_MS 与 activeProbeMisses 分支）。
     // 冷启动首播走的就是这条路（播放器尚未建立，ensurePlayback 落到 play()）。
     if (this.playing) this.playRequestedAt = Date.now();
-    // 不喜欢列表：时间线剔除被屏蔽的歌，song（点播曲）永远保留。
-    // 必须先过滤再找 curIdx——过滤会让索引前移，先找后滤会定位到错的歌
-    const dislikes = useDislikesStore();
-    let source =
-      dislikes.hasRules() ? dislikes.filterQueue(this.queue, song) : this.queue;
-    let curIdx = source.indexOf(song);
-    for (let i = 0; i < source.length; i++) {
-      if (curIdx >= 0) break;
-      const item = source[i];
-      if (item != null && item.id == song.id && item.platform == song.platform) {
-        curIdx = i;
-        break;
-      }
-    }
-    if (curIdx < 0) {
-      source = [song];
-      curIdx = 0;
-    }
-    const order: number[] = [];
-    for (let i = 0; i < source.length; i++) order.push(i);
-    let startIndex = curIdx;
-    if (this.mode == "random") {
-      // Fisher-Yates 洗牌后把当前曲换到首位：原生自动衔接从「当前曲的下一项」走，
-      // 当前曲在首位衔接起点才正确
-      for (let i = order.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const tmp = order[i];
-        order[i] = order[j];
-        order[j] = tmp;
-      }
-      let at = 0;
-      for (let i = 0; i < order.length; i++) {
-        if (order[i] == curIdx) {
-          at = i;
-          break;
-        }
-      }
-      if (at > 0) {
-        const tmp = order[0];
-        order[0] = order[at];
-        order[at] = tmp;
-      }
-      // 「下一首播放」锁定：洗牌会把锁定的那首甩到序列任意位置，原生衔接就不听
-      // 指挥了——这里把它固定换到当前曲之后（下标 1），随机模式下「下一首」才真的
-      // 是用户点的那首（2026-10-30 用户反馈）
-      if (this.lockedNextMid.length > 0 && order.length > 1) {
-        let lockAt = -1;
-        for (let i = 1; i < order.length; i++) {
-          const s = source[order[i]];
-          if (s != null && this.mediaIdOf(s) == this.lockedNextMid) {
-            lockAt = i;
-            break;
-          }
-        }
-        if (lockAt > 1) {
-          const keep = order[1];
-          order[1] = order[lockAt];
-          order[lockAt] = keep;
-        }
-      }
-      startIndex = 0;
-    }
-    this.timelineIds = [];
-    const items: AudioPlaylistItem[] = [];
-    for (let i = 0; i < order.length; i++) {
-      const s = source[order[i]];
-      if (s == null) continue;
-      this.timelineIds.push(this.mediaIdOf(s));
-      items.push(this.buildTimelineItem(s));
-    }
-    // 循环模式映射：单曲循环原生 REPEAT_ONE（循环重启的位置回跳由进度时钟识别）；
-    // 列表循环/随机 → 列表环绕（随机的顺序来自洗牌时间线）。
-    // 必须放在 setPlaylist 之后：首播时播放器由 setPlaylist 内部引导创建，
-    // 先设 repeat 会打在 null 上静默丢失，整轮播放退化为不循环
+    const current = this.current ?? song;
+    this.timelineSongs = this.orderedTimeline(current, true);
+    const startIndex = this.timelineSongs.indexOf(current);
+    const items = this.timelineSongs.map((entry: Song): AudioPlaylistItem => this.buildTimelineItem(entry));
     // 本地优先直推命中当前曲：状态对齐（resolvedUrlMap/song.url/内嵌媒体/版本号），
     // 让弹窗与播放页立即显示「本地文件」，不依赖取链回调（直推时根本没有回调）
     this.adoptLocalPathIfIndexed(song);
     this.resolveRequests.clear();
     audioPlayer.setPlaylist(items, startIndex, autoPlay, resumeAt);
-    audioPlayer.setRepeatMode(this.radioActive ? 0 : this.mode == "single" ? 1 : 2);
+    // 首播由 setPlaylist 创建播放器，循环模式要在它之后设置。
+    this.syncRepeatMode();
   }
 
-  /**
-   * 队列编辑（追加/删除/排序）后的无损时间线同步：不打断当前播放。
-   * 顺序/单曲模式按队列原序对齐；随机模式保持已洗好的顺序，只做增（队尾）/删，
-   * 避免重排打乱正在进行的随机序列。播放器还没时间线（没播过/已清空）时跳过，
-   * 下次 play() 自然整条重推。
-   */
-  syncTimeline(): void {
-    if (this.current == null) return;
-    if (this.timelineIds.length == 0) return;
-    // 本地优先直推索引重建（见 pushTimeline 同款注释）：队列编辑、屏蔽规则变化、
-    // 下载完成后重推，也要让已下载且在盘的歌回到磁盘路径
-    this.refreshLocalPathIndex();
-    let expected: Song[] = [];
+  /** 新播放或刚进入随机模式才洗牌。编辑队列时沿用已排好的顺序。 */
+  private orderedTimeline(current: Song, fresh: boolean): Song[] {
+    let songs = useDislikesStore().filterQueue(this.queue, current).slice();
+    if (songs.indexOf(current) < 0) {
+      // 从搜索页点播的对象可能与队列里同曲的对象不同。
+      const at = songs.findIndex((s: Song): boolean => s.id == current.id && s.platform == current.platform);
+      if (at >= 0) songs[at] = current;
+      else if (fresh) songs = [current];
+      else songs.push(current);
+    }
     if (this.mode == "random") {
-      // 按队列剩余出现次数限制旧时间线；去重/移除重复项后，不能把旧重复条目带回来。
-      const remaining = new Map<string, number>();
-      for (let i = 0; i < this.queue.length; i++) {
-        const mid = this.mediaIdOf(this.queue[i]);
-        remaining.set(mid, (remaining.get(mid) ?? 0) + 1);
-      }
-      // 旧时间线里仍在队列的按原顺序保留（随机序列不重排），不在的（已删）自然剔除
-      for (let i = 0; i < this.timelineIds.length; i++) {
-        const mid = this.timelineIds[i];
-        const left = remaining.get(mid) ?? 0;
-        if (left <= 0) continue;
-        const s = this.findSongByMediaId(mid);
-        if (s != null) {
-          expected.push(s);
-          remaining.set(mid, left - 1);
+      if (fresh) {
+        const at = songs.indexOf(current);
+        songs[at] = songs[0];
+        songs[0] = current;
+        // 固定正在播的第一项，对余下条目做 Fisher-Yates 洗牌。
+        for (let i = songs.length - 1; i > 1; i--) {
+          const j = 1 + Math.floor(Math.random() * i);
+          const tmp = songs[i];
+          songs[i] = songs[j];
+          songs[j] = tmp;
         }
-      }
-      // 队列里有而时间线没有的（新加的）追加到队尾
-      for (let i = 0; i < this.queue.length; i++) {
-        const s = this.queue[i];
-        const mid = this.mediaIdOf(s);
-        const left = remaining.get(mid) ?? 0;
-        if (left > 0) {
-          expected.push(s);
-          remaining.set(mid, left - 1);
+      } else {
+        const remaining = new Set<Song>(songs);
+        const kept: Song[] = [];
+        for (const entry of this.timelineSongs) {
+          if (remaining.delete(entry)) kept.push(entry);
         }
-      }
-      // 兜底与顺序分支同口径：当前曲不在组装结果里（异常态/绕过页面守卫的
-      // 编辑路径）也要留在时间线上，否则原生衔接丢锚
-      if (!expected.some((s: Song): boolean => s.id == this.current!.id && s.platform == this.current!.platform)) expected.push(this.current);
-    } else {
-      for (let i = 0; i < this.queue.length; i++) {
-        const s = this.queue[i];
-        if (s != null) expected.push(s);
-      }
-      // 兜底：当前曲不在队列（异常态）也要留在时间线上，否则原生衔接丢锚
-      if (!expected.some((s: Song): boolean => s.id == this.current!.id && s.platform == this.current!.platform)) expected.push(this.current);
-    }
-    // 不喜欢列表：规则变化触发的重推走这里（restore 里的 DISLIKES_CHANGED_EVENT
-    // 订阅），剔除新命中屏蔽的歌——包括上面「队列新增追加」分支可能带回来的。
-    // 当前曲永远保留：屏蔽的是「自动出现」，正在播的不掐断
-    const dislikes = useDislikesStore();
-    if (dislikes.hasRules()) {
-      const cur = this.current!;
-      const kept: Song[] = [];
-      for (let i = 0; i < expected.length; i++) {
-        const s = expected[i];
-        if (s.id == cur.id && s.platform == cur.platform) {
-          kept.push(s);
-          continue;
+        for (const entry of songs) {
+          if (remaining.has(entry)) kept.push(entry);
         }
-        if (!dislikes.isDisliked(s)) kept.push(s);
+        songs = kept;
       }
-      expected = kept;
     }
-    if (expected.length == 0) return;
-    this.placeLockedNextAfterCurrent(expected);
-    this.timelineIds = [];
-    const items: AudioPlaylistItem[] = [];
-    for (let i = 0; i < expected.length; i++) {
-      const s = expected[i];
-      if (s == null) continue;
-      this.timelineIds.push(this.mediaIdOf(s));
-      items.push(this.buildTimelineItem(s));
-    }
-    audioPlayer.syncTimeline(items, this.mediaIdOf(this.current));
+    this.placeLockedNextAfterCurrent(songs);
+    return songs;
+  }
+
+  /** 队列编辑、屏蔽规则和模式改变只重排当前曲两侧，保留进度与暂停状态。 */
+  syncTimeline(reshuffle: boolean = false): void {
+    this.syncCurrentTrack();
+    const current = this.current;
+    if (current == null || this.timelineSongs.length == 0) return;
+    this.refreshLocalPathIndex();
+    const locked = this.lockedNextMid;
+    const expected = this.orderedTimeline(current, reshuffle);
+    const items = expected.map((entry: Song): AudioPlaylistItem => this.buildTimelineItem(entry));
+    if (!audioPlayer.syncTimeline(items, this.mediaIdOf(current), expected.indexOf(current))) return;
+    this.timelineSongs = expected;
+    if (this.mode == "single" && locked != this.lockedNextMid) this.syncRepeatMode();
     // 重推的条目带的是「未收藏」样式（buildTimelineItem 不算收藏态，见其注释），
     // 当前曲的红心必须重算回写，否则编辑一次队列图标就凭空变空
     // 直推命中当前曲时同步对齐展示状态（resolvedUrlMap/song.url/内嵌媒体/版本号）
@@ -2121,20 +2048,15 @@ class PlayerStore {
    */
   private placeLockedNextAfterCurrent(expected: Song[]): void {
     if (this.lockedNextMid.length == 0) return;
-    if (this.mode == "sequence") return;
     const cur = this.current;
     if (cur == null) return;
-    const curMid = this.mediaIdOf(cur);
-    let curAt = -1;
-    let lockAt = -1;
-    for (let i = 0; i < expected.length; i++) {
-      const s = expected[i];
-      if (s == null) continue;
-      const mid = this.mediaIdOf(s);
-      if (mid == curMid) curAt = i;
-      else if (mid == this.lockedNextMid) lockAt = i;
+    const curAt = expected.indexOf(cur);
+    const lockAt = expected.findIndex((s: Song): boolean => this.mediaIdOf(s) == this.lockedNextMid);
+    if (lockAt < 0) {
+      this.lockedNextMid = "";
+      return;
     }
-    if (curAt < 0 || lockAt < 0 || lockAt == curAt + 1) return;
+    if (curAt < 0 || lockAt == curAt + 1) return;
     const locked = expected[lockAt];
     expected.splice(lockAt, 1);
     // 摘掉的那位在当前曲之前时，当前曲下标要前移一格（splice 之后才准）
@@ -2237,14 +2159,13 @@ class PlayerStore {
     }
     this.rememberSongCover(song, cover);
     if (cur != null && cur.id == song.id && cur.platform == song.platform) {
-      this.current = { ...cur, picUrl: cover };
+      cur.picUrl = cover;
       audioPlayer.setTrackCover(this.mediaIdOf(song), imageSrcOfLocal(cover));
     }
     for (let i = 0; i < this.queue.length; i++) {
       const q = this.queue[i];
       if (q.id == song.id && q.platform == song.platform) {
-        this.queue[i] = { ...q, picUrl: cover };
-        break;
+        q.picUrl = cover;
       }
     }
     // 同步回本地歌单，让歌单列表里的封面也补上
@@ -2609,8 +2530,9 @@ class PlayerStore {
   }
 
   toggle(): void {
+    const state = this.syncCurrentTrack();
     if (this.current == null) return;
-    this.playing = !this.playing;
+    this.playing = !(state?.intending ?? this.playing);
     if (this.playing) {
       this.pauseIntentAt = 0;
       this.playRequestedAt = Date.now();
@@ -2628,6 +2550,7 @@ class PlayerStore {
   }
 
   pause(): void {
+    this.syncCurrentTrack();
     this.playSeq++;
     this.clearStallRetryTimer();
     this.listenSession.resetSample();
@@ -2652,6 +2575,7 @@ class PlayerStore {
   }
 
   resume(): void {
+    this.syncCurrentTrack();
     this.listenSession.resetSample();
     if (this.current == null) return;
     this.playing = true;
@@ -2679,7 +2603,7 @@ class PlayerStore {
     // 停播：起播宽限与在飞取链一并作废，否则下一次冷启动首播前的对账会被旧宽限压制
     this.playRequestedAt = 0;
     this.resolveInFlightMid = "";
-    this.timelineIds = [];
+    this.timelineSongs = [];
     // 清空播放态 → 「下一首播放」的锁也没有意义了（2026-10-30）
     this.lockedNextMid = "";
     this.markProgress(0);
@@ -2703,6 +2627,7 @@ class PlayerStore {
     }
     this.listenSession.resetSample();
     this.stopProgressClock();
+    this.timelineSongs = [];
     this.playing = false;
     this.playRequestedAt = 0;
     this.resolveInFlightMid = "";
@@ -2732,6 +2657,7 @@ class PlayerStore {
   }
 
   next(auto: boolean = false, failure = false, radioRequest = false): void {
+    if (!auto) this.syncCurrentTrack();
     logMsg(
       "[QT Media] next() auto=" + auto +
       " mode=" + this.mode +
@@ -2838,6 +2764,36 @@ class PlayerStore {
     this.play(target, [], false, auto, radioRequest);
   }
 
+  /** 锁屏后按原生正在播的条目执行操作，避免旧曲重试抢走手动切歌或插队。 */
+  private syncCurrentTrack(): AudioPlaybackSnapshot | null {
+    if (this.timelineSongs.length == 0) return null;
+    const state = audioPlayer.playbackSnapshot();
+    if (state != null) this.syncNativeTransition(state, false);
+    return state;
+  }
+
+  private isCurrentSnapshot(state: AudioPlaybackSnapshot): boolean {
+    return this.current != null && this.timelineSongs[state.index] === this.current &&
+      state.mediaId == this.mediaIdOf(this.current);
+  }
+
+  /** 返回 true 时已处理切歌或快照不属于已推送的时间线，本轮旧曲进度不能再写入。 */
+  private syncNativeTransition(state: AudioPlaybackSnapshot, allowRecovery: boolean = true): boolean {
+    const cur = this.current;
+    const target = this.timelineSongs[state.index];
+    if (cur == null || target == null || this.mediaIdOf(target) != state.mediaId) return true;
+    const same = cur === target;
+    if (state.transitionId <= this.lastNativeTransition) return !same;
+    const missed = this.lastNativeTransition >= 0 && state.transitionId > this.lastNativeTransition + 1;
+    this.lastNativeTransition = state.transitionId;
+    if (same && !state.naturalEnd) return false;
+    // 挂起期间跨过多首时，最后一条切换记录不能用来结算或重试屏幕上停留的那首。
+    const completed = state.naturalEnd && !missed && state.previousMediaId == this.mediaIdOf(cur);
+    if (completed) this.markProgress(state.previousPosition);
+    this.onNativeTrackChanged(state.mediaId, completed || (state.naturalEnd && this.sleepStopAfterCurrent), state, allowRecovery);
+    return true;
+  }
+
   /**
    * 原生切歌对账：media3 自动衔接下一首（时间线顺序）、媒体键/通知栏切歌、
    * 点选定位跳转都会触发。同曲（单曲循环重启、同曲重定位、play() 自身推送后的
@@ -2846,11 +2802,11 @@ class PlayerStore {
    * 睡眠定时「当前歌播完停止」也在这里落地：懒解析窗口里原生切歌无声，
    * 立即停播退出，听感就是「这首歌放完就停」。
    */
-  private onNativeTrackChanged(mediaId: string, naturalEnd: boolean): void {
-    const song = this.findSongByMediaId(mediaId);
+  private onNativeTrackChanged(mediaId: string, naturalEnd: boolean, state: AudioPlaybackSnapshot | null = null, allowRecovery: boolean = true): void {
+    const song = state != null ? this.timelineSongs[state.index] : this.findSongByMediaId(mediaId);
     if (song == null) return;
     const cur = this.current;
-    if (cur != null && audioPlayer.currentMediaId() != mediaId) {
+    if (cur != null && state == null && audioPlayer.currentMediaId() != mediaId) {
       logMsg("[QT Media] 忽略不再属于当前原生条目的切歌事件 → " + mediaId);
       return;
     }
@@ -2862,43 +2818,31 @@ class PlayerStore {
       this.exitAfterSleep();
       return;
     }
+    // 只在切换的当下救回真正截断的流。用户已暂停或已听了一段下一首时以当前播放为准。
+    const canRecover = allowRecovery && (state == null || (state.intending && state.position < 5));
+    if (naturalEnd && canRecover && cur != null && this.endedTooEarly(cur) && this.tryRecoverEarlyEnd(cur)) return;
     // 「下一首播放」一次性指示：真换歌就收（顺着时间线衔接到锁定的那首 = 完成，
     // 被别的路径带到别处 = 过期）。同曲事件（重定位/单曲重播）必须放行，否则一次
     // seek 就把锁冲掉了。单曲循环为走到它临时放开过循环，播到后按模式收回（2026-10-30）
-    if (this.lockedNextMid.length > 0) {
-      const switchedTo =
-        cur == null || cur.id != song.id || cur.platform != song.platform;
-      if (switchedTo) {
-        if (this.lockedNextMid == mediaId && this.mode == "single") this.syncRepeatMode();
-        this.lockedNextMid = "";
-      }
+    const sameEntry = cur != null && (state != null ? cur === song : cur.id == song.id && cur.platform == song.platform);
+    if (this.lockedNextMid.length > 0 && !sameEntry) {
+      this.lockedNextMid = "";
+      if (this.mode == "single") this.syncRepeatMode();
     }
     const suppressNaturalFinish = naturalEnd && this.skipNextNativeTransitionAt > 0 && Date.now() - this.skipNextNativeTransitionAt < 2000;
     if (suppressNaturalFinish) this.skipNextNativeTransitionAt = 0;
-    // 同曲事件（单曲循环/环绕重启条目）不做簿记；但若这轮是「自然播到头」而
-    // 位置离末尾还远 = 内容提前结束，先自愈重放（见 tryRecoverEarlyEnd）
-    if (cur != null && cur.id == song.id && cur.platform == song.platform) {
-      if (naturalEnd && this.endedTooEarly(cur)) {
-        if (this.tryRecoverEarlyEnd(cur)) return;
+    // 循环重启同一条目也要重置进度基准。
+    if (sameEntry) {
+      if (naturalEnd && !suppressNaturalFinish) {
+        this.skipNextEndedAt = Date.now();
+        this.finishListenSession();
+        this.listenSession.start(mediaId);
       }
-      if (naturalEnd) {
-        if (suppressNaturalFinish) {
-          this.markProgress(0);
-        } else {
-          this.skipNextEndedAt = Date.now();
-          this.finishListenSession();
-          this.listenSession.start(mediaId);
-          this.markProgress(0);
-        }
-        this.seekFreezeUntil = Date.now() + 800;
+      if (naturalEnd || state != null) {
+        this.resetNativeProgress(song, state);
+        this.saveProgressLight();
       }
       return;
-    }
-    // 原生自动衔接（naturalEnd）但上一首的位置离末尾还远 = 上一首内容提前
-    // 结束（流被截断/缓存投毒，media3 视为正常播完，无停顿无错误事件），
-    // 先清缓存从原位置重放上一首；重放仍提前结束就放行正常衔接
-    if (cur != null && naturalEnd && this.endedTooEarly(cur)) {
-      if (this.tryRecoverEarlyEnd(cur)) return;
     }
     if (naturalEnd && !suppressNaturalFinish) {
       this.skipNextEndedAt = Date.now();
@@ -2914,18 +2858,20 @@ class PlayerStore {
         audioPlayer.clearTransientSoftwareDecoder();
       }
     }
+    this.playSeq++;
+    this.clearStallRetryTimer();
+    this.stallRetry = 0;
     this.current = song;
     if (this.releaseManualPlayback()) this.syncTimeline();
-    this.playing = true;
+    this.resetNativeProgress(song, state);
+    if (state == null) this.playing = true;
+    if (this.playing) this.pauseIntentAt = 0;
     // 同 play()：原生自动衔接下一首也丢掉上一首的地址展示副本（纯展示用，见 resolvedUrlMap）
     if (this.resolvedUrlMap.size > 0) {
       const keepUrl = this.resolvedUrlMap.get(mediaId);
       this.resolvedUrlMap.clear();
       if (keepUrl != null) this.resolvedUrlMap.set(mediaId, keepUrl);
     }
-    this.duration = song.duration != null ? song.duration : 0;
-    this.markProgress(0);
-    this.seekFreezeUntil = Date.now() + 800;
     this.history = [
       song,
       ...this.history.filter(
@@ -2945,6 +2891,19 @@ class PlayerStore {
     this.preloadNextUrl();
   }
 
+  private resetNativeProgress(song: Song, state: AudioPlaybackSnapshot | null): void {
+    this.duration = state != null && state.duration > 0 ? state.duration : (song.duration ?? 0);
+    this.markProgress(state?.position ?? 0);
+    this.lastPersistAt = this.progress;
+    this.lastNativeTime = -1;
+    this.healthyRun = 0;
+    this.stuckPos = -1;
+    this.stuckSince = 0;
+    this.endGuardArmed = true;
+    this.seekFreezeUntil = state != null ? 0 : Date.now() + 800;
+    if (state != null) this.playing = state.intending;
+  }
+
   /** 「自然播到头」但位置离歌曲元数据时长还差 10s 以上 = 内容提前结束
    *（截断流/坏缓存被 media3 视为正常播完；用元数据时长判定而非 this.duration，
    *  后者可能已被原生实际流时长污染）。刚点歌（pos=0）不算；投屏由接收端确认曲终，不用手机进度二次判定。 */
@@ -2955,7 +2914,7 @@ class PlayerStore {
 
   /**
    * 提前结束自愈：清掉该曲的磁盘缓存分片并作废地址缓存，从最后位置重放
-   * （refetchAndReplay 会重推时间线并强制懒解析重新取址）。每曲仅自愈一次：
+   * （refetchAndReplay 会重推时间线并强制懒解析重新取址）。同一断点最多重试两次：
    * 重放仍提前结束（试听片段/源本身被截断）就放行正常衔接，返回 false 由
    * 调用方走原流程，避免无限拉锯。
    */
@@ -3018,6 +2977,17 @@ class PlayerStore {
     return Number.isFinite(parsed) ? parsed : 0;
   }
 
+  /** 退避期间，系统控件可能已切歌、暂停或重新加载成功。 */
+  private stillWaitingForRetry(song: Song): boolean {
+    const state = this.syncCurrentTrack();
+    if (state == null) return true;
+    if (this.current !== song || !this.isCurrentSnapshot(state)) return false;
+    if (state.intending && state.errorCode > 0) return true;
+    this.clearStallRetryTimer();
+    this.stallRetry = 0;
+    return false;
+  }
+
   /** 网络从离线切回在线：仅当处于弱网退避或熔断恢复等待且用户未主动暂停时，立即重连当前曲 */
   private onNetworkOnline(): void {
     const song = this.current;
@@ -3025,6 +2995,7 @@ class PlayerStore {
     const waitingBackoff = this.stallRetryTimer != null;
     const waitingRecovery = !this.playing && (this.recoverTimer != null || this.stallRetry > 0 || !this.autoNext);
     if (!waitingBackoff && !waitingRecovery) return;
+    if (waitingBackoff && !this.stillWaitingForRetry(song)) return;
     if (this.recoverTimer != null) {
       clearTimeout(this.recoverTimer);
       this.recoverTimer = null;
@@ -3044,8 +3015,15 @@ class PlayerStore {
   }
 
   private handlePlaybackError(message: string = ""): void {
-    // A late native failure cannot undo an explicit pause or sleep stop.
-    if (!this.playing && this.pauseIntentAt > 0) return;
+    if (this.current == null || (!this.playing && this.pauseIntentAt > 0)) return;
+    const errCode = this.parseNativeErrorCode(message);
+    const state = this.syncCurrentTrack();
+    if (state != null) {
+      // 锁屏期间的错误可能迟于切歌、恢复或暂停。只处理当前条目仍在报告的错误。
+      if (!state.intending || state.ready || !this.isCurrentSnapshot(state) ||
+        (errCode > 0 && state.errorCode != errCode)) return;
+      if (state.position > 0 && Date.now() >= this.seekFreezeUntil) this.markProgress(state.position);
+    }
     if (this.waitingForPlugin()) {
       this.autoPause();
       return;
@@ -3058,7 +3036,6 @@ class PlayerStore {
       qtShowToast({ title: policyError, icon: "none" });
       return;
     }
-    const errCode = this.parseNativeErrorCode(message);
     const errLower = message != null ? message.toLowerCase() : "";
     const isNativeNetError =
       errCode == 2001 ||
@@ -3224,7 +3201,7 @@ class PlayerStore {
       if (revision != this.playSeq) return;
       // 期间用户可能已切歌：只在仍是当前曲时才重推
       const cur = this.current;
-      if (cur == null || cur.id != song.id || cur.platform != song.platform) return;
+      if (cur == null || cur.id != song.id || cur.platform != song.platform || !this.stillWaitingForRetry(song)) return;
       // 退避窗内用户按了暂停：那是明确的「先别放」，到点也不强行拉起
       if (this.pauseIntentAt > scheduledAt) {
         logMsg("[QT Player] 退避期间用户已暂停，放弃自动重试");
@@ -3401,6 +3378,7 @@ class PlayerStore {
  * 用户反而拿不回控制权。qt-pc 的引擎侧 `previous` 同口径。
  */
   previous(): void {
+    this.syncCurrentTrack();
     logMsg("[QT Media] previous() called");
     if (this.current == null) return;
     if (this.queue.length <= 1) {
@@ -3409,17 +3387,14 @@ class PlayerStore {
       this.play(this.current!, [], false, false, this.radioActive);
       return;
     }
-    const index = this.queue.findIndex(
-      (item) =>
-        item.id == this.current!.id && item.platform == this.current!.platform
-    );
+    const index = this.currentIndex();
     if (index < 0) return;
     const target = this.queue[(index - 1 + this.queue.length) % this.queue.length];
-    // 相邻重复歌曲（或环绕后仍是同一首）：重头播，同上交给 play() 同曲分支
     this.play(target, [], false, false, this.radioActive);
   }
 
   seek(value: number): void {
+    this.syncCurrentTrack();
     const cast = audioPlayer.dlnaPlaybackState();
     if (cast != null && !cast.canSeek) { qtShowToast({ title: "接收设备不支持拖动进度", icon: "none" }); return; }
     this.listenSession.resetSample();
@@ -3436,7 +3411,18 @@ class PlayerStore {
     try {
       if (Date.now() < this.seekFreezeUntil) return;
       const song = this.current;
-      if (song == null || audioPlayer.isDlnaActive() || audioPlayer.currentMediaId() != this.mediaIdOf(song)) return;
+      if (song == null || audioPlayer.isDlnaActive()) return;
+      if (this.timelineSongs.length > 0) {
+        const state = audioPlayer.playbackSnapshot();
+        if (state != null) {
+          if (this.syncNativeTransition(state)) return;
+          if (state.duration > 0) this.duration = state.duration;
+          if (state.ready || state.position > 0) this.markProgress(state.position);
+          if (state.ready) this.playing = state.intending;
+          return;
+        }
+      }
+      if (audioPlayer.currentMediaId() != this.mediaIdOf(song)) return;
       const t = audioPlayer.currentTime();
       if (t >= 0) this.markProgress(t);
     } catch (_) {
@@ -3462,9 +3448,10 @@ class PlayerStore {
    * 播完自动衔接到插进来的这首。
    *
    * 随机模式的时间线是既有的乱序序列，只改队列的话 syncTimeline 会把它追加到队尾，
-   * 「下一首」就不是它了——所以同时把 mediaId 插到时间线里当前曲之后。
+   * 「下一首」就不是它了，所以在生成时间线时把锁定的条目放在当前曲之后。
    */
   playNext(song: Song): void {
+    this.syncCurrentTrack();
     this.rememberSongCover(song);
     if (this.radioActive) this.endRadio(true, false);
     // 不喜欢列表：与 addToQueue 同口径——被屏蔽的歌不进队列。syncTimeline 的
@@ -3494,44 +3481,20 @@ class PlayerStore {
       next.push(item);
     }
     // 插队位置 = 当前曲在队列里的下一位；当前曲不在队列（异常态）就放队首
-    let pos = 0;
-    for (let i = 0; i < next.length; i++) {
-      if (next[i].platform + ":" + next[i].id == curMid) {
-        pos = i + 1;
-        break;
-      }
-    }
-    next.splice(pos, 0, song);
+    let at = next.indexOf(current);
+    if (at < 0) at = next.findIndex((s: Song): boolean => this.mediaIdOf(s) == curMid);
+    next.splice(at + 1, 0, song);
     this.queue = next;
-    // 落锁：随机模式的顺序来自乱序时间线，单曲循环模式下原生在 REPEAT_ONE 里原地
-    // 重播 —— 两者都不会自动播到插进来的这首。锁住后由 pushTimeline/syncTimeline
-    // 把它排到当前曲之后，单曲循环还会临时放开循环让原生能走过去（见 playNext 尾部）
     this.lockedNextMid = mid;
-    if (this.mode == "random") {
-      const ti = this.timelineIndexOf(current);
-      if (ti >= 0) {
-        // 旧时间线里可能已有同一首（队列去重了，时间线没有）：先剔除再插，
-        // 否则同一个 mediaId 会在原生时间线里出现两次
-        const ids: string[] = [];
-        for (let i = 0; i < this.timelineIds.length; i++) {
-          if (this.timelineIds[i] != mid) ids.push(this.timelineIds[i]);
-          if (i == ti) ids.push(mid);
-        }
-        this.timelineIds = ids;
-      }
-    }
-    // 无损重推原生时间线（同 addToQueue）：当前曲不打断，下一首按新顺序衔接
     this.syncTimeline();
-    // 单曲循环：原生是 REPEAT_ONE 原地重播，不会走到插进来的这首，所以插队期间临时
-    // 放开成列表环绕，让它能顺着时间线走过去；锁被消费时再按模式收回（见
-    // onNativeTrackChanged 里的 syncRepeatMode 调用）
-    if (this.mode == "single") audioPlayer.setRepeatMode(2);
+    if (this.mode == "single") this.syncRepeatMode();
     this.persist();
     qtShowToast({ title: "已设为下一首播放", icon: "none" });
   }
 
   /** 清理排队歌曲时保留当前音频、进度和暂停态，不重新 play。 */
   keepCurrentOnly(): void {
+    this.syncCurrentTrack();
     const current = this.current;
     if (current == null) return;
     // 退出推荐会话但保留此刻在播曲，避免后台补歌重新填满队列。
@@ -4877,6 +4840,7 @@ class PlayerStore {
         : this.mode == "random"
         ? "single"
         : "sequence";
+    if (this.mode != "sequence") this.syncTimeline(this.mode == "random");
     this.syncRepeatMode();
     this.persist();
     return this.mode;
@@ -4908,10 +4872,10 @@ class PlayerStore {
     return DEFAULT_PLAYLIST_COVER_ASSET;
   }
 
-  private sampleListening(song: Song, position: number, duration: number, now: number, polling: boolean): void {
+  private sampleListening(song: Song, position: number, duration: number, now: number, polling: boolean, observedId?: string): void {
     this.lastListenSampleAt = now;
     const key = this.mediaIdOf(song);
-    const nativeKey = audioPlayer.currentMediaId();
+    const nativeKey = observedId ?? audioPlayer.currentMediaId();
     if (nativeKey != key && (polling || nativeKey.length > 0)) {
       this.listenSession.resetSample();
       return;

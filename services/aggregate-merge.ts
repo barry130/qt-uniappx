@@ -1,4 +1,5 @@
 import type { Song } from "@/types/music";
+import { searchRecording } from "./aggregate-ranking";
 
 /**
  * 聚合搜索的合并 / 去重 / 排序（app 侧降级实现）。
@@ -84,15 +85,15 @@ function splitSingers(singer: string | null): string[] {
 }
 
 /**
- * 同一首歌的键：`归一化标题|排序后的歌手集合`。
+ * 同一录音的键：`标题|排序后的歌手集合|版本`，与跨页去重共用。
  * 歌手排序是关键（`A/B` 和 `B/A` 是同一首歌）；标题为空退回 `platform:id`，
  * 免得无标题脏数据互相互相并掉。
  */
 export function aggregateSongKey(song: Song): string {
-  const title = aggregateNormText(song.name);
-  if (title.length == 0) return song.platform + ":" + song.id;
+  const recording = searchRecording(song.name, song.version ?? "");
+  if (recording.title.length == 0) return song.platform + ":" + song.id;
   const singers = splitSingers(song.singer).sort().join("/");
-  return title + "|" + singers;
+  return recording.title + "|" + singers + "|" + recording.edition;
 }
 
 // ---------- 垃圾版本识别 ----------

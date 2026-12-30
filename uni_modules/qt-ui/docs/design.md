@@ -720,7 +720,7 @@ rail │ 设置总览 / 我的总览（400px，当前项高亮） │ 子页内�
 **竖屏底部导航（`qt-tab-bar`，2026-10-19 起悬浮胶囊化）**：
 
 - 通栏 58px 改为悬浮 pill：左右各缩 20px、离地 12px、高 60px、圆角 30px，两个入口（发现 / 我的）各占一半，当前项只把图标与文字改成 accent、标签加粗到 600（2026-12-01 起去掉 accentSoft 圆角 chip 底色，chip 尺寸与热区保留；中间不放发布按钮，「暂时不需要」）。悬浮层次不用 box-shadow（可点击容器在 uni-app x Android 上会点击穿透，见 §5 红线），靠 border + tabSurface 色差与离地间隙表达。
-- 当前总占位 `QT_TAB_BAR_HEIGHT_RPX=184`（高 120rpx + 手势离地 `TAB_BOTTOM_RPX=64`），由 `qtTabBarHeightPx()` 折算；有原生 safeBottom 时胶囊 bottom=0，无导航条时为64rpx，读响应式 windowWidth 折逻辑 px，禁止页面 padding 与胶囊 bottom 双重叠加。TabBar / 布局 helper / `tools/check-toast.mjs` 断言必须同源；旧 144rpx / 24rpx 为历史。
+- `qtTabBarHeightPx()` 总占位 = 普通导航 120rpx（合并底座 88rpx）+ 悬浮间距 + 窗口剩余安全区。完整系统底栏已有高度时不额外悬浮；没有底栏时，无键留 24rpx，有键或未确认留 64rpx。`QT_TAB_BAR_HEIGHT_RPX=184` 是普通导航不含安全区的最大占位，不是固定高度。
 - **尺寸一律用 rpx，不写死 px**（2026-10-20 修，用户实测 720dp 模拟器报「底部tag显示太小」）：本组件只在 `!layout.isWide` 的手机档渲染，而手机档整页内容都是 rpx（随窗口宽度线性放大）。写死 px 的结果是「上面的内容巨大、底部导航还是手机大小」，在平板、折叠屏、大窗口模拟器上尤其刺眼。改用 rpx 后 375dp 手机上渲染结果与改动前逐像素一致（375/750 = 0.5，rpx 值 × 0.5 正好等于原 px 值），宽窗口上则跟整页一起放大。图标同理从 `:size="24"` 改 `48`（24rpx 在 375dp 手机上只有 12dp，正好是 28px 容器的一半 —— 那是「容器 px、图标 rpx」混排留下的老账）。
 - 页面滚动区既有的 220rpx 底部内边距覆盖184rpx胶囊占位，安全区由共享布局单独按逻辑 px 核算；宽屏不渲染（v-if），rail 接管。
 - **鸿蒙上不注册 tabBar，切 tab 走 `qtSwitchTab`（`reLaunch`）**（2026-10-19 真机实测定稿）。现象：点「我的」胶囊完全没反应，既没有 success 也没有 fail；更迷惑的是——加探针后发现 `uni.switchTab` **会**回调 success、`getCurrentPages()` 栈顶**也**变成了目标路由，但原生视图停在首页不动；换成 `uni.reLaunch` 到同一个 tab 页，结果一样。根因在 uni-app x 鸿蒙 runtime（`unpackage/dist/dev/app-harmony/.../@dcloudio/uni-app-x-vapor-runtime/src/main/ets/runtime/libs/uni-app-x-framework.js`）：`switchTab` 与 `reLaunch` 命中 tabBar 页时都收敛到同一个 `switchSelect()`，再往原生 Tabs 控制器 `tabBar0.appendItem()` 追加子页；而本应用每个页面都用 `uni.hideTabBar` 隐藏原生 tabBar（`use-qt-tab-bar.ts`），这套 Tabs 容器在追加第二个 tab 页时不会真正挂载子页——JS 侧状态全对，原生侧不动。**解法**：`pages.json` 的 `"tabBar"` 整块包进 `// #ifndef APP-HARMONY`（pages.json 支持条件编译，见 `uni-cli-shared/dist/json/json.js` 的 `preUVueJson`），鸿蒙上首页/我的退化成普通页面；调用点统一用 `qt-nav.ts` 的 `qtSwitchTab(url)`——鸿蒙分支 `reLaunch`、其它平台 `switchTab` 且 fail 时 `reLaunch` 兜底。**推论**：鸿蒙上 `uni.hideTabBar()` 会 reject（tabBar 不存在），`use-qt-tab-bar.ts` 已用 fail 吞掉；以后新增 tab 页必须同步改 `qtSwitchTab` 的调用点，别再直接写 `uni.switchTab`。**排查手法**：`hdc shell uitest dumpLayout -p /data/local/tmp/tree.json` 能导出真实的 ArkUI 无障碍树（含 bounds/clickable/hitTestBehavior），uni-app x 的自绘视图也在里面（但**不含文本**，中文关键字搜不到，只能看结构与坐标）；`uinput -T -c x y` 的坐标就是截图坐标（1:1，无状态栏偏移），可用来做命中测试。
@@ -1790,7 +1790,9 @@ SVG 图标缓存限 384 条，应对自定义颜色滑动产生高基数颜色�
 
 固定模式：手机长条最小 112rpx，大字号按双行文字与进度条预算增高；Tab 页放在导航总高度上方并留 16rpx 间隔，二级页在安全底边上方留 16rpx；宽屏沿用 84px HD 底栏。`mini-player-layout.ts` 统一框架、toast、返回顶部的让位。框架固定模式独立挂载 `qt-tab-bar frame-dock`，不让内容的 padding 把 Tab 一起抬高；旧页面内导航自动隐藏。`qt-wide-workspace` 接管当前播放入口，宿主页及嵌入页避免重复挂载。沉浸播放页不挂小播放器，无当前歌曲不预留播放栏高度。
 
-底部导航键与 safeBottom 分开记录。Android 通过 WindowInsetsCompat tappableElement 判断按键；已由系统 inset 的三键窗口也能保留原来的 Tab 间距。Harmony 合并避让区以逻辑高度保守区分按键高度与手势指示条。无键时旧浮起间距减少 16rpx，最低为 0；有键或未知保持现状。安全区始终只叠加一次。
+底部导航键与剩余安全区分开记录。Android 使用 `tappableElement` 判断按键。底部取导航栏、可点击系统区域、显示缺口以及手势缓冲四者的最大值；只有 `mandatorySystemGestures` 的缓冲限制为 20dp，避免把整个上滑响应区当作可见系统栏。`services/app-native.uts` 按窗口密度将设备像素换算为逻辑像素。首帧窗口密度不可用时改用设备密度，两者都未知就等下一次刷新，明确的零高度立即生效。布局层按窗口已消费的高度扣减一次。竖屏播放页在安全边界上方留 6px，工具行仍至少 44px，宽屏预算不变。Harmony 仍按合并避让区的逻辑高度区分按键与手势指示条。
+
+运行 `node tools/check-responsive-layout.mjs android-gesture-bottom-spacing` 检查全高窗口、系统已让出部分或全部高度的窗口。按 1272×2800、3.5 倍密度和 140 个物理像素的纯手势区模拟，首页导航与播放页工具行下沿分别距屏幕底部 70、91 个物理像素。另覆盖 47dp 手势区、24dp 导航条、42dp 按键栏和 32dp 底部缺口。运行 `node tools/check-responsive-layout.mjs native-unknown-inset` 检查首帧密度和窗口读数缺失、恢复及跨平台换算。
 
 回归：`npm run check:mini-player` 覆盖四模式的单击/二次单击、重启恢复、拖动抑制导航、宽窄切换、永久长条、右侧吸附及安全区；`check:ui-performance` 保留可见页共用单一 30Hz 旋转、隐藏及固定模式停转的检查。实际 Android/Harmony 构建另行验证 UTS 与 Vapor 编译。
 

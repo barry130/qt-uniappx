@@ -8,8 +8,6 @@ import { apiRequest } from "@/services/http";
 import { getCurrentVersionCode, getCurrentVersionName } from "@/services/app-version";
 import { logErrV, logInfo, logWarn, logWarnV } from "@/services/logger";
 
-/** 升级弹窗状态标记（updateType=2 红点提示用） */
-
 /** 更新信息类型（对齐后端 QtAppUpdate 字段，UPDATE_DESIGN.md §2.1①） */
 export type AppUpdateInfo = {
   versionCode: number;
@@ -47,7 +45,7 @@ export function getPlatformType(): number {
   return 0;
 }
 
-/** 检查是否有新版本（无更新或请求失败返回 null） */
+/** 无更新时返回 null，请求错误交给调用方区分启动检查与手动检查。 */
 export async function checkAppUpdate(): Promise<AppUpdateInfo | null> {
   const type = getPlatformType();
   if (type === 0) return null;
@@ -56,17 +54,18 @@ export async function checkAppUpdate(): Promise<AppUpdateInfo | null> {
     const data = await accountApi.appUpdate(type, currentCode);
     if (data == null) return null;
     const versionName = data.get("versionName") as string | null;
-    if (versionName == null || versionName.length === 0) return null;
-    const versionCode = (data.get("versionCode") as number) ?? 0;
+    if (versionName == null || versionName.trim().length === 0) return null;
+    const versionCode = Number(data.get("versionCode") ?? 0);
+    if (!Number.isFinite(versionCode) || versionCode <= 0 || Math.floor(versionCode) != versionCode) return null;
     // 客户端再比较一次版本号：只有版本号确实大于当前这一版才算有更新，
     // 避免后端"始终返回最新版"或返回同版/旧版时也误弹更新提示。
     // currentCode 为 0 表示运行时读不到版本信息，此时不做本地拦截，交给后端判断。
     if (currentCode > 0 && versionCode <= currentCode) return null;
     const versionInfo = (data.get("versionInfo") as string) ?? "";
-    const updateType = (data.get("updateType") as string) ?? "1";
+    const updateType = String(data.get("updateType") ?? "1");
     const downloadUrl = (data.get("downloadUrl") as string) ?? "";
     const channel = (data.get("channel") as string) ?? "stable";
-    const isForceRaw = (data.get("isForce") as number) ?? 0;
+    const isForceRaw = Number(data.get("isForce") ?? 0);
     const fileSize = (data.get("fileSize") as number) ?? 0;
     const md5 = (data.get("md5") as string) ?? "";
     const browserUrl = (data.get("browserUrl") as string) ?? "";
@@ -86,7 +85,7 @@ export async function checkAppUpdate(): Promise<AppUpdateInfo | null> {
     };
   } catch (e) {
     logErrV("Upgrade", "检查更新失败", e);
-    return null;
+    throw e;
   }
 }
 
@@ -125,8 +124,45 @@ export async function checkOfficialVersion(): Promise<boolean> {
 import { ref } from "vue";
 export const pendingUpdateRef = ref<AppUpdateInfo | null>(null);
 
-/** 设置待处理的升级信息 */
+const DEFERRED_AT_KEY = "qt-app-update-deferred-at";
+const DEFER_MS = 7 * 24 * 60 * 60 * 1000;
+let deferredAt = 0;
+
+/** 只暂停自动弹出的普通更新。期间发布新版也沿用用户上次选择的时间。 */
+export function isAppUpdateDeferred(info: AppUpdateInfo): boolean {
+  if (info.isForce) return false;
+  let at = deferredAt;
+  if (at == 0) {
+    try {
+      at = Number(uni.getStorageSync(DEFERRED_AT_KEY));
+    } catch (e) {
+      logWarnV("Upgrade", "读取更新提醒时间失败", e);
+      return false;
+    }
+  }
+  const now = Date.now();
+  return at > 0 && now >= at && now - at < DEFER_MS;
+}
+
+export function deferAppUpdate(info: AppUpdateInfo): boolean {
+  if (info.isForce) return false;
+  deferredAt = Date.now();
+  if (pendingUpdateRef.value != null && !pendingUpdateRef.value.isForce) pendingUpdateRef.value = null;
+  try {
+    uni.setStorageSync(DEFERRED_AT_KEY, String(deferredAt));
+    return true;
+  } catch (e) {
+    logWarnV("Upgrade", "本次运行已暂停提醒，保存更新时间失败", e);
+    return false;
+  }
+}
+
+/** 启动检查入队。关于页的手动检查直接展示查询结果。 */
 export function setPendingUpdate(info: AppUpdateInfo | null): void {
+  if (info != null && !info.isForce) {
+    if ((info.updateType ?? "1") != "1" || isAppUpdateDeferred(info)) return;
+    if (pendingUpdateRef.value?.isForce == true) return;
+  }
   pendingUpdateRef.value = info;
 }
 

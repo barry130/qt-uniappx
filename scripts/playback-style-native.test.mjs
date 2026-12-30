@@ -241,7 +241,7 @@ open class ForwardingAudioSink(private val sink: AudioSink) : AudioSink {
   assert.equal(result.match(/^PASS /gm)?.length, 13);
   assert.match(player, /const rf = new QtPlaybackPcmRenderersFactory\(appContext\)/);
   assert.match(player, /PlaybackPcmSource\.trackChanged\(mid\)[\s\S]*?fireTrackChanged\(mid/);
-  assert.match(player, /onPositionDiscontinuity\(oldPosition:[^\n]+PlaybackPcmSource\.invalidate\(\)/);
+  assert.match(player, /onPositionDiscontinuity\(oldPosition:[^{]+\{\s*PlaybackPcmSource\.invalidate\(\)/);
   assert.match(player, /function nativeSeek\([\s\S]*?PlaybackPcmSource\.invalidate\(\)[\s\S]*?mp\.seekTo\(target\)/);
   console.log('PASS native transition/seek invalidation precedes JS notifications');
 } finally {

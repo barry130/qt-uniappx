@@ -256,10 +256,10 @@ await check("Android address memo rejects stale cross-thread writes without stop
   }
   class Atomic { value = 0; get() { return this.value; } incrementAndGet() { return ++this.value; } }
   class Latch { ready = false; countDown() { this.ready = true; } await() { return this.ready; } }
-  let api, resolutions = 0, stops = 0;
+  let api, resolutions = 0, stops = 0, now = 1000000;
   const posted = [];
   const context = vm.createContext({
-    exports: {}, console: { log() {} }, ConcurrentHashMap: ConcurrentMap, AtomicInteger: Atomic,
+    exports: {}, console: { log() {} }, Date: { now: () => now }, ConcurrentHashMap: ConcurrentMap, AtomicInteger: Atomic,
     CountDownLatch: Latch, ReentrantLock: class { lock() {} unlock() {} }, IOException: Error, Uri: { parse: value => value },
     RESOLVE_SCHEME: "qt-resolve", RESOLVE_TIMEOUT_SECONDS: 15, TimeUnit: { SECONDS: 1 },
     nativeMediaUri: value => value, gCacheKeyByMid: new ConcurrentMap(), gCacheScanMissedMid: new ConcurrentMap(), cbResolveRequest: null,
@@ -277,7 +277,7 @@ await check("Android address memo rejects stale cross-thread writes without stop
     gPlayer: { stop: () => stops++ },
     getHandler: () => ({ post: task => { posted.push(task); task.run(); return true; } }),
   });
-  vm.runInContext(compile(code.replaceAll(".toInt()", "")) +
+  vm.runInContext(compile(code.replaceAll(".toInt()", "").replace(/^@UTSJS\.keepAlive\s*$/gm, "")) +
     "\nglobalThis.api={...exports,QtResolveResolver,QtResolveFire,PendingResolve,gPendingResolves,gResolvedUrls,gResolveReferers,gSourcePolicyGeneration,gReloadVersions,ResolvedAudioUrl,acquireResolve,releaseResolve};", context);
   api = context.api;
   api.audioOnResolveRequest({ invoke: (mediaId, requestId) => {
@@ -324,6 +324,19 @@ await check("Android address memo rejects stale cross-thread writes without stop
   api.gReloadVersions.put("kw:1", 2);
   resolver.resolveDataSpec(spec);
   assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/7");
+  spec.position = 340000;
+  now += 599999;
+  assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/7");
+  now += 2;
+  assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/8", "range reopen after 10 minutes resolves a fresh URL");
+  api.audioOnResolveRequest({ invoke: (mediaId, requestId) => {
+    resolutions++;
+    api.audioResolveDone(mediaId, "https://fixture.invalid/" + resolutions, requestId, now - 540000);
+  } });
+  api.audioInvalidateSourcePolicy();
+  assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/9");
+  now += 60001;
+  assert.equal(resolver.resolveDataSpec(spec).url, "https://fixture.invalid/10", "prewarming must not renew an old signature");
   const before = resolutions;
   posted[0].run();
   assert.equal(resolutions, before, "a canceled loader cannot issue another JS request");

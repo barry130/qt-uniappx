@@ -87,6 +87,9 @@ export async function accountSyncPreview(source: string): Promise<AccountSyncPre
   let hasAccount = false;
   for (let i = 0; i < entries.length; i++) {
     if (entries[i].source == source) {
+      if (entries[i].account.expired === true) {
+        return { ok: false, needMetaLogin: false, message: "登录已失效，请重新登录", rows: [], missing: [], total: 0 };
+      }
       hasAccount = true;
       break;
     }

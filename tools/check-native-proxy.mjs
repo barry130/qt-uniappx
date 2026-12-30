@@ -33,6 +33,9 @@ for (const match of proxy.matchAll(/export\s+const\s+(\w+)\s*=\s*initUTSProxyFun
   const async = options.match(/\basync:\s*(true|false)/)?.[1];
   assert.equal(name, symbol, `${symbol}: invalid proxy name`);
   assert.ok(id != null && async != null, `${symbol}: missing bridge metadata`);
+  if (pluginName === 'qt-audio-player' && /^audio(?:Dlna)?On/.test(symbol)) {
+    assert.match(options, /\bkeepAlive:\s*true\b/, `${symbol}: playback subscriptions must survive the first callback`);
+  }
   exports.set(symbol, { id: Number(id), async: async === 'true' });
 }
 assert.ok(exports.size > 0, 'No native function exports in generated proxy');

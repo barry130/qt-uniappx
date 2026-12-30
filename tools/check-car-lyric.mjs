@@ -81,7 +81,7 @@ const native=read('uni_modules/qt-audio-player/utssdk/app-android/index.uts');
 }
 let code=core+'\n'+between(native,'let gCarLyricGen:', '// ==================== 音频磁盘缓存');
 code+='\nconst CAR_LYRIC_KEY="android.media.metadata.LYRICS";\n'+between(native,'function applyCarLyric(', '\n/**\n * 保留整首歌词');
-code+='\n'+native.slice(native.indexOf('function carBluetoothConnected()'),native.indexOf('// Append-only bridge export: existing custom-base'));
+code+='\n'+between(native,'function carBluetoothConnected()', 'function bindDlnaNativeHooks(');
 code=code.replaceAll('.toDouble()','').replaceAll('.toInt()','').replace('outputs.size','outputs.length').replaceAll('implements Runnable','').replaceAll('override run()','run()');
 let item=makeItem('wyy:A'),position=0,connected=true,now=10000,replacements=0,playing=true,speed=1;
 const tasks=new Map();

@@ -105,4 +105,51 @@ check('Media3 never independently requests focus and headphone-disconnect protec
   assert.match(source, /\.setHandleAudioBecomingNoisy\(true\)/);
   assert.equal((source.match(/\.requestAudioFocus\(/g) ?? []).length, 1);
 });
+check('resuming after an error while paused prepares the idle Android player before play', () => {
+  const events = [];
+  let state = 1;
+  const player = {
+    getPlaybackState: () => state,
+    getMediaItemCount: () => 2,
+    isPlaying: () => false,
+    prepare: () => events.push('prepare'),
+    play: () => events.push('play'),
+  };
+  const start = source.indexOf('export function audioResume(');
+  const resume = source.slice(start, source.indexOf('\n}', start) + 2).replace('export ', '');
+  const run = vm.runInNewContext(stripTypeScriptTypes(resume) + '\naudioResume', {
+    gDlnaReturnRevision: 0, gMediaPlayer: player, gAwaitPrepare: false, dlnaActive: () => false,
+    Player: { STATE_IDLE: 1 }, startProgressPolling() {}, requestAudioFocusIfNeeded() {},
+    fireError: message => assert.fail(message),
+  });
+  run();
+  state = 3;
+  run();
+  assert.deepEqual(events, ['prepare', 'play', 'play']);
+});
+check('widget controls use the same track commands as the lock screen, including at both ends', () => {
+  const events = [];
+  const widget = source.slice(source.indexOf('function widgetStep('), source.indexOf('\n}', source.indexOf('function widgetStep(')) + 2);
+  const session = {
+    isCommandAvailable: () => true,
+    seekToPreviousMediaItem: () => events.push('previous'),
+    seekToNextMediaItem: () => events.push('next'),
+  };
+  let casting = false;
+  const player = { getCurrentMediaItemIndex: () => 0, getMediaItemCount: () => 2 };
+  const step = vm.runInNewContext(stripTypeScriptTypes(widget) + '\nwidgetStep', {
+    gMediaPlayer: player, gLocalSessionPlayer: session, dlnaActive: () => casting,
+    Player: { COMMAND_SEEK_TO_NEXT_MEDIA_ITEM: 8, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM: 6 },
+    fireNext: () => events.push('remote'), audioResume: () => events.push('play'),
+  });
+  step(-1);
+  player.getCurrentMediaItemIndex = () => 1;
+  step(1);
+  assert.deepEqual(events, ['previous', 'play', 'next', 'play']);
+  session.isCommandAvailable = () => false;
+  step(1);
+  casting = true;
+  step(1);
+  assert.deepEqual(events.slice(4), ['remote']);
+});
 console.log('audio focus: ' + passed + ' checks passed');

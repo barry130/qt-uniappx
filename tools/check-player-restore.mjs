@@ -42,7 +42,7 @@ function fixture() {
     useListenStatsStore: () => ({ load: () => events.push('stats-load'), flush: () => events.push('stats-flush') }),
     audioPlayer: {
       bind: noop, onResolveRequest: noop, onDlnaResolveRequest: noop, onTrackChanged: noop, onSetRating: noop,
-      pause: () => events.push('pause'), stop: () => events.push('stop'),
+      pause: () => events.push('pause'), stop: () => events.push('stop'), playbackSnapshot: () => null,
       clearAudioCache: () => { events.push('clear-cache'); return true; },
     },
     setInterval: () => 1, clearInterval: noop, setTimeout, clearTimeout, isLocalAudioPath: () => false,

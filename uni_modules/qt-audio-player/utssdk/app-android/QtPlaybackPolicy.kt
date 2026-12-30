@@ -2,8 +2,11 @@ package uts.sdk.modules.qtAudioPlayer
 
 import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Metadata
+import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -15,7 +18,45 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import java.util.HashMap
+
+/** Manual media keys always move a track. Repeat-one governs automatic transitions only. */
+class QtLocalSessionPlayer(private val local: Player) : ForwardingSimpleBasePlayer(local) {
+    override fun getState(): SimpleBasePlayer.State {
+        val state = super.getState()
+        // Media3 treats repeat-one as off for navigation and hides the end buttons.
+        if (state.repeatMode != Player.REPEAT_MODE_ONE || state.timeline.windowCount < 2) return state
+        val commands = state.availableCommands.buildUpon()
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            .add(Player.COMMAND_SEEK_TO_NEXT)
+            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            .build()
+        return state.buildUpon().setAvailableCommands(commands).build()
+    }
+
+    override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+        val step = when (seekCommand) {
+            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> -1
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> 1
+            else -> return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
+        }
+        val count = local.mediaItemCount
+        val target = local.currentMediaItemIndex + step
+        if (count < 2 || local.isPlayingAd ||
+            (local.repeatMode == Player.REPEAT_MODE_OFF && target !in 0 until count)
+        ) {
+            return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
+        }
+        // seekToPrevious() normally restarts this song once a few seconds have elapsed.
+        local.seekTo((target + count) % count, 0L)
+        // After a load error seekTo only moves the cursor. Honour the existing play intent.
+        if (local.playWhenReady && local.playbackState == Player.STATE_IDLE) local.prepare()
+        return Futures.immediateVoidFuture()
+    }
+}
 
 /**
  * Custom load error policy for music streaming:

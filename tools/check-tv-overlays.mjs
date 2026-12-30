@@ -382,6 +382,7 @@ cases['upgrade-busy-escape'] = async () => {
     await remote(b, 'back');
     assert.deepEqual(events, [['visible', false], ['closed']], 'post-failure Back follows escape permission through original cancel once');
     assert.equal(calls.filter(([name]) => name === 'install').length, 0);
+    assert.equal(b.load('services/upgrade.ts').isAppUpdateDeferred(updateInfo()), false, 'forced escape cannot defer future offers');
   } finally { dispose?.(); await b.close(); }
 };
 
@@ -409,6 +410,7 @@ cases['upgrade-install-contract'] = async () => {
         assert.equal(b.clock.timeoutCount(600), 1, 'optional completion retains its original 600ms delayed close');
         await remote(b, 'back'); assert.deepEqual(events, [], 'optional completion remains busy until the original timer');
         await b.clock.runTimers(600); assert.deepEqual(events, [['visible', false], ['closed']]);
+        assert.equal(b.load('services/upgrade.ts').isAppUpdateDeferred(updateInfo()), false, 'automatic download close is not Later');
       } else {
         assert.equal(b.clock.timeoutCount(600), 0, 'forced completion never schedules optional closure');
         await remote(b, 'back');
@@ -474,6 +476,7 @@ cases['upgrade-back'] = async () => {
     await b.mount(paths.upgrade, props, false);
     await remote(b, 'back');
     assert.equal(underlyingBacks, 0, 'optional upgrade Back acts on its mounted modal, not a lower notice');
+    assert.equal(b.load('services/upgrade.ts').isAppUpdateDeferred(updateInfo()), true);
     assert.deepEqual(events, [['visible', false], ['closed']], 'Back follows mask permission then original cancel and closes exactly once');
     assert.equal(b.collections.at(-1), first(b, 'up-card'));
     assert.ok(classes(first(b, 'up-mask')).includes('qt-tv-skip'));
@@ -665,6 +668,7 @@ cases['upgrade-short-action-budget'] = async () => {
       assert.equal(b.css(first(b, 'up-actions')).gap, undefined, 'touch uses the shared wrapping row without a TV gap override');
       for (const slot of b.byClass('up-action')) assert.equal(b.css(slot).width, undefined, 'touch original flexible action width is unchanged');
       await b.dispatch(b.button('以后再说'));
+      assert.equal(b.load('services/upgrade.ts').isAppUpdateDeferred(updateInfo()), true);
       assert.deepEqual(events, [['visible', false], ['closed']], 'original cancel public event order still fires once');
     } finally { await b.close(); }
   }

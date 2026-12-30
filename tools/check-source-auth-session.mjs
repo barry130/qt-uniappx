@@ -326,5 +326,94 @@ export async function runQrChecks() {
     }
   });
   console.log('Source-auth QR session: 19 passed (actual page and service; synthetic host boundaries).');
+  await runExpiryChecks();
+}
+async function runExpiryChecks() {
+  const b = host();
+  const calls = [];
+  let checkUser = async () => '{"ok":false}';
+  const restart = () => load(read('services/source-auth.ts'), serviceNames, {
+    uni: b.uni, setMetaAuthHook: noop, ...pluginFixture(),
+    invokeSource: async (name, args) => {
+      const { source, scope } = JSON.parse(args)[0];
+      calls.push([name, source, scope]);
+      return name === 'authUser' ? checkUser(source) : '{}';
+    },
+  });
+  let auth = restart();
+  const user = { ...JSON.parse(confirmed()).user, vip: true, vipLabel: '黑胶SVIP' };
+  const save = (source, id) => auth.saveSourceAuthAccount(source, id, user, '');
+  await check('Expired accounts survive restart without restoring credentials or membership', async () => {
+    await save('wyy', 'first');
+    await auth.setSourceAuthToggle('wyy', 'play', true);
+    assert.equal(auth.sourceVipTierOf('wyy'), 'svip');
+    assert.equal(auth.sourcePlayLoginActive('wyy'), true);
+    await auth.refreshAllSourceAccounts('test');
+    await save('qq', 'other');
+    auth = restart();
+    assert.equal(auth.sourceAccountExpired('wyy'), true);
+    assert.equal(auth.sourceAccountExpired('qq'), false);
+    assert.equal(auth.sourceVipTierOf('wyy'), null);
+    assert.equal(auth.sourcePlayLoginActive('wyy'), false);
+    assert.equal(auth.readSourceMetaAuthIdentity('wyy'), null);
+    calls.length = 0;
+    await auth.ensureSourceAuthInjected();
+    assert.deepEqual(calls.filter(call => call[1] === 'wyy'), [['clearAuth','wyy','meta'], ['clearAuth','wyy','play']]);
+    assert.ok(calls.some(([op, source]) => op === 'setAuth' && source === 'qq'));
+    const sync = load(read('services/source-playlist-sync.ts'), syncNames, { ...auth,
+      accountPlaylists: async () => { throw new Error('must not query an expired login'); },
+    });
+    const preview = await sync.accountSyncPreview('wyy');
+    assert.equal(preview.needMetaLogin, false);
+    assert.match(preview.message, /失效/);
+    const stale = auth.readSourceAuthEntries().find(e => e.source === 'wyy');
+    assert.equal(await auth.rotateSourceAuthAccount('wyy', stale.account, auth.sourceAuthRevision('wyy'), 'late', user, ''), false);
+    checkUser = async () => '{"ok":true}';
+    assert.equal((await auth.refreshAllSourceAccounts('test')).checked, 1);
+    await save('wyy', 'second');
+    auth = restart();
+    assert.equal(auth.sourceAccountExpired('wyy'), false);
+    assert.equal(auth.sourcePlayLoginActive('wyy'), true);
+    assert.equal(auth.sourceVipTierOf('wyy'), 'svip');
+  });
+  await check('Malformed, offline and superseded checks cannot expire a newer login', async () => {
+    checkUser = async source => {
+      if (source === 'qq') throw new Error('offline');
+      return '{}';
+    };
+    assert.equal((await auth.refreshAllSourceAccounts('test')).checked, 2);
+    assert.equal(auth.sourceAccountExpired('wyy'), false);
+    assert.equal(auth.sourceAccountExpired('qq'), false);
+    const old = deferred();
+    checkUser = async source => source === 'wyy' ? old.promise : '{"ok":true}';
+    const round = auth.refreshAllSourceAccounts('test');
+    await drain();
+    await save('wyy', 'third');
+    old.resolve('{"ok":false}');
+    await round;
+    assert.equal(auth.sourceAccountExpired('wyy'), false);
+    assert.equal(auth.readSourceAuthEntries().find(e => e.source === 'wyy').account.cookie, 'third');
+  });
+  await check('Storage faults cannot revive an expired account or erase another platform', async () => {
+    const write = b.uni.setStorageSync, read = b.uni.getStorageSync;
+    b.uni.setStorageSync = () => { throw new Error('disk full'); };
+    checkUser = async source => JSON.stringify({ ok: source !== 'wyy' });
+    await auth.refreshAllSourceAccounts('test');
+    assert.equal(auth.sourceAccountExpired('wyy'), true);
+    await assert.rejects(save('wyy', 'failed'));
+    assert.equal(auth.sourceAccountExpired('wyy'), true);
+    b.uni.setStorageSync = write;
+    b.uni.getStorageSync = () => { throw new Error('temporarily unavailable'); };
+    await assert.rejects(save('qq', 'failed'));
+    b.uni.getStorageSync = read;
+    assert.equal(auth.readSourceAuthEntries().find(e => e.source === 'qq').account.cookie, 'other');
+    await save('qq', 'other-new');
+    auth = restart();
+    assert.equal(auth.sourceAccountExpired('wyy'), true);
+    await auth.removeSourceAuthAccount('wyy');
+    auth = restart();
+    assert.equal(auth.sourceAccountExpired('wyy'), false);
+    assert.equal(auth.readSourceAuthEntries().length, 1);
+  });
 }
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) await runQrChecks();

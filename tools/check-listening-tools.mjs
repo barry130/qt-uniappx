@@ -64,7 +64,7 @@ await check('dedup updates a running shuffle timeline without replaying or reshu
     b.player.queue = [a, second, song('a'), c, song('b')];
     b.player.current = b.player.queue[2]; b.player.progress = 83; b.player.playing = true;
     b.player.mode = 'random';
-    b.player.timelineIds = ['podcast:c', 'podcast:a', 'podcast:b', 'podcast:a', 'podcast:b'];
+    b.player.timelineSongs = [3, 2, 1, 0, 4].map(index => b.player.queue[index]);
     const revision = b.player.playbackRevision();
     b.player.syncTimeline();
     const before = b.nativeCalls.filter(call => call.name === 'audioSyncTimeline');

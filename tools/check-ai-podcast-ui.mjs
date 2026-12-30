@@ -209,6 +209,7 @@ function podcastEnvironment() {
     ['ensureLoadNow', 'retryLoad', 'loadFailed'], {
       sourceStore: { current: 'wyy' }, packsFingerprint: () => 'pack', ensureLocalStateRestored: async () => {},
       pickFeatured: noop, songs: ref([]), playlists: ref([]), charts: ref([]),
+      showPlaylists: ref(true), showCharts: ref(true), showLatest: ref(true),
       musicApi: { latest: async () => [], charts: async () => [], recommendations: async () => { calls++; if (fail) throw new Error('offline'); return []; } },
     });
   home.ensureLoadNow(); await drain(); assert.equal(home.loadFailed.value, true);
@@ -224,6 +225,7 @@ function podcastEnvironment() {
     ['ensureLoadNow'], {
       sourceStore, packsFingerprint: () => 'pack', ensureLocalStateRestored: async () => {},
       pickFeatured: noop, songs: ref([]), playlists: ref([]), charts: ref([]),
+      showPlaylists: ref(true), showCharts: ref(true), showLatest: ref(true),
       musicApi: {
         recommendations: source => source === 'old' ? oldRecommendations.promise : Promise.resolve([]),
         charts: source => source === 'old' ? oldCharts.promise : Promise.resolve([]),
@@ -236,6 +238,59 @@ function podcastEnvironment() {
   pass('Home source change skips superseded heavy latest request');
 }
 
+{
+  const calls = [], playlists = ref([]), songs = ref([]), charts = ref([]);
+  const showLatest = ref(true), showCharts = ref(true);
+  let failCharts = true, failLatest = true;
+  const home = load(between(read('pages/home/index.uvue'), 'const loading = ref(true);', 'function onMetaGuideDismiss()'),
+    ['ensureLoadNow', 'retryLoad', 'loadFailed', 'loading'], {
+      sourceStore: { current: 'wyy' }, ensureLocalStateRestored: async () => {},
+      songs, playlists, charts, showPlaylists: ref(true), showCharts, showLatest,
+      musicApi: {
+        recommendations: async () => { calls.push('lists'); return ['first']; },
+        charts: async () => { calls.push('charts'); if (failCharts) throw new Error('charts offline'); return ['top']; },
+        latest: async () => { calls.push('latest'); if (failLatest) throw new Error('songs offline'); return []; },
+      },
+    });
+  home.ensureLoadNow(); await drain();
+  assert.equal(home.loadFailed.value, true);
+  assert.equal(calls.length, 3);
+  const first = playlists.value;
+  failCharts = false;
+  home.retryLoad(); home.retryLoad(); await drain();
+  assert.equal(playlists.value, first);
+  assert.equal(charts.value[0], 'top');
+  assert.equal(home.loadFailed.value, true);
+  assert.deepEqual(calls.slice(3), ['charts', 'latest']);
+  failLatest = false;
+  home.retryLoad(); await drain();
+  assert.deepEqual(calls.slice(5), ['latest']);
+  assert.equal(home.loading.value, false);
+  assert.equal(home.loadFailed.value, false);
+  assert.equal(playlists.value, first);
+  pass('Home retries only failed sections, coalesces repeated taps and treats empty success as complete');
+}
+{
+  const old = defer(), playlists = ref([]), calls = [];
+  let generation = 1;
+  const home = load(between(read('pages/home/index.uvue'), 'const loading = ref(true);', 'function onMetaGuideDismiss()'),
+    ['ensureLoadNow', 'loadFailed'], {
+      sourceStore: { current: 'wyy' }, pluginFingerprint: () => String(generation),
+      songs: ref([]), playlists, charts: ref([]), showPlaylists: ref(true), showCharts: ref(false), showLatest: ref(true),
+      musicApi: {
+        recommendations: async () => { calls.push('list' + generation); return generation === 1 ? old.promise : ['new']; },
+        charts: async () => { calls.push('unsupported'); return []; },
+        latest: async () => { calls.push('latest' + generation); return []; },
+      },
+    });
+  home.ensureLoadNow(); generation++; home.ensureLoadNow(); home.ensureLoadNow();
+  old.reject(new Error('superseded')); await drain();
+  assert.deepEqual(calls, ['list1', 'list2', 'latest2']);
+  assert.equal(playlists.value[0], 'new');
+  assert.equal(home.loadFailed.value, false);
+  pass('Home respects disabled sections and coalesces plugin changes during an in-flight request');
+}
+
 // UI-02: All preview and dedicated tabs must share pagination geometry.
 for (const kind of ['playlist', 'artist', 'album']) {
   const calls = [], collections = { playlists: ref([]), artists: ref([]), albums: ref([]) };
@@ -246,9 +301,11 @@ for (const kind of ['playlist', 'artist', 'album']) {
       return Array.from({ length: size }, (_, i) => ({ id: String((page - 1) * size + i + 1), platform: 'wyy' }));
     };
   }
+  const ranking = load(read('services/aggregate-ranking.ts'), ['songSearchKeyword', 'rankSearchSongs', 'hasSearchMatch']);
   const search = load('let searchSeq=1; let songsAggLoaded=false; let allLoaded=false; let lastMergeFull=true; const aggSeenKeys=new Set();\n' +
     between(read('pages/search/index.uvue'), 'async function fetchPlaylists(', 'async function play(song:'),
     ['runAllSections', 'switchType', 'loadMoreResults'], {
+      ...ranking, sourceRegistry: { ensure: async () => {} }, singleSourceMiss: ref(false),
       ...collections, songs: ref([]), type: ref('all'), types: ref(['all', 'song', 'playlist', 'artist', 'album']),
       sourceStore: { current: 'wyy' }, keyword: ref('test'), searched: ref(true), searching: ref(false),
       pageVisible: true, searchAlive: true, missingData: ref(false), failedPage: ref(''), submittedWord: ref('test'),

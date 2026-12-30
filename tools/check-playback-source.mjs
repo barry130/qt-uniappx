@@ -72,11 +72,11 @@ function serviceHost() {
     getPlayUrlByEngineResult: async (...args) => { engineCalls.push(args); return response(...args); },
   };
   const apiSource = read("services/music-api.ts").split("\nexport const musicApi =")[0];
-  const { MusicApi } = evaluate(apiSource, ["MusicApi"], context);
+  const { MusicApi, isPlayUrlStale } = evaluate(apiSource, ["MusicApi", "isPlayUrlStale"], context);
   const api = new MusicApi();
   api.engineInvoke = async () => toUTS(packageData);
   api.prefetchLyric = noop; api.ensureCrossLyric = async () => {}; api.probeUrlSize = noop;
-  return { api, MusicApi, context, uni, preferences, qualityTable, profiles, enabled, engineCalls,
+  return { api, MusicApi, isPlayUrlStale, context, uni, preferences, qualityTable, profiles, enabled, engineCalls,
     reply(fn) { response = fn; } };
 }
 
@@ -94,6 +94,15 @@ await check("actual source and quality belong to the playing URL, including a pr
   assert.equal(host.api.playbackInfoOf(current, "eco", oldUrl).quality, "eco");
   assert.equal(host.api.playbackInfoOf(current, "eco", oldUrl).size, 800000);
   assert.equal(host.api.playbackInfoOf(current, "eco", "https://audio.invalid/preflight").quality, "full");
+});
+await check("a clock rollback invalidates signed addresses on both the song and the URL cache", () => {
+  const { api, isPlayUrlStale } = serviceHost();
+  const url = "https://audio.invalid/stream", future = Date.now() + 60000;
+  api.urlCacheSet("cached", url);
+  api.urlCacheAt.set("cached", future);
+  assert.equal(isPlayUrlStale({ ...song("cached"), url, urlFetchedAt: future }), true);
+  assert.equal(api.urlCacheGet("cached"), "");
+  assert.equal(isPlayUrlStale({ ...song("local"), url: "/tmp/audio.flac", urlFetchedAt: future }), false);
 });
 await check("the plugin's resolved quality survives preference changes and missing size", async () => {
   const host = serviceHost(), current = song("a"), target = song("b", "package_b");
@@ -616,9 +625,9 @@ for (const playing of [false, true]) await check("current replacement avoids ful
   });
   const current = song("duplicate"), first = song("duplicate");
   const queue = [first, ...Array.from({ length: 2000 }, (_, index) => song(String(index))), current, song("last")];
-  const history = [current, first], timeline = queue.map(value => value.platform + ":" + value.id).reverse();
+  const history = [current, first], timeline = queue.slice().reverse();
   const host = Object.create(PlayerStore.prototype);
-  Object.assign(host, { current, queue, history, timelineIds: timeline, progress: 37, duration: 100, playing, playSeq: 1, radioActive: true,
+  Object.assign(host, { current, queue, history, timelineSongs: timeline, progress: 37, duration: 100, playing, playSeq: 1, radioActive: true,
     radioSession: "same-session", lockedNextMid: "package_a:last", mode: "random",
     resolveRequests: new Map([["package_a:duplicate", 1], ["package_a:last", 2]]),
     localPathByMid: new Map(), localFirstUsed: new Map(), resolvedUrlMap: new Map(), stalledMap: new Map(), policyBlockedMap: new Map(),
@@ -633,7 +642,7 @@ for (const playing of [false, true]) await check("current replacement avoids ful
   assert.match(call[1].uri, /plugins=7&policy=9&choice=package_b%3Achosen%3Amain/);
   assert.deepEqual(call.slice(2), [playing, 37]);
   assert.equal(host.current, current); assert.equal(host.queue, queue); assert.equal(host.queue[0], first);
-  assert.equal(host.currentIndex(), queue.length - 2); assert.equal(host.history, history); assert.equal(host.timelineIds, timeline);
+  assert.equal(host.currentIndex(), queue.length - 2); assert.equal(host.history, history); assert.equal(host.timelineSongs, timeline);
   assert.equal(host.mode, "random"); assert.equal(host.lockedNextMid, "package_a:last");
   assert.equal(host.radioSession, "same-session"); assert.equal(host.radioActive, true); assert.equal(host.playing, playing);
   assert.equal(host.playSeq, 2); assert.equal(host.resolveRequests.has("package_a:duplicate"), false);
@@ -686,9 +695,10 @@ for (const generation of [0, 8]) await check("a late cast request cannot displac
   env.resolve(env.mediaId, 7, true);
   if (generation > 0) env.resolve(env.mediaId, 0);
   assert.equal(env.requests.length, 1);
+  env.current.urlFetchedAt = 123456;
   env.requests[0].resolve({ url: "https://audio.invalid/current", stalled: false });
   await drain();
-  assert.deepEqual(env.calls, [["done", env.mediaId, "https://audio.invalid/current", generation, "", generation > 0 ? "" : "loader"]]);
+  assert.deepEqual(env.calls, [["done", env.mediaId, "https://audio.invalid/current", generation, "", generation > 0 ? "" : "loader", 123456]]);
   assert.equal(env.host.resolveRequests.size, 0);
 });
 
@@ -737,6 +747,69 @@ await check("bridge delivery failures still release the active resolver and keep
   env.audio.resolveDone = (...args) => env.calls.push(["done", ...args]);
   env.requests[2].resolve({ url: "https://audio.invalid/latest", stalled: false }); await drain();
   assert.equal(env.host.resolveRequests.size, 0);
+});
+
+await check("a paused Android playlist replacement clears playWhenReady before the first media change", () => {
+  const source = read("uni_modules/qt-audio-player/utssdk/app-android/index.uts");
+  const body = (between(source, "export function audioSetPlaylist(", "\n}\n") + "\n}\n")
+    .replaceAll(".toInt()", "").replaceAll(".toDouble()", "").replaceAll(".toLong()", "");
+  const events = [];
+  class ArrayList extends Array {
+    get size() { return this.length; }
+    add(item) { this.push(item); }
+  }
+  const mp = {
+    pause: () => events.push("pause"),
+    setMediaItems: (items, index, ms) => events.push([items[index].mediaId, ms]),
+    prepare: () => events.push("prepare"), play: () => events.push("play"),
+  };
+  const { audioSetPlaylist } = evaluate(body, ["audioSetPlaylist"], {
+    gDlnaReturnRevision: 0, gMediaPlayer: mp, dlnaActive: () => false, getContext: () => ({}),
+    gSourcePolicyGeneration: { incrementAndGet: noop }, gPreloadGeneration: { incrementAndGet: noop },
+    gReloadVersions: new Map(), gResolvedUrls: new Map(), gResolveReferers: new Map(),
+    gCacheKeyByMid: new Map(), gCacheScanMissedMid: new Map(), gCarLyricGen: 0, gRenderersDirty: false,
+    ArrayList, buildPlaylistMediaItem: item => item, applySpeed: noop, fireError: message => assert.fail(message),
+    requestAudioFocusIfNeeded: noop, startProgressPolling: noop, firePlay: noop,
+  });
+  audioSetPlaylist([{ mediaId: "a" }], 0, true, 0);
+  audioSetPlaylist([{ mediaId: "b" }], 0, false, 37);
+  assert.deepEqual(events, [["a", 0], "prepare", "play", "pause", ["b", 37000], "prepare"]);
+});
+
+await check("Android edits both sides of the playing occurrence without reloading it or leaving duplicate tails", () => {
+  const source = read("uni_modules/qt-audio-player/utssdk/app-android/index.uts");
+  const body = (between(source, "export function audioSyncTimeline(", "\n}\n") + "\n}\n")
+    .replaceAll(".toInt()", "").replaceAll(".toDouble()", "");
+  const track = mediaId => ({ mediaId, uri: "qt-resolve://" + mediaId });
+  const items = ["a", "b", "a", "c", "c"].map(track);
+  const playing = items[2], edits = [];
+  class ArrayList extends Array { add(item) { this.push(item); } }
+  const player = {
+    getCurrentMediaItem: () => playing, getCurrentMediaItemIndex: () => items.indexOf(playing),
+    getMediaItemCount: () => items.length, getMediaItemAt: index => items[index],
+    replaceMediaItems(start, end, list) {
+      assert.ok(!items.slice(start, end).includes(playing));
+      edits.push([start, end]);
+      items.splice(start, end - start, ...list);
+    },
+  };
+  const { audioSyncTimeline } = evaluate(body, ["audioSyncTimeline"], {
+    dlnaActive: () => false, gMediaPlayer: player, gLastTimelineItems: items.slice(), gLastTimelineIndex: 2,
+    ArrayList, buildPlaylistMediaItem: value => value, fireError: message => assert.fail(message),
+  });
+  const sync = (ids, selected) => {
+    assert.equal(audioSyncTimeline(ids.map(track), "a", selected), true);
+    assert.deepEqual(items.map(item => item.mediaId), ids);
+    assert.equal(items[selected], playing);
+  };
+  sync(["b", "a", "c"], 1);
+  sync(["a", "b", "a", "c"], 2);
+  sync(["a", "c", "b", "a"], 0);
+  const count = edits.length;
+  sync(["a", "c", "b", "a"], 0);
+  assert.equal(audioSyncTimeline([track("x")], "x", 0), false);
+  assert.equal(audioSyncTimeline([track("x")], "a", 0), false);
+  assert.equal(edits.length, count, "unchanged or stale timeline leaves the player alone");
 });
 
 for (const playing of [false, true]) await check("Android replaces only the selected occurrence with pause/position intact: " + playing, () => {

@@ -29,7 +29,7 @@ export function portraitPlayerMetrics(width: number, height: number, statusBar: 
   const unit = Math.max(windowWidth, 1) / 750;
   const padSidePx = Math.min(24, (style == "classic" ? 34 : 46) * unit, Math.max(0, width * 0.065));
   const padTopPx = Math.max(0, statusBar) + 52;
-  const padBottomPx = 12;
+  const padBottomPx = 6;
   const trackWidthPx = Math.max(0, width - padSidePx * 2);
   const track = playingTrackMetrics(trackWidthPx, windowWidth, false, false, scale, sourceLabel, false, name, artist);
   const lyricRowPx = Math.max(36, Math.ceil(26 * unit * scale * 1.4 + 8));

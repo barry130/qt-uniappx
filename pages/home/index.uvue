@@ -18,7 +18,7 @@
         </view>
       <scroll-view class="home-scroll" direction="vertical" :show-scrollbar="false" :scroll-top="scrollTop" @scrollend="onListScroll">
         <qt-notice-bar :notice="barNotice" @closed="barNotice = null" />
-        <!-- 失败横条：非模态、不挡操作，点右侧重试整轮 -->
+        <!-- 只重试失败的区块，保留已经显示的内容。 -->
         <view v-if="loadFailed" class="home-fail" :class="layout.isWide ? 'home-fail-wide' : ''" :style="'background-color:' + themeStore.skin.surface + ';border-color:' + homeBannerBorderColor + ';'">
           <QtIcon name="alert" :size="26" :color="themeStore.skin.warning" />
           <text class="home-fail-text" :style="('color:' + themeStore.skin.textMuted + ';') + qtFontDual(23, 13) + (layout.isTv ? 'line-height:' + Math.round(qtFontValuePx(13) * 1.4) + 'px;' : '')" :max-lines="2">部分内容没加载出来，可能是网络或音源插件的问题</text>
@@ -266,7 +266,7 @@ import { useThemeStore } from "@/uni_modules/qt-ui/stores/theme";
 import { useQtLayout, qtRpx, qtStatusBarPx } from "@/uni_modules/qt-ui/composables/use-qt-layout";
 import { useNoticeStore } from "@/stores/notice";
 import { isNoticeBarClosedInSession } from "@/services/notice";
-import { consumePendingUpdate, pendingUpdateRef } from "@/services/upgrade";
+import { consumePendingUpdate, isAppUpdateDeferred, pendingUpdateRef } from "@/services/upgrade";
 import { publishAppUpdate, appUpdateState } from "@/services/app-update";
 const appUpdateVisible = appUpdateState().visible;
 import { markFirstPageReady } from "@/services/boot-guard";
@@ -490,6 +490,12 @@ const noticeIdle = computed<boolean>(() => noticeStore.loaded && noticeStore.spl
 function openUpgrade(): void {
   const pending = upgradeInfo.value;
   if (pending == null) return;
+  // 等待公告或另一个弹窗时，用户可能已经点了「以后再说」。
+  if (isAppUpdateDeferred(pending)) {
+    upgradeHold.value = false;
+    upgradeInfo.value = null;
+    return;
+  }
   // 其他页面正在展示更新时，保留首页自己的待展示版本，等全局宿主空闲后再发布。
   if (appUpdateVisible.value) {
     upgradeHold.value = true;
@@ -644,6 +650,9 @@ onMounted(() => {
   });
 });
 onUnmounted(() => {
+  homeDisposed = true;
+  homeLoadSeq++;
+  homeReloadPending = false;
   if (previewFrame != null) cancelAnimationFrame(previewFrame);
   if (playlistFrame != null) cancelAnimationFrame(playlistFrame);
 });
@@ -660,6 +669,8 @@ const homeSongs = computed((): Song[] => songs.value.slice(0, 8));
 const loading = ref(true);
 /** 首屏请求失败过就置真：用一条可重试的横条代替「静默空列表 + toast」 */
 const loadFailed = ref(false);
+let failedSections = new Set<string>();
+let homeDisposed = false;
 let loadedSource = "";
 /** 上次加载时的包态指纹：安装/更新/卸载/启停音源插件后指纹变化，触发整页重拉 */
 let loadedPackFp = "";
@@ -672,90 +683,81 @@ let homeLoadingSource = "";
 /** 在飞期间包态指纹又变了：等本轮收尾再补拉一次（数据已进缓存，补拉不再发请求） */
 let homeReloadPending = false;
 
-async function load(): Promise<void> {
-  homeLoading = true;
-  homeLoadingSource = sourceStore.current;
-  loading.value = true;
-  loadFailed.value = false;
-  // seq 必须在 try 之外声明：finally 里要用它判断「本轮是否已被新轮顶掉」
+async function load(retryOnly: boolean = false): Promise<void> {
   const source = sourceStore.current;
   const seq = ++homeLoadSeq;
-  const stale = (): boolean => seq !== homeLoadSeq;
+  homeLoading = true;
+  homeLoadingSource = source;
+  loading.value = true;
+  loadFailed.value = false;
+  const stale = (): boolean => seq != homeLoadSeq || source != sourceStore.current || homeReloadPending;
+  const failed = new Set<string>();
+  const needs = (section: string): boolean => !retryOnly || failedSections.has(section);
+  const fail = (section: string, error: any | null): void => {
+    if (stale()) return;
+    failed.add(section);
+    logMsgErr("[QT Music Home " + section + "] " + source, error);
+  };
   try {
-    // 「新歌」单次响应 400KB 上下（v1/discovery/new/songs 的 limit 被服务端忽略，恒返回 100 首），
-    // 原生桥 settleOp → quoteAscii 逐字符转义约 1.2s，且与推荐/榜单共用唯一一条引擎线程 ——
-    // 让它先发就会把已经到货的推荐/榜单压在队列后面，所以延后到两块小数据上屏之后再发
-    const runLatest = (): Promise<void> =>
-      musicApi
-        .latest(source as Source, 50, 0)
-        .then((list) => {
-          if (!stale()) songs.value = list.slice(0, 9);
-        })
-        .catch((error) => {
-          logMsgErr("[QT Music Home Latest] " + source, error);
-          if (!stale()) songs.value = [];
-        });
-    // 推荐与榜单各自到达即上屏，不设 Promise.all 屏障：结算按响应体大小在引擎线程上排队，
-    // 等齐会让先到的小块数据一直压着不显示（实测首屏因此晚 2.5s 上下）
-    const chartsTask = musicApi
-      .charts(source as Source)
-      .then((chartsResult) => {
-        if (!stale()) charts.value = chartsResult.slice(0, 6);
-      })
-      .catch((error) => {
-        logMsgErr("[QT Music Charts] " + source, error);
-        if (!stale()) charts.value = [];
-      });
-    const recsTask = musicApi
-      .recommendations(source as Source)
-      .then((recs) => {
-        if (!stale()) {
-          playlists.value = recs.slice(0, 10);
-        }
-      })
-      .catch((error) => {
-        logMsgErr("[QT Music Home Load] " + source, error);
-        // 失败不弹 toast：顶部已有可重试横条，toast 只会盖住 hero
-        if (!stale()) loadFailed.value = true;
-      });
-    await Promise.all([recsTask, chartsTask]);
-    // 新歌放最后：与原来「无论推荐/榜单成败都拉新歌」一致
-    if (!stale()) await runLatest();
+    // 小块并发、各自到达即上屏。重试时保留成功区块（包括成功的空结果）。
+    const tasks: Promise<void>[] = [];
+    if (showCharts.value && needs("charts")) {
+      tasks.push(musicApi.charts(source as Source).then((list) => {
+        if (!stale()) charts.value = list.slice(0, 6);
+      }).catch((error) => fail("charts", error)));
+    }
+    if (showPlaylists.value && needs("playlists")) {
+      tasks.push(musicApi.recommendations(source as Source).then((list) => {
+        if (!stale()) playlists.value = list.slice(0, 10);
+      }).catch((error) => fail("playlists", error)));
+    }
+    await Promise.all(tasks);
+    // 新歌响应可能约 400KB，延后过桥，避免占用引擎线程阻塞首屏。
+    if (!stale() && showLatest.value && needs("latest")) {
+      await musicApi.latest(source as Source, 50, 0).then((list) => {
+        if (!stale()) songs.value = list.slice(0, 9);
+      }).catch((error) => fail("latest", error));
+    }
   } finally {
-    // 只有仍是当前那一轮才收尾：真换源时旧轮已被新轮顶掉（seq 不等），
-    // 它不能再把 homeLoading 清掉，否则新轮就失去去重保护
     if (seq == homeLoadSeq) {
       homeLoading = false;
-      // 整轮结束才撤骨架：失败的分支数组是空的，若只靠「有数据就撤」会永远转下去
-      loading.value = false;
-      if (homeReloadPending) {
+      if (homeReloadPending || source != sourceStore.current) {
         homeReloadPending = false;
-        load();
+        loadedSource = "";
+        ensureLoadNow();
+      } else {
+        failedSections = failed;
+        loading.value = false;
+        loadFailed.value = failed.size > 0;
       }
     }
   }
 }
 function retryLoad(): void {
-  // loadedSource 也承担在途去重；显式重试必须作废上次失败的尝试标记。
-  if (homeLoading) return;
-  loadedSource = "";
-  loadedPackFp = "";
-  ensureLoad();
+  if (homeDisposed || homeLoading || !loadFailed.value) return;
+  if (loadedSource != sourceStore.current || loadedPackFp != pluginFingerprint() + sourcePolicyFingerprint()) {
+    ensureLoadNow();
+    return;
+  }
+  load(true);
 }
 function ensureLoad(): void {
   // 冷启动时本地包态是异步从磁盘恢复的：恢复完成前 pluginFingerprint() 恒为空态，
   // 直接拿它比对会让紧随 onMounted 的 onShow 误判「包变了」而再拉一整轮 ——
   // 推荐数据到货两次，今日精选就被重抽两次，首屏 hero 当场换一张（用户看到「加载两次」）。
   // 先等恢复完成，同一进程内的指纹最多只从空态变一次，两处调用自然并成一轮。
-  ensureLocalStateRestored()
-    .then(() => {
-      ensureLoadNow();
-    })
-    .catch(() => {
-      ensureLoadNow();
-    });
+  ensureLocalStateRestored().then(() => {
+    if (homeDisposed) return;
+    refreshSourcePackState();
+    ensureLoadNow();
+  }, () => {
+    if (homeDisposed) return;
+    sourceUpdateStore.refresh();
+    ensureLoadNow();
+  });
 }
 function ensureLoadNow(): void {
+  if (homeDisposed) return;
   const fp = pluginFingerprint() + sourcePolicyFingerprint();
   if (loadedSource == sourceStore.current && loadedPackFp == fp) return;
   loadedSource = sourceStore.current;
@@ -768,6 +770,7 @@ function ensureLoadNow(): void {
     return;
   }
   homeReloadPending = false;
+  failedSections.clear();
   playlists.value = [];
   songs.value = [];
   charts.value = [];
@@ -778,7 +781,6 @@ function ensureLoadNow(): void {
  * onShow，靠事件实时重拉；藏在页面栈底时也照样拉，回到时即已就绪。
  */
 function onPacksChanged(): void {
-  refreshSourcePackState();
   ensureLoad();
 }
 /**
@@ -798,23 +800,19 @@ function onMetaGuideDismiss(): void {
  * 直接判定会把「已安装」误报成「未安装」。
  */
 function refreshSourcePackState(): void {
-  ensureLocalStateRestored().then(() => {
-    sourceUpdateStore.refresh();
-    applyNoticeBar();
-    metaGuideVisible.value = sourceUpdateStore.missing && !sourceUpdateStore.migration && !metaGuideDismissedInSession && (layout.isTv || uni.getStorageSync("qt-source-guide-seen") !== true);
-  }).catch(() => {
-    sourceUpdateStore.refresh();
-  });
+  sourceUpdateStore.refresh();
+  applyNoticeBar();
+  metaGuideVisible.value = sourceUpdateStore.missing && !sourceUpdateStore.migration && !metaGuideDismissedInSession && (layout.isTv || uni.getStorageSync("qt-source-guide-seen") !== true);
 }
 function goSourcePack(): void {
   onMetaGuideDismiss();
   uni.navigateTo({ url: "/pages/source-pack/index" });
 }
+watch((): string => sourceStore.current, () => ensureLoad());
 onMounted(() => {
   sourceStore.restore();
   sourceRegistry.ensure();
   ensureLoad();
-  refreshSourcePackState();
   applyNoticeBar();
   uni.$on(PLUGINS_CHANGED_EVENT, onPacksChanged);
   uni.$on(SOURCE_POLICY_CHANGED_EVENT, onPacksChanged);
@@ -828,7 +826,6 @@ onShow(() => {
   qtWideWorkspaceRefresh();
   sourceStore.restore();
   ensureLoad();
-  refreshSourcePackState();
   applyNoticeBar();
   loadLocalMixes();
 });
