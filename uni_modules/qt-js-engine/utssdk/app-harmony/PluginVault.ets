@@ -5,11 +5,13 @@ import asset from '@ohos.security.asset';
 
 class TransientKey {
   created: number = Date.now();
-  constructor(public key: Uint8Array) {}
+  key: Uint8Array;
+  constructor(key: Uint8Array) { this.key = key; }
 }
 class Handshake {
   created: number = Date.now();
-  constructor(public key: cryptoFramework.PriKey) {}
+  key: cryptoFramework.PriKey;
+  constructor(key: cryptoFramework.PriKey) { this.key = key; }
 }
 
 const exchanges: Map<string, Handshake> = new Map();
@@ -43,6 +45,7 @@ async function begin(): Promise<string> {
   if (point.length != 65 || point[0] != 4) throw new Error('invalid point');
   const id = codec.encodeToStringSync(point);
   exchanges.set(id, new Handshake(pair.priKey));
+  prune();
   return id;
 }
 
@@ -129,10 +132,16 @@ async function perform(action: string, hash: string, info: string, value: string
   if (action == 'begin') return await begin();
   if (action == 'open') {
     const key = await unwrap(hash, info, value);
-    const script = await openFile(file, key);
-    pending.get(hash)?.key.fill(0);
-    pending.set(hash, new TransientKey(key));
-    return script;
+    try {
+      const script = await openFile(file, key);
+      pending.get(hash)?.key.fill(0);
+      pending.delete(hash);
+      pending.set(hash, new TransientKey(key.slice()));
+      prune();
+      return script;
+    } finally {
+      key.fill(0);
+    }
   }
   const attrs: asset.AssetMap = new Map();
   attrs.set(asset.Tag.ALIAS, encoder.encodeInto('qt.plugin.v1.' + hash));

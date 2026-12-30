@@ -236,3 +236,64 @@ jobs:
             grep -E '^(Scripts |Mobile checks|TV checks|PASS tools/|Supplemental type findings)' "$log" | cut -c1-220 | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
             grep -E '^(Scripts |Mobile checks|TV checks|Supplemental type findings)' "$log" | cut -c1-220 | sed 's/^/::notice::/' || true
           done
+  android-vault:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile Kotlin with the Android SDK
+        shell: bash
+        run: |
+          set -o pipefail
+          kotlinc uni_modules/qt-js-engine/utssdk/app-android/QtPluginVault.kt -classpath "$ANDROID_HOME/platforms/android-35/android.jar" -d "$RUNNER_TEMP/vault.jar" 2>&1 | tee "$RUNNER_TEMP/kotlin.log" || {
+            grep -i 'error:' "$RUNNER_TEMP/kotlin.log" | head -8 | sed 's/^/::error::/'
+            exit 1
+          }
+  ios-vault:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check iOS binding and exercise the device exchange with ephemeral keys
+        shell: bash
+        run: |
+          set -o pipefail
+          src=uni_modules/qt-js-engine/utssdk/app-ios/QtPluginVault.swift
+          xcrun --sdk iphoneos swiftc -target arm64-apple-ios14.0 -typecheck "$src" 2>&1 | tee "$RUNNER_TEMP/swift.log" || {
+            grep -i 'error:' "$RUNNER_TEMP/swift.log" | head -8 | sed 's/^/::error::/'
+            exit 1
+          }
+          cat > "$RUNNER_TEMP/main.swift" <<'SWIFT'
+          import Foundation
+          import CryptoKit
+          let vault = QtPluginVault()
+          let secret = SymmetricKey(size: .bits256)
+          let script = Data("测试脚本".utf8)
+          let aad = Data("QuietMusic/qtplugin/A256GCM/v1".utf8)
+          let bytes = try AES.GCM.seal(script, using: secret, authenticating: aad).combined!
+          let file = "QTENC1." + bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+              .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+          let salt = Data(SHA256.hash(data: Data(file.utf8)))
+          let hash = salt.map { String(format: "%02x", $0) }.joined()
+          let info = "QuietMusic/official/device/v1\nquietmusic.qq\n42\n" + hash
+          let local = try vault.perform("begin", hash, info, "", "")
+          let pub = try P256.KeyAgreement.PublicKey(x963Representation: Data(base64Encoded: local)!)
+          let temp = P256.KeyAgreement.PrivateKey()
+          let shared = try temp.sharedSecretFromKeyAgreement(with: pub)
+          let key = shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt, sharedInfo: Data(info.utf8), outputByteCount: 32)
+          let blob = try AES.GCM.seal(secret.withUnsafeBytes { Data($0) }, using: key, authenticating: Data(info.utf8)).combined!
+          let response = [local, temp.publicKey.x963Representation.base64EncodedString(), blob.base64EncodedString()].joined(separator: ".")
+          let opened = try vault.perform("open", hash, info, response, file)
+          let preview = try vault.perform("preview", hash, info, "", file)
+          precondition(opened == "测试脚本" && preview == opened)
+          precondition((try? vault.perform("open", hash, info, response, file)) == nil)
+          SWIFT
+          xcrun swiftc "$src" "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/exchange" 2>&1 | tee "$RUNNER_TEMP/interop.log" || {
+            grep -i 'error:' "$RUNNER_TEMP/interop.log" | head -8 | sed 's/^/::error::/'
+            exit 1
+          }
+          "$RUNNER_TEMP/exchange"

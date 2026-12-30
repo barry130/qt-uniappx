@@ -643,13 +643,17 @@ function encryptedOffer(d, platform, version, faulty = false) {
   const hash = createHash('sha256').update(text).digest('hex');
   const info = ['QuietMusic/official/device/v1',entry.id,version,hash].join('\n');
   d.issued.set(hash, {key:Buffer.from(code.slice(4),'base64url'),info});
-  return {...entry, sha256:hash, size:text.length, seal:'QTENC1'};
+  return {...entry, sha256:hash, size:text.length, seal:'QTENC1', grantVersion:1};
 }
 {
   const d = diskFixture();
   await d.install(1);
   const encrypted = encryptedOffer(d, 'wyy', 2);
   const directory = {schema:4,hostApiVersion:2,plugins:[encrypted]};
+  d.setCatalog({...directory, plugins:[{...encrypted, grantVersion:undefined}]});
+  const [manual] = await d.catalog.discoverPlugins(true);
+  assert.notEqual(manual.managed, true);
+  await assert.rejects(d.catalog.previewPlugin(d.downloads.get(manual.url), manual), /解锁码/);
   d.setCatalog(directory);
   const [offer] = await d.catalog.discoverPlugins(true);
   const text = d.downloads.get(offer.url);

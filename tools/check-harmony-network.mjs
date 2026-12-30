@@ -162,6 +162,7 @@ function environment() {
   context.getCurrentVersionCode = () => 42;
   context.currentPlatform = () => 1106;
   context.versionRevoked = () => false;
+  context.pluginState = () => ({ plugins: [] });
   env.update = vm.runInContext(updateCode + '\n({ discoverPlugins, downloadPlugin });', context);
   const statContext = vm.createContext({
     UTSJSONObject, uni, JSON,
@@ -447,6 +448,7 @@ await check('official plugin catalog uses the common client and validates the pl
     assert.equal(request.url, gateway + 'app/source/plugins');
     assert.equal(request.data.get('platform'), 1106);
     assert.equal(request.data.get('hostApiVersion'), 2);
+    assert.equal(request.data.get('grantVersion'), 1);
     assert.equal(request.data.get('appVersionCode'), 42);
     assert.equal(request.header.get('X-App-Ut'), 'app-harmony');
     env.assertText();

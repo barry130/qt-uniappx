@@ -104,10 +104,10 @@ object QtPluginVault {
     fun perform(app: Context, action: String, hash: String, info: String, value: String, file: String): String {
         require(hash.matches(Regex("[0-9a-f]{64}")))
         val now = android.os.SystemClock.elapsedRealtime()
-        while (exchanges.isNotEmpty() && (exchanges.size >= 16 || now - exchanges.values.first().first >= TTL)) {
+        while (exchanges.isNotEmpty() && ((action == "begin" && exchanges.size >= 16) || now - exchanges.values.first().first >= TTL)) {
             exchanges.remove(exchanges.keys.first())
         }
-        while (pending.isNotEmpty() && (pending.size > 16 || now - pending.values.first().first >= TTL)) {
+        while (pending.isNotEmpty() && (now - pending.values.first().first >= TTL)) {
             pending.remove(pending.keys.first())?.second?.fill(0)
         }
         val prefs = app.getSharedPreferences(ALIAS, Context.MODE_PRIVATE)
@@ -119,6 +119,7 @@ object QtPluginVault {
                 try {
                     val clear = open(file, key)
                     pending.remove(hash)?.second?.fill(0)
+                    if (pending.size >= 16) pending.remove(pending.keys.first())?.second?.fill(0)
                     pending[hash] = now to key.copyOf()
                     clear
                 } finally { key.fill(0) }
