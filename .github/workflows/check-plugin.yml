@@ -6,6 +6,10 @@ permissions:
   contents: read
 jobs:
   validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [mobile, tv, types]
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
@@ -20,7 +24,7 @@ jobs:
         with:
           node-version: '26.15.1'
           package-manager-cache: false
-      - name: Check 1
+      - name: Install locked dependencies
         if: ${{ !cancelled() }}
         shell: bash
         run: |
@@ -32,8 +36,8 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y -qq ffmpeg
           ) 2>&1 | tee "$RUNNER_TEMP/step-1.log"
-      - name: Check 2
-        if: ${{ !cancelled() }}
+      - name: Script and template scan
+        if: ${{ !cancelled() && matrix.group == 'types' }}
         shell: bash
         run: |
           set -o pipefail
@@ -74,8 +78,8 @@ jobs:
             if(errors)process.exitCode=1;
           JS
           ) 2>&1 | tee "$RUNNER_TEMP/step-2.log"
-      - name: Check 3
-        if: ${{ !cancelled() }}
+      - name: Mobile regression
+        if: ${{ !cancelled() && matrix.group == 'mobile' }}
         shell: bash
         run: |
           set -o pipefail
@@ -111,14 +115,14 @@ jobs:
              const at = (proc.stderr||"").match(/\/(?:tools|scripts|services)\/[^\s]+?:\d+:\d+/)?.[0]||""
              const more=lines.filter(l=>l!==message&&!/^PASS|^✓|^triggerUncaughtException|^generatedMessage|^throw|^\s*code:/.test(l)&&!/^import |^throw |^\s*assert|^\s*const |^actual|^expected|^\w+Error/.test(l)).slice(0,2)
              if(args[0].includes("integrity")||args[0].includes("playback-source")||args[0].includes("tv-primary")) console.log(lines.slice(-18).filter(l=>l.length<130).join("\n").slice(-540))
-             console.log("FAIL",args.find(a=>a.includes(".mjs")),at,message.slice(0,195),more.join(" ").slice(0,170))
+             console.log("::error::FAIL",proc.signal||proc.status,args.find(a=>a.includes(".mjs")),at,message.slice(0,195),more.join(" ").slice(0,170))
             }
             console.log('Mobile checks',commands.size,'failed',failed)
             if(failed)process.exitCode=1;
           JS
           ) 2>&1 | tee "$RUNNER_TEMP/step-3.log"
-      - name: Check 4
-        if: ${{ !cancelled() }}
+      - name: Supplemental types
+        if: ${{ !cancelled() && matrix.group == 'types' }}
         shell: bash
         run: |
           set -o pipefail
@@ -163,15 +167,15 @@ jobs:
                if(![2304,2552,2339,2305,2554,2345,2416,2451,1005,2322,2355,2367,2393,2300,2308].includes(d.code))continue
                if(/Cannot find name '(uni|UTS[A-Za-z]*|Uni[A-Z][A-Za-z]*|define[A-Za-z]+|withDefaults|plus|[A-Za-z]*Event|Android[A-Za-z]*)'/.test(msg))continue
                const line=ts.getLineAndCharacterOfPosition(source,d.start).line+1
-               if(findings++<85)console.log('TYPE',file,line,d.code,msg.slice(0,133))
+               if(findings++<30)console.log('::error::TYPE',file,line,d.code,msg.slice(0,133))
              }
             }
             console.log('Supplemental type findings',findings)
             if(findings) process.exitCode = 1
           JS
           ) 2>&1 | tee "$RUNNER_TEMP/step-4.log"
-      - name: Check 5
-        if: ${{ !cancelled() }}
+      - name: TV regression
+        if: ${{ !cancelled() && matrix.group == 'tv' }}
         shell: bash
         run: |
           set -o pipefail
@@ -189,8 +193,9 @@ jobs:
               }
             }
             expand("check:tv")
+            const priority = cmd => /check-tv-(?:secondary|primary)\.mjs/.test(cmd) ? 0 : 1
             let failed=0
-            for(const command of commands){
+            for(const command of [...commands].sort((a,b)=>priority(a)-priority(b))){
              const [bin,...args]=command.split(/\s+/);
              if(bin!=="node"||args.some(x=>/[|;&]/.test(x)))throw Error(command)
              const proc=spawnSync(process.execPath,args,{encoding:"utf8",timeout:180000});
@@ -204,14 +209,14 @@ jobs:
              const at = (proc.stderr||"").match(/\/(?:tools|scripts|services)\/[^\s]+?:\d+:\d+/)?.[0]||""
              const more=lines.filter(l=>l!==message&&!/^PASS|^✓|^triggerUncaughtException|^generatedMessage|^throw|^\s*code:/.test(l)&&!/^import |^throw |^\s*assert|^\s*const |^actual|^expected|^\w+Error/.test(l)).slice(0,2)
              console.log(lines.slice(-18).filter(l=>l.length<130).join("\n").slice(-540))
-             console.log("FAIL",args.find(a=>a.includes(".mjs")),at,message.slice(0,195),more.join(" ").slice(0,170))
+             console.log("::error::FAIL",proc.signal||proc.status,args.find(a=>a.includes(".mjs")),at,message.slice(0,195),more.join(" ").slice(0,170))
             }
             console.log('TV checks',commands.size,'failed',failed)
             if(failed)process.exitCode=1;
           JS
           ) 2>&1 | tee "$RUNNER_TEMP/step-5.log"
-      - name: Check 6
-        if: ${{ !cancelled() }}
+      - name: Check CLI syntax
+        if: ${{ !cancelled() && matrix.group == 'types' }}
         shell: bash
         run: |
           set -o pipefail
@@ -225,9 +230,9 @@ jobs:
           ) 2>&1 | tee "$RUNNER_TEMP/step-6.log"
       - name: Summarize checks
         if: always()
+        shell: bash
         run: |
           for log in "$RUNNER_TEMP"/step-*.log; do
-            grep -E '^(Scripts |Mobile checks|TV checks|FAIL |PASS tools/|TYPE |Supplemental type findings|.*type errors|TypeScript|[0-9]+ diagnostics)' "$log" | cut -c1-320 | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
-            grep -E '^(Scripts |Mobile checks|TV checks|FAIL |TYPE |Supplemental type findings|.*type errors|TypeScript|[0-9]+ diagnostics)' "$log" | cut -c1-300 | sed 's/^/::notice::/' || true
-            tail -n 3 "$log" | cut -c1-260 | sed 's/^/::notice::/'
+            grep -E '^(Scripts |Mobile checks|TV checks|PASS tools/|Supplemental type findings)' "$log" | cut -c1-220 | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E '^(Scripts |Mobile checks|TV checks|Supplemental type findings)' "$log" | cut -c1-220 | sed 's/^/::notice::/' || true
           done

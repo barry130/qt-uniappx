@@ -201,7 +201,7 @@ export async function markSourceAccountExpired(source: string, account: SourceAu
   try {
     writeEntries(entries);
   } catch (_) {
-    // 存储暂不可写时，仍撤销两面的凭据，下一次账号写入会一并保存过期标志。
+    // 静默：写入失败仍撤销两面的凭据，过期标志留在内存，下次写入账号时一并保存。
   }
   await applySourceAuthForSource(source);
 }

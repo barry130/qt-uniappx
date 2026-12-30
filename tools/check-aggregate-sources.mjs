@@ -54,7 +54,7 @@ export async function runAggregateChecks() {
     const ranking = actual('services/aggregate-ranking.ts', ['searchRecording'], {});
     const { aggregateSongKey, mergeAggregateSongs } = actual('services/aggregate-merge.ts',
       ['aggregateSongKey', 'mergeAggregateSongs'], ranking);
-    const studio = { id: 'a', name: '晴天', singer: '周杰伦', platform: 'wyy', album: '叶惠美', interval: 230 };
+    const studio = { id: 'a', name: '晴天', singer: '周杰伦', platform: 'wyy', album: '叶惠美', picUrl: '', duration: 230 };
     const live = { ...studio, id: 'b', version: 'Live' };
     const alternate = { ...studio, id: 'c', name: '晴天（演唱会版）' };
     assert.equal(aggregateSongKey(live), aggregateSongKey(alternate));
