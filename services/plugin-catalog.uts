@@ -1,17 +1,18 @@
-import { apiRequest, downloadExternalFile, parseJsonToUtso } from "@/services/http";
+import { apiRequest, downloadExternalFile, parseJsonToUtso, resolveUrl } from "@/services/http";
 import { getCurrentVersionCode } from "@/services/app-version";
 import { ensureDataEngine, importPluginPayload, invokeSource, lastEngineError, validatePluginConfig } from "@/services/source-engine";
 import { addFirstPlugin, collectUnusedPlugins, commitPluginFiles, commitPlugins, copyPluginState, currentPlatform,
   ensureLocalStateRestored, externalScript, forgetUnusedSessions, markLegacyHandled, pendingLegacyPlatforms,
   fingerprint, inspectPlugin, MAX_PLUGIN_BYTES, pluginProblem, pluginRevision, pluginSlot, pluginState, PLUGINS_CHANGED_EVENT,
-  pluginLocked, readArtifact, readTextFileAt, readVerified, removeFileAt, sealedPlugin, versionRevoked, pluginRevoked } from "@/services/plugin-files";
+  officialVault, restoreOfficialFile, pluginLocked, readArtifact, readTextFileAt, readVerified, removeFileAt,
+  sealedPlugin, versionRevoked, pluginRevoked } from "@/services/plugin-files";
 import type { CheckedPlugin, PluginState, PluginVersion } from "@/services/plugin-files";
 import { logWarn } from "@/services/logger";
 
 export type PluginOffer = {
   id: string; name: string; platform: string; code: number; version: string;
   size: number; sha256: string; url: string; permissions: string[]; notes: string;
-  format: string; official: boolean; subscription?: boolean;
+  format: string; official: boolean; subscription?: boolean; managed?: boolean;
 };
 export type PluginPreview = { file: CheckedPlugin; revision: number; expires: number; recoveryUrl: string };
 export const PLUGIN_BADGE_EVENT = "qt-plugin-update-badge";
@@ -133,6 +134,7 @@ function parseCatalog(data: UTSJSONObject, official: boolean): PluginOffer[] {
         typeof notes == "string" ? notes as string : "",
       format: row.getString("format") ?? "", official
     };
+    if (official && row.getString("seal") == "QTENC1") offer.managed = true;
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(offer.platform) || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,79}$/.test(offer.id)
         || !["script", "http", "lx", "musicfree"].includes(offer.format) || !Number.isSafeInteger(offer.size)
         || (offer.format != "script" && (permissions.length != 1 || permissions[0] != "network"))
@@ -152,6 +154,7 @@ async function fetchOfficial(): Promise<UTSJSONObject> {
   const query = new UTSJSONObject();
   query.set("platform", currentPlatform());
   query.set("hostApiVersion", 2);
+  query.set("grantVersion", 1);
   const version = getCurrentVersionCode();
   if (version > 0) query.set("appVersionCode", version);
   return await apiRequest("app/source/plugins", query);
@@ -176,7 +179,10 @@ async function rememberRevocations(data: UTSJSONObject): Promise<void> {
     next.revokedVersions.set(id, saved);
   }
   if (!changed) return;
+  const old = pluginState();
   await commitPlugins(next, null);
+  forgetUnusedSessions();
+  await cleanOfficialGrants(old);
   uni.$emit(PLUGINS_CHANGED_EVENT, pluginRevision());
   if (!(await ensureDataEngine())) logWarn("PluginCatalog", "撤销记录已保存，等待引擎重新就绪");
 }
@@ -186,6 +192,7 @@ async function officialCatalog(): Promise<PluginOffer[]> {
   const entries = parseCatalog(data, true);
   await serialized(async () => { await rememberRevocations(data); });
   catalog = entries.filter(item => !versionRevoked(item.id, item.code));
+  await recoverGrants(catalog);
   lastCheck = Date.now();
   uni.$emit(PLUGIN_BADGE_EVENT);
   return catalog;
@@ -217,7 +224,11 @@ export function legacyMigrationRunning(): boolean { return migration != null; }
 async function migrationFile(offer: PluginOffer): Promise<PluginPreview | null> {
   try {
     const text = await downloadPlugin(offer.url);
-    return await previewPlugin(text, offer);
+    const preview = await previewPlugin(text, offer);
+    if (preview.file.version.managed === true) {
+      preview.file = await verifiedPreview(preview.file, "");
+    }
+    return preview;
   } catch (_) {
     logWarn("PluginCatalog", "平台插件稍后重试：" + offer.platform);
     return null;
@@ -343,6 +354,91 @@ function checkVersion(file: CheckedPlugin, recovery: boolean): void {
   }
 }
 
+function grantedHashes(snapshot: PluginState): string[] {
+  const hashes: string[] = [];
+  for (const slot of snapshot.plugins) {
+    for (const version of [slot.active, slot.previous]) {
+      if (version == null || version.managed !== true || version.paused === true) continue;
+      const id = version.manifest.getString("id") ?? "";
+      const revoked = snapshot.revokedVersions.get(id) as number[] | null;
+      if (revoked == null || !revoked.includes(version.manifest.getNumber("versionCode") ?? 0)) hashes.push(version.sha256);
+    }
+  }
+  return hashes;
+}
+
+async function cleanOfficialGrants(old: PluginState): Promise<void> {
+  const keep = grantedHashes(pluginState());
+  for (const hash of grantedHashes(old)) {
+    if (keep.includes(hash)) continue;
+    try { await officialVault("remove", hash); }
+    catch (_) { logWarn("PluginCatalog", "旧插件授权未能从系统安全存储移除"); }
+  }
+}
+
+// Only UTS and the native system vault see this exchange. Neither reusable
+// unlock codes nor the issuer's private envelope are included in it.
+async function authorizedFile(text: string, id: string, code: number, hash: string, size: number): Promise<CheckedPlugin> {
+  const path = "app/source/authorize";
+  if (!/^quietmusic\.[a-z][a-z0-9_-]{0,31}$/.test(id) || !Number.isSafeInteger(code) || code <= 0 ||
+      !sealedPlugin(text) || text.length > MAX_PLUGIN_BYTES || !/^[a-f0-9]{64}$/.test(hash) ||
+      await fingerprint(text) != hash + ":" + size.toString()) throw new Error("官方插件与目录摘要不一致");
+  if (!resolveUrl(path).startsWith("https://")) throw new Error("官方插件授权需要 HTTPS 服务");
+  const info = "QuietMusic/official/device/v1\n" + id + "\n" + code.toString() + "\n" + hash;
+  const pub = await officialVault("begin", hash);
+  const data = new UTSJSONObject();
+  data.set("pluginId", id);
+  data.set("sourceVersionCode", code);
+  data.set("platform", currentPlatform());
+  data.set("hostApiVersion", 2);
+  data.set("appVersionCode", Math.max(0, getCurrentVersionCode()));
+  data.set("sha256", hash);
+  data.set("publicKey", pub);
+  const answer = await apiRequest(path, data, "POST");
+  const peer = answer.getString("publicKey") ?? "";
+  const body = answer.getString("wrapped") ?? "";
+  if (!/^[A-Za-z0-9+/]{87}=$/.test(peer) || !/^[A-Za-z0-9+/]{80}$/.test(body)) throw new Error("官方插件授权无效");
+  const opened = await officialVault("open", hash, info, pub + "." + peer + "." + body, text);
+  const file = await inspectPlugin(text, opened);
+  const meta = file.version.manifest;
+  if (meta.getString("format") != "script" || meta.getString("id") != id ||
+      meta.getNumber("versionCode") != code) throw new Error("授权与官方签名不匹配");
+  file.version.managed = true;
+  file.saveGrant = true;
+  return file;
+}
+
+async function verifiedPreview(preview: CheckedPlugin, code: string): Promise<CheckedPlugin> {
+  const v = preview.version;
+  if (v.managed !== true) return await checkedArtifact(preview.text, code);
+  const clear = await officialVault("preview", v.sha256, "", "", preview.text);
+  const checked = await inspectPlugin(preview.text, clear);
+  if (checked.version.manifest.getString("format") != "script" || !sameArtifact(v, checked.version)) {
+    throw new Error("官方插件预览已变化");
+  }
+  checked.version.managed = true;
+  checked.saveGrant = true;
+  return checked;
+}
+
+export function needsOfficialGrant(): boolean {
+  return pluginState().plugins.some(row => row.enabled && row.active.managed === true &&
+    row.active.paused !== true && pluginLocked(row.active) &&
+    !pluginRevoked(row.active.manifest.getString("id") ?? ""));
+}
+
+async function recoverGrants(offers: PluginOffer[]): Promise<void> {
+  if (!needsOfficialGrant()) return;
+  for (const offer of offers) {
+    if (!offer.official || offer.managed !== true) continue;
+    const slot = pluginSlot(offer.id);
+    if (slot == null || !slot.enabled || slot.active.managed !== true || slot.active.paused === true ||
+        slot.active.sha256 != offer.sha256 || !pluginLocked(slot.active)) continue;
+    try { await unlockPlugin(offer.id, "", pluginRevision()); }
+    catch (_) { logWarn("PluginCatalog", "等待重新获取官方插件授权：" + offer.platform); }
+  }
+}
+
 async function checkedArtifact(text: string, code: string): Promise<CheckedPlugin> {
   if (!text || text.length > MAX_PLUGIN_BYTES) throw new Error("请选择不超过 4 MiB 的插件");
   const sealed = sealedPlugin(text);
@@ -370,7 +466,9 @@ export async function previewPlugin(text: string, offer: PluginOffer | null = nu
     }
     if (!externalScript(text) && !sealedPlugin(text)) throw new Error("订阅条目必须指向 MusicFree 脚本");
   }
-  const file = await checkedArtifact(text, code);
+  const file = offer != null && offer.official && offer.managed === true && offer.format == "script"
+    ? await authorizedFile(text, offer.id, offer.code, offer.sha256, offer.size)
+    : await checkedArtifact(text, code);
   file.opened = "";
   const v = file.version;
   const meta = v.manifest;
@@ -425,6 +523,12 @@ async function publishBatch(next: PluginState, files: CheckedPlugin[], checkIds:
       }
     }
     for (const version of checked) report(version, true);
+    for (const file of files) {
+      if (file.saveGrant !== true || file.version.managed !== true) continue;
+      try { await officialVault("save", file.version.sha256); }
+      catch (_) { logWarn("PluginCatalog", "系统安全存储不可用，重启后需联网恢复授权"); }
+    }
+    await cleanOfficialGrants(old);
   } catch (e) {
     old.revision = pluginRevision();
     try { await commitPlugins(old, null); }
@@ -447,7 +551,7 @@ async function publish(next: PluginState, file: CheckedPlugin | null, checkId: s
 export function installPlugin(preview: PluginPreview, code: string = ""): Promise<void> {
   return serialized(async () => {
     if (preview.revision != pluginRevision() || Date.now() > preview.expires) throw new Error("插件已变化，请重新预览");
-    const file = await checkedArtifact(preview.file.text, code);
+    const file = await verifiedPreview(preview.file, code);
     if (!sameArtifact(preview.file.version, file.version)) throw new Error("安装预览已失效");
     const id = file.version.manifest.getString("id") ?? "";
     const recovery = pluginRevoked(id);
@@ -492,7 +596,16 @@ export function unlockPlugin(id: string, code: string, expected: number): Promis
       throw new Error("插件已变化，请重新解锁");
     }
     if (pluginRevoked(id)) throw new Error("请先从官方目录恢复已撤销的插件");
-    const file = await checkedArtifact(await readArtifact(slot.active), code);
+    const active = slot.active;
+    let file: CheckedPlugin;
+    if (active.managed === true && !code) {
+      let saved: CheckedPlugin | null = null;
+      try { saved = await restoreOfficialFile(active); } catch (_) { saved = null; }
+      file = saved != null ? saved : await authorizedFile(await readArtifact(active), id,
+        active.manifest.getNumber("versionCode") ?? 0, active.sha256, active.size);
+    } else {
+      file = await checkedArtifact(await readArtifact(active), code);
+    }
     if (!sameArtifact(slot.active, file.version)) throw new Error("插件身份不匹配，请重新安装");
     const meta = file.version.manifest;
     await validatePluginConfig(meta, platformRoutes(meta.getString("platform") ?? ""));
@@ -510,6 +623,7 @@ export function changePlugin(id: string, action: string, expected: number): Prom
     if ((action == "enable" || action == "rollback") && pluginRevoked(id)) throw new Error("请从官方目录恢复已撤销的插件");
     if (action == "lock") {
       if (!slot.active.encrypted) throw new Error("插件未加密");
+      if (slot.active.managed === true) slot.active.paused = true;
       await publishBatch(next, [], [], slot.active.sha256);
       return;
     }
@@ -517,6 +631,7 @@ export function changePlugin(id: string, action: string, expected: number): Prom
       const previous = slot.previous;
       if (previous == null || previous.manifest.getString("id") != id ||
           previous.manifest.getString("platform") != slot.active.manifest.getString("platform")) throw new Error("没有可用的上一版");
+      if (versionRevoked(id, previous.manifest.getNumber("versionCode") ?? 0)) throw new Error("上一版已撤销");
       if (previous.encrypted) await readArtifact(previous);
       else await readVerified(previous);
       slot.previous = slot.active;
@@ -528,7 +643,13 @@ export function changePlugin(id: string, action: string, expected: number): Prom
       next.plugins = next.plugins.filter(item => item.active.manifest.getString("id") != id);
       markLegacyHandled(next, slot.active.manifest.getString("platform") ?? "");
     } else throw new Error("未知插件操作");
-    await publish(next, null, slot.enabled && (action == "enable" || action == "rollback") ? id : "");
+    const activating = slot.enabled && (action == "enable" || action == "rollback");
+    let restored: CheckedPlugin | null = null;
+    if (activating && slot.active.managed === true && slot.active.paused !== true) {
+      try { restored = await restoreOfficialFile(slot.active); } catch (_) { restored = null; }
+      if (restored == null) throw new Error("此版本缺少离线授权，请从官方目录重新安装");
+    }
+    await publish(next, restored, activating ? id : "");
   });
 }
 

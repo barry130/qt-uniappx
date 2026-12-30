@@ -81,6 +81,7 @@
 import { BuilderNode, ComponentContent, FrameNode, OverlayManager, UIContext } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+export { pluginVaultNative } from './PluginVault';
 import { util as verifyUtil } from '@kit.ArkTS';
 // ⚠️ `.ets` 里 `UTSHarmony` **不是全局**（只有 `.uts` 才由编译器注入 import），
 // 必须自己从运行时包导入。本文件只用到 `getWindowStage()`：它的 d.ets 返回

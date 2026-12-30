@@ -2,6 +2,7 @@
 // #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
 import {
   pluginDigest,
+  pluginVault,
   dataDir as nativeDataDir,
   readTextFile as nativeReadTextFile,
   writeTextFile as nativeWriteTextFile,
@@ -201,6 +202,8 @@ export function removeFileAt(path: string): Promise<boolean> {
 export type PluginVersion = {
   manifest: UTSJSONObject;
   encrypted: boolean;
+  managed?: boolean;
+  paused?: boolean;
   sha256: string;
   size: number;
 };
@@ -220,7 +223,7 @@ export type PluginState = {
   revokedVersions: UTSJSONObject;
 };
 // text is always the original artifact. opened is used only in this process.
-export type CheckedPlugin = { version: PluginVersion; text: string; opened: string };
+export type CheckedPlugin = { version: PluginVersion; text: string; opened: string; saveGrant?: boolean };
 const openedFiles = new Map<string, string>();
 
 export function pluginLocked(version: PluginVersion): boolean {
@@ -230,7 +233,9 @@ export function pluginLocked(version: PluginVersion): boolean {
 export function forgetUnusedSessions(): void {
   const keep: string[] = [];
   for (const slot of state.plugins) {
-    if (slot.enabled && slot.active.encrypted) keep.push(slot.active.sha256);
+    if (slot.enabled && slot.active.encrypted && !pluginRevoked(slot.active.manifest.getString("id") ?? "")) {
+      keep.push(slot.active.sha256);
+    }
   }
   const remove: string[] = [];
   openedFiles.forEach((_source: string, digest: string) => { if (!keep.includes(digest)) remove.push(digest); });
@@ -406,7 +411,12 @@ function versionFrom(o: UTSJSONObject): PluginVersion {
   objectPath(hash);
   const manifest = o.get("manifest") as UTSJSONObject | null;
   if (manifest == null || !manifest.getString("platform") || !manifest.getString("id")) throw new Error("本地插件记录损坏");
-  return { manifest, sha256: hash, size: o.getNumber("size") ?? 0, encrypted: o.get("encrypted") === true };
+  const version: PluginVersion = { manifest, sha256: hash, size: o.getNumber("size") ?? 0, encrypted: o.get("encrypted") === true };
+  if (o.get("managed") === true && version.encrypted && manifest.getString("format") == "script") {
+    version.managed = true;
+    if (o.get("paused") === true) version.paused = true;
+  }
+  return version;
 }
 
 function parseState(raw: string): PluginState {
@@ -478,6 +488,19 @@ async function restore(): Promise<PluginState> {
     try { legacy = await previousInstallation(); }
     catch (_) { legacy = null; }
   }
+  // Native vault access requires no network or script engine. Finish restoring
+  // before the first engine boot observes the installed plugin list.
+  for (const slot of state.plugins) {
+    const active = slot.active;
+    if (!slot.enabled || active.managed !== true || active.paused === true ||
+        pluginRevoked(active.manifest.getString("id") ?? "")) continue;
+    try {
+      const verified = await restoreOfficialFile(active);
+      if (verified != null) openedFiles.set(active.sha256, verified.opened);
+    } catch (_) {
+      // The next authorized directory refresh can repair missing local credentials.
+    }
+  }
   restored = true;
   return state;
 }
@@ -506,6 +529,43 @@ export function fingerprint(text: string): Promise<string> {
     // #endif
     // #endif
   });
+}
+
+// The only data returned to UTS are a one-use public key, a verified
+// operation status or the script to be signature-checked. No key string.
+export function officialVault(action: string, hash: string, info: string = "", value: string = "", file: string = ""): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    // #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+    pluginVault(action, hash, info, value, file, (result) => {
+      if (result.ok) resolve(result.value);
+      else reject(new Error(result.error));
+    });
+    // #endif
+    // #ifndef APP-ANDROID
+    // #ifndef APP-IOS
+    // #ifndef APP-HARMONY
+    reject(new Error("当前系统不支持插件安全存储"));
+    // #endif
+    // #endif
+    // #endif
+  });
+}
+
+export async function restoreOfficialFile(version: PluginVersion): Promise<CheckedPlugin | null> {
+  if (version.managed !== true || version.paused === true || !version.encrypted ||
+      version.manifest.getString("format") != "script" || versionRevoked(version.manifest.getString("id") ?? "",
+      version.manifest.getNumber("versionCode") ?? 0)) return null;
+  const text = await readArtifact(version);
+  const opened = await officialVault("restore", version.sha256, "", "", text);
+  if (!opened) return null;
+  const file = await inspectPlugin(text, opened);
+  if (file.version.manifest.getString("format") != "script" ||
+      ["id", "platform", "versionCode", "versionName", "permissions"].some(field =>
+        JSON.stringify(version.manifest.get(field)) != JSON.stringify(file.version.manifest.get(field)))) {
+    throw new Error("官方插件授权与文件不一致");
+  }
+  file.version.managed = true;
+  return file;
 }
 
 export function sealedPlugin(text: string): boolean { return text.startsWith("QTENC1."); }

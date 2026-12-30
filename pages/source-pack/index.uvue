@@ -369,9 +369,18 @@ function clearKey(): void {
   lockedRevision = -1;
 }
 function onCodeInput(event: InputEvent): void { unlockCode.value = event.detail.value; keyError.value = ""; }
-function requestUnlock(row: Installed): void {
+async function requestUnlock(row: Installed): Promise<void> {
   if (busy.value) return;
   clearKey();
+  if (pluginSlot(row.id)?.active.managed === true) {
+    busy.value = true;
+    try {
+      await unlockPlugin(row.id, "", pluginRevision());
+      toast("已恢复官方插件授权");
+    } catch (e) { toast(clean(e)); }
+    finally { busy.value = false; refreshState(); }
+    return;
+  }
   lockedId = row.id;
   lockedRevision = pluginRevision();
   keyTitle.value = "解锁 " + row.name;
@@ -425,7 +434,7 @@ async function review(url: string, offer: PluginOffer | null, content: string, c
         return;
       }
     }
-    if (sealedPlugin(file) && !code) {
+    if (sealedPlugin(file) && !code && !(offer?.official === true && offer.managed === true && offer.format == "script")) {
       clearKey();
       lockedFile = file;
       lockedOffer = offer;
@@ -447,7 +456,8 @@ async function review(url: string, offer: PluginOffer | null, content: string, c
     reviewDetails.value = [
       result.recoveryUrl ? "当前版本已撤销，将恢复为官方指定版本，并沿用之前的启用状态。" : "",
       format == "script" ? "官方签名已验证" : pluginKind(format) + " · 第三方插件，仅匿名请求",
-      version.encrypted ? "加密保存，重启后需要重新解锁" : "",
+      version.managed === true ? "官方加密插件，授权保存在本机系统安全存储" :
+        version.encrypted ? "加密保存，重启后需要重新解锁" : "",
       format == "lx" ? "请先安装对应平台，在“线路与数据”中调整优先级。支持 " + lineTargets(meta) :
         "平台 " + platform + " · " + routeObjects(meta, "lines").length.toString() + " 条线路",
       format == "lx" || format == "musicfree" ? "脚本在隔离环境运行，可向公网请求数据。请确认信任作者。" : "",

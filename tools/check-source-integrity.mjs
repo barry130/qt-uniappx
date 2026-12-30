@@ -1,6 +1,6 @@
 /** Actual-source regressions for platform plugin commit/rollback, source-account CAS and
  * login navigation. All storage, network and native boundaries are in memory. */
-import { createCipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { pluginFixture } from './plugin-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -57,14 +57,52 @@ function diskFixture() {
   const signed = new Set(), reports = [], requested = [];
   const requests = [], downloads = new Map();
   let catalogData;
-  const http = { parseJsonToUtso: parseUtso, downloadExternalFile({url, success, fail}) {
+  const pendingGrants = new Map(), grants = new Map(), issued = new Map(), authorizationRequests = [];
+  native.pluginVault = (action, hash, info, value, file, cb) => {
+    const ok = value => cb({ok:true, value});
+    try {
+      if (action === 'begin') return ok('fixturePublicKey');
+      if (action === 'save') {
+        assert.ok(pendingGrants.has(hash));
+        grants.set(hash, pendingGrants.get(hash)); pendingGrants.delete(hash);
+        return ok('ok');
+      }
+      if (action === 'remove') { grants.delete(hash); pendingGrants.delete(hash); return ok('ok'); }
+      if (action === 'open') {
+        assert.equal(info, issued.get(hash).info);
+        assert.equal(value, 'fixturePublicKey.' + 'A'.repeat(87) + '=.' + 'B'.repeat(80));
+        pendingGrants.set(hash, issued.get(hash).key);
+      }
+      const key = (action === 'restore' ? grants : pendingGrants).get(hash);
+      if (!key) return ok('');
+      const bytes = Buffer.from(file.slice(7), 'base64url');
+      const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0,12));
+      decipher.setAAD(Buffer.from('QuietMusic/qtplugin/A256GCM/v1'));
+      decipher.setAuthTag(bytes.subarray(-16));
+      return ok(Buffer.concat([decipher.update(bytes.subarray(12,-16)), decipher.final()]).toString());
+    } catch (e) { cb({ok:false,error:e.message}); }
+  };
+  const http = { parseJsonToUtso: parseUtso, resolveUrl: p => 'https://api.example.org/' + p, downloadExternalFile({url, success, fail}) {
     requests.push(url);
     if (!downloads.has(url)) return fail();
     const tempFilePath = '/app/tmp/' + requests.length;
     files.set(tempFilePath, downloads.get(url));
     success({statusCode:200, tempFilePath});
-  }, apiRequest: async (path, data) => {
-    if (path === 'app/source/plugins') return parseUtso(JSON.stringify(catalogData));
+  }, apiRequest: async (path, data, method) => {
+    if (path === 'app/source/plugins') {
+      assert.equal(data.grantVersion, 1);
+      return parseUtso(JSON.stringify(catalogData));
+    }
+    if (path === 'app/source/authorize') {
+      authorizationRequests.push(data);
+      assert.equal(method, 'POST');
+      assert.equal(data.publicKey,'fixturePublicKey');
+      assert.equal(data.appVersionCode,312);
+      assert.equal(data.platform,1101);
+      assert.equal(data.hostApiVersion,2);
+      if (!issued.has(data.sha256)) throw Error('not eligible');
+      return parseUtso(JSON.stringify({publicKey:'A'.repeat(87) + '=',wrapped:'B'.repeat(80)}));
+    }
     reports.push({ path, data });
   } };
   const modules = { '@/uni_modules/qt-js-engine': native, '@/services/logger': quiet, '@/services/http': http,
@@ -111,6 +149,7 @@ function diskFixture() {
   const change = action => catalog.changePlugin('quietmusic.wyy', action, store.pluginRevision());
   const code = () => store.pluginSlot('wyy')?.active.manifest.versionCode;
   return { files, open, store, reports, requested, requests, downloads, text, engine, catalog, routes, install, change, code,
+    grants, issued, authorizationRequests,
     setCatalog: body => { catalogData = body; },
     failWrite: p => { failWrite = p; }, failRename: p => { failRename = p; } };
 }
@@ -595,6 +634,81 @@ function seal(source) {
   const fake = seal(d.text(1) + 'changed');
   await assert.rejects(d.catalog.previewPlugin(fake.text, null, fake.code), /not signed/);
   pass('protected HTTP templates stay out of state and encrypted official plugins still require a valid signature');
+}
+function encryptedOffer(d, platform, version, faulty = false) {
+  const entry = legacyOffer(d, platform, version, faulty);
+  const clear = d.downloads.get(entry.url);
+  const {text, code} = seal(clear);
+  d.downloads.set(entry.url, text);
+  const hash = createHash('sha256').update(text).digest('hex');
+  const info = ['QuietMusic/official/device/v1',entry.id,version,hash].join('\n');
+  d.issued.set(hash, {key:Buffer.from(code.slice(4),'base64url'),info});
+  return {...entry, sha256:hash, size:text.length, seal:'QTENC1'};
+}
+{
+  const d = diskFixture();
+  await d.install(1);
+  const encrypted = encryptedOffer(d, 'wyy', 2);
+  const directory = {schema:4,hostApiVersion:2,plugins:[encrypted]};
+  d.setCatalog(directory);
+  const [offer] = await d.catalog.discoverPlugins(true);
+  const text = d.downloads.get(offer.url);
+  await assert.rejects(d.catalog.previewPlugin(text, {...offer,official:false}), /解锁码/);
+  await assert.rejects(d.catalog.previewPlugin(text + 'x', offer), /摘要/);
+  assert.equal(d.authorizationRequests.length,0);
+  const preview = await d.catalog.previewPlugin(text, offer);
+  assert.equal(preview.file.opened,'');
+  assert.equal(d.grants.size,0);
+  await d.catalog.installPlugin(preview);
+  assert.equal(d.authorizationRequests.length,1);
+  assert.equal(d.store.pluginReady('wyy'),true);
+  assert.equal(d.code(),2);
+  assert.equal(d.store.pluginSlot('wyy').previous.manifest.versionCode,1);
+  assert.equal(d.grants.size,1);
+  assert.ok(!d.files.get(statePath).includes('qt1_'));
+  assert.ok(!d.files.get(statePath).includes('QuietMusicPlugin'));
+  const fresh = d.open();
+  await fresh.ensureLocalStateRestored();
+  assert.equal(fresh.pluginReady('wyy'),true);
+  assert.equal(d.authorizationRequests.length,1);
+  await d.change('rollback');
+  assert.equal(d.code(),1);
+  await d.change('rollback');
+  assert.equal(d.code(),2);
+  assert.equal(d.store.pluginReady('wyy'),true);
+  await d.change('lock');
+  await d.catalog.discoverPlugins(true);
+  assert.equal(d.grants.size,0);
+  assert.equal(d.store.pluginReady('wyy'),false);
+  assert.equal(d.authorizationRequests.length,1);
+  await d.catalog.unlockPlugin('quietmusic.wyy','',d.store.pluginRevision());
+  assert.equal(d.store.pluginReady('wyy'),true);
+  assert.equal(d.grants.size,1);
+  d.setCatalog({...directory, plugins:[], revokedVersions:{'quietmusic.wyy':[2]}});
+  await d.catalog.discoverPlugins(true);
+  assert.equal(d.grants.size,0);
+  assert.equal(d.store.pluginReady('wyy'),false);
+  pass('official grant is file-bound, saved after verification, restored offline, and removed on explicit lock or revocation');
+}
+{
+  const d = diskFixture();
+  d.files.set(oldStatePath, JSON.stringify(oldDual));
+  const entries = ['wyy','qq'].map(p => encryptedOffer(d,p,2));
+  d.setCatalog({schema:4,hostApiVersion:2,plugins:entries});
+  await d.catalog.migrateLegacyPlugins();
+  assert.equal(d.grants.size,2);
+  assert.equal(d.store.pluginReady('wyy'),true);
+  assert.equal(d.store.pluginReady('qq'),true);
+  const invalid = encryptedOffer(d,'wyy',3,true);
+  d.setCatalog({schema:4,hostApiVersion:2,plugins:[invalid]});
+  const [offer] = await d.catalog.discoverPlugins(true);
+  await assert.rejects(d.catalog.installOffer(offer));
+  assert.equal(d.code(),2);
+  assert.equal(d.grants.has(invalid.sha256),false);
+  assert.equal(d.store.pluginReady('wyy'),true);
+  await d.change('uninstall');
+  assert.equal(d.grants.size,1);
+  pass('automatic legacy migration preserves verified sessions and failed upgrades retain the previous usable grant');
 }
 function authFixture() {
   const storage = new Map(), pending = [];

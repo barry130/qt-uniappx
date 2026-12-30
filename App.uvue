@@ -21,8 +21,8 @@ import { resolveUrl } from '@/services/http'
 import { initQtStat, qtTrack, qtTrackError, qtStatFlush } from '@/uni_modules/qt-stat'
 import { checkAppUpdate, checkOfficialVersion, setPendingUpdate } from '@/services/upgrade'
 import { prewarmSourceEngine } from '@/services/source-engine'
-import { ensureLocalStateRestored, pendingLegacyPlatforms, PLUGINS_CHANGED_EVENT, PLUGIN_MISSING_EVENT, pluginReady, pluginRevoked } from '@/services/plugin-files'
-import { discoverUpdatesAtStartup, legacyMigrationRunning, migrateLegacyPlugins, PLUGIN_UPDATES_EVENT, pluginUpdates, installOffer } from '@/services/plugin-catalog'
+import { ensureLocalStateRestored, pendingLegacyPlatforms, pluginState, pluginLocked, PLUGINS_CHANGED_EVENT, PLUGIN_MISSING_EVENT, pluginReady, pluginRevoked } from '@/services/plugin-files'
+import { discoverUpdatesAtStartup, discoverPlugins, needsOfficialGrant, legacyMigrationRunning, migrateLegacyPlugins, PLUGIN_UPDATES_EVENT, pluginUpdates, installOffer } from '@/services/plugin-catalog'
 import { exitApp, ensureNotificationPermission, openNotificationSettings, applyLegacyInsets, isIgnoringBatteryOptimizations, openBatteryOptimizationSettings, readBottomNavInset } from '@/services/app-native'
 import { beginLoading, finishLoading } from '@/services/ui-loading'
 import { refreshQtLayout, pauseQtLayoutWatcher, resumeQtLayoutWatcher, applyQtNativeSafeBottom } from '@/uni_modules/qt-ui/composables/use-qt-layout'
@@ -205,7 +205,9 @@ onLaunch(() => {
   prewarmSourceEngine()
   void resumeAfterUpgrade()
   uni.onNetworkStatusChange((network) => {
-    if (network.isConnected && pendingLegacyPlatforms().length > 0) void migrateLegacyPlugins().catch(() => {})
+    if (!network.isConnected) return
+    if (pendingLegacyPlatforms().length > 0) void migrateLegacyPlugins().catch(() => {})
+    else if (needsOfficialGrant()) void discoverPlugins(true).catch(() => {})
   })
   // 音源账号后台保活首检：延后 20s（等引擎装载 + 首屏渲染稳定再逐源校验/轮换，
   // QQ 短期 musickey 等凭据靠包侧 refreshCredential 续期，错过窗口就会过期）
@@ -237,11 +239,13 @@ async function resumeAfterUpgrade(): Promise<void> {
   try {
     await ensureLocalStateRestored()
     const pending = pendingLegacyPlatforms()
-    if (pending.length > 0) {
+    if (pending.length > 0 || needsOfficialGrant()) {
       const upgrade = discoverUpdatesAtStartup()
       // Local playback and platforms already installed can resume immediately.
       const current = player.current
-      if (current != null && pending.includes(current.platform)) await upgrade
+      if (current != null && (pending.includes(current.platform) ||
+          pluginState().plugins.some(row => row.enabled && row.active.managed === true && row.active.paused !== true &&
+            row.active.manifest.getString("platform") == current.platform && pluginLocked(row.active)))) await upgrade
     } else {
       setTimeout(() => { void discoverUpdatesAtStartup() }, 3000)
     }

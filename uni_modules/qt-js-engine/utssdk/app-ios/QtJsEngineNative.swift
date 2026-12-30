@@ -422,6 +422,20 @@ public final class QtJsEngineNative: NSObject, WKNavigationDelegate, WKURLScheme
         }
     }
 
+    private static let pluginKeys = QtPluginVault()
+
+    public static func pluginVault(_ action: String, _ hash: String, _ info: String, _ value: String, _ file: String,
+                                   _ callback: @escaping (String, String, String) -> Void) {
+        crypto.async {
+            do {
+                let result = try pluginKeys.perform(action, hash, info, value, file)
+                DispatchQueue.main.async { callback("1", result, "") }
+            } catch {
+                DispatchQueue.main.async { callback("0", "", "官方插件授权不可用，请重试") }
+            }
+        }
+    }
+
     public static func pluginDigest(_ content: String, _ callback: @escaping (String, String, String) -> Void) {
         crypto.async {
             let data = Data(content.utf8)

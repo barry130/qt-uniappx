@@ -64,6 +64,7 @@ import Base64 from 'android.util.Base64'
 import Ed25519Signer from 'org.bouncycastle.crypto.signers.Ed25519Signer'
 import Ed25519PublicKeyParameters from 'org.bouncycastle.crypto.params.Ed25519PublicKeyParameters'
 import { UTSAndroid } from 'io.dcloud.uts'
+import QtPluginVault from 'uts.sdk.modules.qtJsEngine.QtPluginVault'
 
 import {
 	v8Available,
@@ -1613,6 +1614,42 @@ function pluginBytes(content: string): ByteArrayOutputStream {
     else { payload.write((0xf0 | (cp >> 18)).toInt()); payload.write((0x80 | ((cp >> 12) & 63)).toInt()); payload.write((0x80 | ((cp >> 6) & 63)).toInt()); payload.write((0x80 | (cp & 63)).toInt()); }
   }
   return payload;
+}
+
+class PluginVaultTask implements Runnable {
+  private action: string;
+  private hash: string;
+  private info: string;
+  private value: string;
+  private file: string;
+  private callback: QtJsEvalCallback;
+
+  constructor(action: string, hash: string, info: string, value: string, file: string, callback: QtJsEvalCallback) {
+    this.action = action;
+    this.hash = hash;
+    this.info = info;
+    this.value = value;
+    this.file = file;
+    this.callback = callback;
+  }
+
+  override run(): void {
+    try {
+      const app = UTSAndroid.getAppContext();
+      if (app == null) {
+        deliverEval(this.callback, false, "", "系统安全存储尚未就绪");
+        return;
+      }
+      const result = QtPluginVault.perform(app, this.action, this.hash, this.info, this.value, this.file);
+      deliverEval(this.callback, true, result, "");
+    } catch (_) {
+      deliverEval(this.callback, false, "", "官方插件授权不可用，请重试");
+    }
+  }
+}
+
+export function pluginVault(action: string, hash: string, info: string, value: string, file: string, callback: QtJsEvalCallback): void {
+  new Thread(new PluginVaultTask(action, hash, info, value, file, callback)).start();
 }
 
 class PluginDigestTask implements Runnable {
