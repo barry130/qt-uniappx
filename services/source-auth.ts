@@ -384,7 +384,15 @@ function writeEntries(entries: SourceAuthEntry[]): void {
     }
     obj.set(e.source, account);
   }
-  uni.setStorageSync(ACCOUNTS_KEY, JSON.stringify(obj));
+  const serialized = JSON.stringify(obj);
+  // 部分原生存储空间不足时会静默丢弃写入。只在确认整表落库后更新登录态。
+  try {
+    uni.setStorageSync(ACCOUNTS_KEY, serialized);
+    if (uni.getStorageSync(ACCOUNTS_KEY) === serialized) return;
+  } catch (_) {
+    throw new Error("账号凭据未成功写入本地存储");
+  }
+  throw new Error("账号凭据未成功写入本地存储");
 }
 
 // ---------- 持久层：按源开关表 ----------

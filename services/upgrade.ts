@@ -245,7 +245,7 @@ function probeOne(url: string, timeoutMs = 4000): Promise<boolean> {
       fail: () => {
         resolve(false);
       },
-    } as RequestOptions);
+    });
   });
 }
 

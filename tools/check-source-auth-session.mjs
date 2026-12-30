@@ -400,7 +400,10 @@ async function runExpiryChecks() {
     checkUser = async source => JSON.stringify({ ok: source !== 'wyy' });
     await auth.refreshAllSourceAccounts('test');
     assert.equal(auth.sourceAccountExpired('wyy'), true);
-    await assert.rejects(save('wyy', 'failed'));
+    await assert.rejects(save('wyy', 'failed'), /账号凭据未成功写入本地存储/);
+    b.uni.setStorageSync = () => {};
+    await assert.rejects(save('wyy', 'not-saved'), /账号凭据未成功写入本地存储/);
+    await assert.rejects(auth.removeSourceAuthAccount('qq'), /账号凭据未成功写入本地存储/);
     assert.equal(auth.sourceAccountExpired('wyy'), true);
     b.uni.setStorageSync = write;
     b.uni.getStorageSync = () => { throw new Error('temporarily unavailable'); };
